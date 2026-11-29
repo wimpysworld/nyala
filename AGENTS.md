@@ -28,7 +28,7 @@ Use the pinned Nix development shell through `nix develop` or direnv. Prefer
 `just` recipes over ad-hoc commands. Run `just` to list them.
 Install Tailor separately before use. Call `tailor alter`, `tailor baste`, and
 `tailor measure` directly, without Just wrappers. Follow the revision requirement
-in `README.md`, because the pinned shell does not supply Tailor.
+in `wiki/Development-and-Diagnostics.md`, because the pinned shell does not supply Tailor.
 
 Chromium is a runtime dependency. The binary resolves it through `--browser`,
 then `NYALA_BROWSER`, `CHROME_PATH`, and `PATH`.

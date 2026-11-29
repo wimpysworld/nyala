@@ -1,4 +1,4 @@
-# Comparison
+# Benchmarks and Comparison
 
 This document holds the evidence behind Nyala's claim to be the fastest and
 highest fidelity terminal browser. It records what was measured, what was read
@@ -10,7 +10,7 @@ Servo, a Firefox extension, and headless Chrome over CDP. Reading their source h
 been the best education available on this problem. Nyala's combined cell grid is
 Browsh's indexed grid and Carbonyl's cell model ported, and Browsh's hardcoded 9 CSS
 px per column is the prior art behind Nyala's layout anchor, both recorded in
-[`ARCHITECTURE.md`](./ARCHITECTURE.md). Several techniques below are better than
+[`ARCHITECTURE.md`](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md). Several techniques below are better than
 Nyala's. This document holds Nyala's claims to evidence; it does not diminish the work
 that made Nyala possible.
 
@@ -108,7 +108,7 @@ Casty outputs lossless PNG on kitty, Ghostty, and WezTerm, though only because i
 terminal detection fails, as its section records. Neither project reduces resolution.
 
 Nyala also forces a single font size, on Block, and
-[`ARCHITECTURE.md`](./ARCHITECTURE.md) records it as a deliberate trade. Carbonyl and
+[`ARCHITECTURE.md`](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md) records it as a deliberate trade. Carbonyl and
 Browsh force one everywhere.
 
 Nyala is the only project here with both a full-resolution graphics path and a
@@ -151,8 +151,8 @@ Servo, `servo-dev` at [`4cf8858`](https://github.com/carboxyl-rs/carboxyl/tree/s
   milliseconds, so 16 ms gives a real ceiling of 62.5. `--fps 1001` yields a zero
   budget and removes the cap. That follows from the integer division and is not
   documented.
-- **Uncapped it starves its own input handling.** The terminal saturates
-  that the quit key stops responding.
+- **Uncapped it starves its own input handling.** The terminal saturates so that
+  the quit key stops responding.
 - Ratatui diffs cells before flushing, so Carboxyl does not pay a full-frame cost in
   terminal bytes.
 
@@ -222,7 +222,7 @@ At [`771c650`](https://codeberg.org/janantos/brow6el/src/commit/771c650e49136de9
   overwrite the file. Scope is WebGL, WebGL2, WebGPU, and hardware video decode;
   Canvas 2D and CSS transforms and animations still work on the CPU. Nyala made the
   opposite one-line choice in the same Chromium era, 150 against 148:
-  [`ARCHITECTURE.md`](./ARCHITECTURE.md) records `--enable-gpu` taking the WebGL
+  [`ARCHITECTURE.md`](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md) records `--enable-gpu` taking the WebGL
   aquarium from 26 to 60 fps. Nyala also passes `--enable-unsafe-swiftshader`, so a
   host with no usable GPU still gets software WebGL rather than none. Two launch
   configurations, not an engine advantage.
@@ -293,7 +293,7 @@ At [v1.2.2](https://github.com/sanohiro/casty/blob/v1.2.2/lib/browser.js).
   takes the inline path.
 - Nyala alternates two Kitty image IDs, transmitting and placing the next image before
   deleting the previous one, and brackets each frame in DEC 2026 in a single write
-  ([`ARCHITECTURE.md`](./ARCHITECTURE.md), under Graphics backends and The diff
+  ([`ARCHITECTURE.md`](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md), under Graphics backends and The diff
   writer), so the previous image leaves the screen only after its replacement is
   placed.
 
@@ -339,7 +339,7 @@ true bottleneck. Downscaling can hide browser encoding, pixel mapping, allocatio
 protocol transport, terminal composition, decode, and draw costs. It would also have
 hidden the stacked micro-optimisations: direct Kitty pass-through, fused Block
 processing, parallel decode, bounded Sixel mapping and band output, colour sampling,
-plane bounds, and longer RLE runs ([Nyala renderer evolution](./EVOLUTION.md)).
+plane bounds, and longer RLE runs ([Nyala renderer evolution](Evolution)).
 
 So downscaling is the last option. It needs explicit owner approval, stays off the
 roadmap until that exists, and must never enter a benchmark silently or support a
@@ -418,7 +418,7 @@ Risks:
 
 Sources not already linked inline above.
 
-- Nyala: [performance envelope](./ARCHITECTURE.md#performance-envelope).
+- Nyala: [performance envelope](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md#performance-envelope).
 - Carbonyl original: [v0.0.3 release](https://github.com/fathyb/carbonyl/releases/tag/v0.0.3), [architecture article](https://fathy.fr/carbonyl), [painter](https://github.com/fathyb/carbonyl/blob/ab80a27/src/output/painter.rs), [render thread](https://github.com/fathyb/carbonyl/blob/ab80a27/src/output/render_thread.rs).
 - Carbonyl fork: [repository](https://github.com/jmagly/carbonyl), [tagged alpha](https://github.com/jmagly/carbonyl/releases/tag/v0.2.0-alpha.18), [Sixel](https://github.com/jmagly/carbonyl/blob/74e028ee3800b33eb93bd80d996bef7c9852e375/src/output/sixel.rs), [bridge](https://github.com/jmagly/carbonyl/blob/74e028ee3800b33eb93bd80d996bef7c9852e375/src/browser/bridge.rs).
 - Carboxyl: [release candidate](https://github.com/carboxyl-rs/carboxyl/releases/tag/v0.1.0-servo-rc.1), [Servo thread](https://github.com/carboxyl-rs/carboxyl/blob/4cf88581b3e50f109ec504069fdb92e6516f4f31/src/browser/servo/servo_thread.rs), [session](https://github.com/carboxyl-rs/carboxyl/blob/4cf88581b3e50f109ec504069fdb92e6516f4f31/src/browser/servo/session.rs).

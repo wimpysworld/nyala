@@ -319,10 +319,11 @@ limit, the action moved to transmit-and-put (`a=T`), `q=2` suppressed
 replies, and delete-all runs before each redraw because a screen clear
 erases text, not images.
 
-**No Kitty under a multiplexer.** tmux and zellij consume Kitty APC
-silently with no passthrough, so the probe is never sent there and Kitty is
-never offered under a multiplexer. Unicode placeholders (`U=1`) render only
-on kitty itself, so no workaround exists.
+**No Kitty under a multiplexer.** Early versions blocked Kitty under all
+multiplexers and skipped the probe there, because tmux and zellij consumed
+Kitty APC silently with no passthrough. Direct PNG Kitty later landed for
+Herdr, alongside opt-in experimental Unicode-placeholder (`U=1`) passthrough
+for tmux (see [Terminal Compatibility](Terminal-Compatibility)).
 
 **Ping-pong ids ended the per-frame flash.** The delete-all blanked the
 screen between frames; alternating image ids place the new image before

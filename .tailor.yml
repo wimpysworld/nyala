@@ -11,7 +11,7 @@ mcp:
 repository:
   description: "A browser for the terminal 🦌"
   homepage: https://nyala.wimpys.world/
-  has_wiki: false
+  has_wiki: true
   has_discussions: false
   has_projects: false
   has_issues: true

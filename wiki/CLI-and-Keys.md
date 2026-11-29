@@ -1,0 +1,77 @@
+# CLI and Keys
+
+Open a page from the terminal:
+
+```bash
+nyala example.com
+```
+
+A bare host gains an `https://` scheme. Nyala accepts the `http`, `https`, and `file` schemes and rejects all other schemes. Nyala launches headless Chromium, streams the live page, and renders it to the TTY.
+
+Mouse input works on the page. The wheel scrolls at the pointer, clicks reach the page, and dragging works on sliders, maps, scrollbars, and page text. Pages also see pointer movement, so links highlight under the pointer and hover menus open.
+
+## CLI flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `<url>` | required | Page to open. |
+| `--browser` | auto | Browser executable. Chrome/Chromium takes precedence over Brave, then Microsoft Edge. See [Profiles and Browsers](Profiles-and-Browsers). |
+| `--profile` | browser-specific | Persistent browser profile directory. `NYALA_PROFILE` and `XDG_DATA_HOME` can change the default. See [Profiles and Browsers](Profiles-and-Browsers). |
+| `--private` | off | Use a disposable browser profile and ignore persistent profile settings. |
+| `--remote-debugging-url` | off | Attach to a running Chromium at `http://host:port` or `ws://host:port/devtools/browser/<id>` instead of launching one. `NYALA_REMOTE_DEBUGGING_URL` sets the same value. Excludes `--browser`, `--profile`, and `--private`. See [Remote Chromium and Proxies](Remote-Chromium-and-Proxies). |
+| `--backend` | `auto` | Renderer backend: `auto`, `block`, `kitty`, or `sixel`. `auto` picks the terminal's best supported backend. A named backend sets the starting renderer and fails fast if the terminal cannot run it. |
+| `--blocks` | `auto` | Block glyph mode: `auto`, `sextant` (2x3), or `quadrant` (2x2). `auto` picks sextant on terminals known to self-draw it, read from a static allow-list of environment variables, and quadrant elsewhere. |
+| `--color` | `auto` | Block colour mode: `auto`, `truecolor`, `256`, or `grey`. See [Block and Colour Modes](Block-and-Colour-Modes). |
+| `--disable-frame-rate-limit` | off | Disable Chromium's browser frame-rate limit for benchmark testing. Does not control terminal or display synchronisation. |
+| `--version` | | Print the version and exit. |
+
+## Keys
+
+| Binding | Action |
+|---|---|
+| Printable keys | Type into the focused page field |
+| <kbd>Space</kbd> | Type a space in a focused field, otherwise scroll down |
+| <kbd>Backspace</kbd> | Delete backwards in the focused page field |
+| <kbd>Del</kbd> | Delete forwards in the focused page field |
+| <kbd>Esc</kbd> | Send Escape to the page |
+| Paste | Insert the clipboard into the focused page field |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> | Edit the URL in the navigation bar |
+| <kbd>Alt</kbd>+<kbd>F</kbd> | Open the navigation bar menu |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find on the page (<kbd>Enter</kbd> searches, <kbd>Down</kbd> / <kbd>Up</kbd> step the matches, <kbd>Esc</kbd> closes) |
+| <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select all: the focused field's text, or the whole page when nothing is focused |
+| <kbd>Alt</kbd>+<kbd>W</kbd> | Copy the page selection to the terminal clipboard. The bar reports the result |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | Move the caret in a focused field, otherwise scroll by one line step |
+| <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Move the caret by one page in a focused field, otherwise scroll by one viewport height |
+| <kbd>Home</kbd> | Move the caret to the line start in a focused field, otherwise scroll to top |
+| <kbd>End</kbd> | Move the caret to the line end in a focused field, otherwise scroll to bottom |
+| <kbd>Tab</kbd> | Focus next page element |
+| <kbd>Shift</kbd>+<kbd>Tab</kbd> | Focus previous page element |
+| <kbd>Enter</kbd> | Activate focused element |
+| <kbd>Alt</kbd>+<kbd>Home</kbd> | Open home page (the URL Nyala was launched with) |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Reload page |
+| <kbd>F5</kbd> | Reload page |
+| <kbd>Alt</kbd>+<kbd>Left</kbd> | Go back |
+| <kbd>Alt</kbd>+<kbd>Right</kbd> | Go forward |
+| <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Interrupt |
+| <kbd>Alt</kbd>+<kbd>R</kbd> | Cycle rendering backend |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | Cycle rendering backend backwards |
+| <kbd>Alt</kbd>+<kbd>B</kbd> | Cycle Block mode: Quadrant -> Sextant (Block backend only) |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Cycle Block mode backwards (Block backend only) |
+| <kbd>Alt</kbd>+<kbd>C</kbd> | Cycle colour mode: Truecolour -> 256 -> grey (Block backend only) |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Cycle colour mode backwards (Block backend only) |
+| <kbd>Alt</kbd>+<kbd>P</kbd> | Toggle between adaptive and static palettes (`256` and `grey` Block modes only) |
+
+## Behaviour notes
+
+- **Navigation-bar modes and Alt bindings**: Every registered Alt binding works in every navigation-bar mode: chrome, URL edit, find, menu, and About. Render changes keep the current mode and repaint its row. <kbd>Alt</kbd>+<kbd>F</kbd> replaces the current mode with the menu. <kbd>Alt</kbd>+<kbd>W</kbd> and the three Alt navigation bindings (<kbd>Alt</kbd>+<kbd>Left</kbd>, <kbd>Alt</kbd>+<kbd>Right</kbd>, <kbd>Alt</kbd>+<kbd>Home</kbd>) close the active mode. Closing find also clears its highlights. The rendering and capability gates in the table still apply.
+- **Page typing and focus**: Typing goes to the page, so plain `q` does not quit. Use <kbd>Ctrl</kbd>+<kbd>Q</kbd>. Chromium decides what each key does, which is why <kbd>Space</kbd> types in a focused field and scrolls the page otherwise, and why the arrows, <kbd>Home</kbd>, <kbd>End</kbd>, <kbd>PgUp</kbd>, and <kbd>PgDn</kbd> move the caret in a focused field and scroll the page when nothing is focused.
+- **Paste**: A paste arrives as one unit, up to 1 MiB, so a pasted newline never submits a form by accident. Inside the URL editor and the find field, the paste lands there instead. When you paste into the page with no field focused, the bar reports that the paste was discarded because Chromium drops it.
+- **Selection and clipboard**: Select page text by dragging, double-clicking a word, triple-clicking a line, or pressing <kbd>Ctrl</kbd>+<kbd>A</kbd>. Chromium decides what <kbd>Ctrl</kbd>+<kbd>A</kbd> takes: the focused field's text, or the whole page. Inside the URL editor and the find field, <kbd>Ctrl</kbd>+<kbd>A</kbd> keeps its readline meaning and moves to the line start. Selecting copies nothing. Press <kbd>Alt</kbd>+<kbd>W</kbd> or choose Copy in the `☰` menu to send the selection to the clipboard over OSC 52. Nyala refuses selections over 74,994 bytes rather than truncating them, so a silent half-copy cannot happen. <kbd>Shift</kbd>-drag remains your terminal's own selection.
+- **Hover**: Hover requires a terminal that reports pointer motion. Some terminals stop reporting motion while their window is unfocused, so hover pauses until you focus the window again. A few older terminals never report pointer motion. Clicks, drags, and the scroll wheel work either way.
+- **Copy status bar**: A copy reports itself in the bottom bar with the bytes written or the reason an over-long selection was refused. The notice takes the URL region for two seconds and then the URL returns. Nothing is blocked while the notice shows.
+- **Find on the page**: Find searches when you press <kbd>Enter</kbd>, not as you type, because each search repaints every match on the page. Matches highlight amber and the current match highlights orange. <kbd>Shift</kbd>+<kbd>Enter</kbd> steps back on a terminal that speaks the Kitty keyboard protocol. <kbd>Down</kbd> and <kbd>Up</kbd> step matches on every terminal.
+- **Home navigation**: <kbd>Alt</kbd>+<kbd>Home</kbd> returns to the URL Nyala was launched with for the lifetime of the process. It is a normal navigation, so <kbd>Alt</kbd>+<kbd>Left</kbd> returns to the page you were on.
+- **Terminal capability gates**: The Block mode and colour cycles skip modes the terminal cannot render. See [Terminal Compatibility](Terminal-Compatibility) and [Block and Colour Modes](Block-and-Colour-Modes).
+- **Block-only bindings**: The Block and colour cycles and the palette toggle work only while the Block backend is on screen. The palette toggle also requires terminal palette control and `256` or `grey` mode. See [Block and Colour Modes](Block-and-Colour-Modes).
+- **Multiplexer Alt chords**: A multiplexer with custom Alt binds can shadow the Alt chords. The zellij defaults leave <kbd>Alt</kbd>+<kbd>R</kbd>, <kbd>Alt</kbd>+<kbd>B</kbd>, <kbd>Alt</kbd>+<kbd>C</kbd>, and <kbd>Alt</kbd>+<kbd>P</kbd> free. Multiplexer sessions do not expose palette control, so <kbd>Alt</kbd>+<kbd>P</kbd> has no effect there.

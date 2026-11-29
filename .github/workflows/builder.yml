@@ -43,6 +43,7 @@ jobs:
             code:
               - '**'
               - '!docs/**'
+              - '!wiki/**'
               - '!**/*.md'
               - '!LICENSE'
       - name: Decide whether to run code jobs

@@ -2,8 +2,27 @@
 
 This is the durable design record: what Nyala is, how it works, and why the
 load-bearing decisions went the way they did. It is also the performance
-record: each decision carries the measurement that justified it. Usage and
-terminal compatibility live in the [README](../README.md).
+record: each decision carries the measurement that justified it. Usage,
+terminal compatibility, and benchmarks live in the
+[GitHub Wiki](https://github.com/wimpysworld/nyala/wiki), with quick-start
+onboarding in the [README](../README.md).
+
+## Contents
+
+- [What Nyala is](#what-nyala-is)
+- [The seam](#the-seam)
+- [The engine](#the-engine)
+- [The crisp text overlay](#the-crisp-text-overlay)
+- [Block backend](#block-backend)
+- [Capability detection](#capability-detection)
+- [Terminal integration](#terminal-integration)
+- [Graphics backends](#graphics-backends)
+- [Multiplexer graphics](#multiplexer-graphics)
+- [The bottom bar](#the-bottom-bar)
+- [Correctness architecture](#correctness-architecture)
+- [Performance envelope](#performance-envelope)
+- [Decision log](#decision-log)
+- [References](#references)
 
 ## What Nyala is
 
@@ -947,8 +966,7 @@ One mutex guards all shared session and geometry state. Every method locks,
 copies into locals, unlocks, then runs chromedp I/O on the locals; the mutex
 is never held across a `chromedp.Run` or a channel send.
 
-`go.mod` pins `chromedp v0.16.0` and `cdproto v0.0.0-20260714215040-dc233986426f`,
-both pure Go, so the module stays cgo-free.
+`go.mod` pins pure-Go `chromedp` and `cdproto`, so the module stays cgo-free.
 
 ## The crisp text overlay
 
@@ -1122,7 +1140,7 @@ it on corpus pages and hard edges; the dither candidates, blending
 lattice-bracketed palette pairs, won only anti-aliased gradients, and only
 at viewing distance (a 4x box downscale before scoring); the owner observed
 evened-out grey patches on video, a real but niche gain. Adaptive OSC 4
-palette work (WW-236) supersedes glyph-side palette emulation, so the scheme
+palette work supersedes glyph-side palette emulation, so the scheme
 came out.
 
 **Quadrant.** A cell maps to a 2x4 source region. Each of the four quadrants
@@ -1249,7 +1267,7 @@ truecolour before `Detect` runs. The round trip was dropped because its answer
 could change nothing a reader sees: the coloured modes paint every page cell,
 so the terminal's default colours are not visible on the page area. The bar
 row is the one exception, the row drawn in the terminal's own colours, and
-its handling is tracked as WW-38. The round trip also failed on three measured platforms,
+its styling is handled separately under [The bottom bar](#the-bottom-bar). The round trip also failed on three measured platforms,
 which corroborated the drop: DECRQSS is a no-op on KMSCON's libtsm, zellij
 leaks the reply into stdin, and herdr stops answering after a child sets the
 background. Under tmux,
@@ -1618,7 +1636,9 @@ not move, followed by an explicit absolute cursor position (`CSI <row>;<col> H`)
 before the next frame. The default `C=0` landing position is undefined at
 screen edges and differs across terminals, which is what smears a following
 cell diff. Unicode placeholders (`U=1`) render only on kitty itself, so Nyala
-does not use them.
+does not use them on direct terminals, reserving them strictly for the opt-in
+experimental tmux passthrough path described under
+[Multiplexer graphics](#multiplexer-graphics).
 
 ### Sixel
 
@@ -2374,7 +2394,7 @@ decode-every-frame consumer streams JPEG q90.
   the terminal.
 - The DCS colour-depth round-trip dropped: the coloured modes paint every page
   cell, so the terminal's default colours do not show on the page area; the
-  bar row is the exception, tracked as WW-38 (details under Colour). The OSC 11 background
+  bar row is the exception, handled separately under [The bottom bar](#the-bottom-bar) (details under Colour). The OSC 11 background
   query is a separate decision:
   it rides the startup handshake, and the bar reads its answer (details under
   Capability detection).
