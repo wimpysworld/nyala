@@ -603,6 +603,110 @@ func paintedSurface(surfW, surfH int, z float64) (cssW, cssH, paintW, paintH int
 // Sizing them at the window extent instead of the CSS pair broke the Block
 // contract (the bitmap must span exactly the css viewport) whenever Z fell below
 // the launch scale, so the CSS pair is authoritative for both calls.
+const (
+	// windowRestoreTimeout bounds how long applySizing polls Browser.getWindowBounds
+	// after restoring a remote headed window to normal state. OS and window-manager
+	// transitions out of maximised, full-screen, or minimised states are asynchronous.
+	windowRestoreTimeout      = time.Second
+	windowRestorePollInterval = 25 * time.Millisecond
+)
+
+// windowSizingOps groups the Browser domain calls used by setContentsSizeWithRestore
+// so unit tests can drive window-state transitions without launching Chromium.
+type windowSizingOps struct {
+	setContentsSize func(context.Context, browser.WindowID, int64, int64) error
+	getWindowBounds func(context.Context, browser.WindowID) (*browser.Bounds, error)
+	setWindowBounds func(context.Context, browser.WindowID, *browser.Bounds) error
+	restoreTimeout  time.Duration
+	pollInterval    time.Duration
+}
+
+func defaultWindowSizingOps() windowSizingOps {
+	return windowSizingOps{
+		setContentsSize: func(ctx context.Context, windowID browser.WindowID, width, height int64) error {
+			return chromedp.Run(ctx,
+				browser.SetContentsSize(windowID).WithWidth(width).WithHeight(height),
+			)
+		},
+		getWindowBounds: func(ctx context.Context, windowID browser.WindowID) (*browser.Bounds, error) {
+			var bounds *browser.Bounds
+			err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+				var err error
+				bounds, err = browser.GetWindowBounds(windowID).Do(ctx)
+				return err
+			}))
+			return bounds, err
+		},
+		setWindowBounds: func(ctx context.Context, windowID browser.WindowID, bounds *browser.Bounds) error {
+			return chromedp.Run(ctx,
+				browser.SetWindowBounds(windowID, bounds),
+			)
+		},
+		restoreTimeout: windowRestoreTimeout,
+		pollInterval:   windowRestorePollInterval,
+	}
+}
+
+// setContentsSizeWithRestore calls Browser.setContentsSize on windowID. When
+// Chromium rejects it and Browser.getWindowBounds reports a non-normal state
+// (maximised, full-screen, or minimised on a remote headed browser), it restores
+// the window to normal, waits briefly for the transition, and retries once.
+// Unreadable or already-normal states preserve the original sizing error.
+func setContentsSizeWithRestore(ctx context.Context, windowID browser.WindowID, width, height int64, ops windowSizingOps) error {
+	sizeErr := ops.setContentsSize(ctx, windowID, width, height)
+	if sizeErr == nil || ctx.Err() != nil {
+		return sizeErr
+	}
+	bounds, boundsErr := ops.getWindowBounds(ctx, windowID)
+	if boundsErr != nil || bounds == nil || bounds.WindowState == "" || bounds.WindowState == browser.WindowStateNormal {
+		return sizeErr
+	}
+	if err := ops.setWindowBounds(ctx, windowID, &browser.Bounds{WindowState: browser.WindowStateNormal}); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return fmt.Errorf("restore window from %s before sizing: %w", bounds.WindowState, err)
+	}
+	if err := waitWindowNormal(ctx, windowID, ops); err != nil {
+		return err
+	}
+	return ops.setContentsSize(ctx, windowID, width, height)
+}
+
+func waitWindowNormal(ctx context.Context, windowID browser.WindowID, ops windowSizingOps) error {
+	if b, err := ops.getWindowBounds(ctx, windowID); err == nil && b != nil && b.WindowState == browser.WindowStateNormal {
+		return nil
+	} else if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	timeout := ops.restoreTimeout
+	if timeout <= 0 {
+		return nil
+	}
+	interval := ops.pollInterval
+	if interval <= 0 {
+		interval = windowRestorePollInterval
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return nil
+		case <-ticker.C:
+			if b, err := ops.getWindowBounds(ctx, windowID); err == nil && b != nil && b.WindowState == browser.WindowStateNormal {
+				return nil
+			} else if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+	}
+}
+
 func applySizing(ctx context.Context, windowID browser.WindowID, surfW, surfH int, z float64) error {
 	cssW, cssH, _, _ := paintedSurface(surfW, surfH, z)
 	if err := chromedp.Run(ctx,
@@ -610,9 +714,7 @@ func applySizing(ctx context.Context, windowID browser.WindowID, surfW, surfH in
 	); err != nil {
 		return err
 	}
-	return chromedp.Run(ctx,
-		browser.SetContentsSize(windowID).WithWidth(int64(cssW)).WithHeight(int64(cssH)),
-	)
+	return setContentsSizeWithRestore(ctx, windowID, int64(cssW), int64(cssH), defaultWindowSizingOps())
 }
 
 // enableLifecycle enables the Page domain and lifecycle events once per session
