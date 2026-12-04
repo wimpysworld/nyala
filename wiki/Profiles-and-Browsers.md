@@ -48,5 +48,16 @@ Several `nyala` instances share one profile and one Chromium process, so a login
 
 To clear saved browser state, quit every `nyala` instance that uses the profile (Chromium exits only when the last instance closes), then delete the resolved profile directory.
 
+To inspect the live shared Chromium process and open page targets for a persistent profile without launching a browser, run:
+
+```bash
+nyala targets
+nyala targets --json
+```
+
+`nyala targets` follows the same persistent profile and browser-family resolution (`--profile`, `NYALA_PROFILE`, `--browser`, `NYALA_BROWSER`, `CHROME_PATH`, and the `-brave` or `-edge` default suffixes). Disposable `--private` profiles are excluded. See [CLI and Keys](CLI-and-Keys#live-cdp-targets) for JSON fields and empty-state behaviour.
+
 > [!WARNING]
 > `chromedp` launches Chromium with `--password-store=basic` and `--use-mock-keychain`. Saved passwords are stored in the plain `Login Data` file inside the profile, not in the desktop keychain. Protect the profile directory as sensitive data.
+>
+> A live managed Chromium also exposes Chrome DevTools Protocol (CDP) on loopback `127.0.0.1`. Local CDP access grants full control of that profile's browser session, including every open tab, cookie, and saved login, to the current OS user. Never forward or expose the debugging port beyond `127.0.0.1`.

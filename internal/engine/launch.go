@@ -293,21 +293,33 @@ func devToolsActivePortPath(profileDir string) string {
 	return filepath.Join(profileDir, devToolsActivePortFile)
 }
 
-// parseDevToolsActivePort parses DevToolsActivePort contents: line one is the
-// bound port and line two is the /devtools/browser/<id> path. It returns the
-// browser websocket URL ws://127.0.0.1:<port><path>, or an error when the file
-// is empty, the port is not a number, or the second line is missing. Chromium
-// writes the file in two steps, so a caller polls until the parse succeeds.
-func parseDevToolsActivePort(data []byte) (string, error) {
+// parseDevToolsActivePortParts parses DevToolsActivePort contents: line one is
+// the bound port (1-65535) and line two is the /devtools/browser/<id> path. It
+// returns the port and the browser websocket URL ws://127.0.0.1:<port><path>,
+// or an error when the file is empty, the port is out of range or not a number,
+// or the second line is missing. Chromium writes the file in two steps, so a
+// caller polls until the parse succeeds.
+func parseDevToolsActivePortParts(data []byte) (int, string, error) {
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) < 2 {
-		return "", fmt.Errorf("DevToolsActivePort: incomplete file %q", data)
+		return 0, "", fmt.Errorf("DevToolsActivePort: incomplete file %q", data)
 	}
 	port, err := strconv.Atoi(strings.TrimSpace(lines[0]))
-	if err != nil {
-		return "", fmt.Errorf("DevToolsActivePort: bad port %q", lines[0])
+	if err != nil || port < 1 || port > 65535 {
+		return 0, "", fmt.Errorf("DevToolsActivePort: bad port %q", lines[0])
 	}
-	return fmt.Sprintf("ws://127.0.0.1:%d%s", port, strings.TrimSpace(lines[1])), nil
+	wsPath := strings.TrimSpace(lines[1])
+	if wsPath == "" {
+		return 0, "", fmt.Errorf("DevToolsActivePort: missing websocket path in %q", data)
+	}
+	return port, fmt.Sprintf("ws://127.0.0.1:%d%s", port, wsPath), nil
+}
+
+// parseDevToolsActivePort parses DevToolsActivePort contents and returns the
+// browser websocket URL ws://127.0.0.1:<port><path>.
+func parseDevToolsActivePort(data []byte) (string, error) {
+	_, wsURL, err := parseDevToolsActivePortParts(data)
+	return wsURL, err
 }
 
 // launchPollInterval is the delay between checks while waiting for the shared

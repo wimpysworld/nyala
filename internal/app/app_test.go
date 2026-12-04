@@ -178,7 +178,7 @@ func TestRunRemoteRejectsLaunchFlags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := tc.cli
-			cli.URL = "example.com"
+			cli.Open.URL = "example.com"
 			cli.RemoteDebuggingURL = endpoint
 			err := Run(cli, "dev", nil)
 			if err == nil {
@@ -197,7 +197,7 @@ func TestRunRemoteRejectsLaunchFlags(t *testing.T) {
 // cannot attach through fails before the viewer runs, and that the error lists
 // the accepted schemes so the user can correct the value.
 func TestRunRemoteRejectsBadScheme(t *testing.T) {
-	err := Run(CLI{URL: "example.com", RemoteDebuggingURL: "ftp://host:9222"}, "dev", nil)
+	err := Run(CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: "ftp://host:9222"}, "dev", nil)
 	if err == nil {
 		t.Fatalf("Run(ftp endpoint): want an error, got nil")
 	}
@@ -229,7 +229,7 @@ func TestRunRemotePassesValidation(t *testing.T) {
 			}
 			defer r.Close()
 			defer w.Close()
-			err = Run(CLI{URL: "example.com", RemoteDebuggingURL: endpoint}, "dev", r)
+			err = Run(CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: endpoint}, "dev", r)
 			if err == nil {
 				t.Fatalf("Run(%q): want the not-a-terminal error, got nil", endpoint)
 			}
@@ -301,8 +301,8 @@ func TestParseDisableFrameRateLimit(t *testing.T) {
 
 func TestParseURL(t *testing.T) {
 	cli := parse(t, "example.com")
-	if cli.URL != "example.com" {
-		t.Errorf("URL = %q, want the positional argument", cli.URL)
+	if cli.Open.URL != "example.com" {
+		t.Errorf("URL = %q, want the positional argument", cli.Open.URL)
 	}
 }
 
@@ -567,7 +567,7 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 			} else if !strings.Contains(err.Error(), "unsupported URL scheme") {
 				t.Errorf("tryParse(%q): err = %q, want unsupported URL scheme", raw, err)
 			}
-			if err := Run(CLI{URL: raw}, "dev", nil); err == nil {
+			if err := Run(CLI{Open: OpenCmd{URL: raw}}, "dev", nil); err == nil {
 				t.Errorf("Run(%q): want unsupported scheme error, got nil", raw)
 			} else if !strings.Contains(err.Error(), "unsupported URL scheme") {
 				t.Errorf("Run(%q): err = %q, want unsupported URL scheme", raw, err)
@@ -581,7 +581,7 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "single URL") {
 			t.Errorf("tryParse with two URLs: err = %q, want single-URL error", err)
 		}
-		if err := Run(CLI{URL: "example.com", ExtraURLs: []string{"https://example.org"}}, "dev", nil); err == nil {
+		if err := Run(CLI{Open: OpenCmd{URL: "example.com", ExtraURLs: []string{"https://example.org"}}}, "dev", nil); err == nil {
 			t.Fatal("Run with ExtraURLs: want error, got nil")
 		} else if !strings.Contains(err.Error(), "single URL") {
 			t.Errorf("Run with ExtraURLs: err = %q, want single-URL error", err)
@@ -624,7 +624,7 @@ func TestRunValidURLPassesValidation(t *testing.T) {
 			}
 			defer r.Close()
 			defer w.Close()
-			err = Run(CLI{URL: raw}, "dev", r)
+			err = Run(CLI{Open: OpenCmd{URL: raw}}, "dev", r)
 			if err == nil {
 				t.Fatalf("Run(%q): want the not-a-terminal error, got nil", raw)
 			}
@@ -649,7 +649,7 @@ func TestRunPrivateBypassesProfileResolution(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	err = Run(CLI{URL: "example.com", Private: true}, "dev", r)
+	err = Run(CLI{Open: OpenCmd{URL: "example.com"}, Private: true}, "dev", r)
 	if err == nil || !strings.Contains(err.Error(), "not a terminal") {
 		t.Fatalf("private Run error = %v, want the viewer's not-a-terminal error", err)
 	}
@@ -665,7 +665,7 @@ func TestRunPrivateLeavesConfiguredProfileAbsent(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	err = Run(CLI{URL: "example.com", Private: true}, "dev", r)
+	err = Run(CLI{Open: OpenCmd{URL: "example.com"}, Private: true}, "dev", r)
 	if err == nil || !strings.Contains(err.Error(), "not a terminal") {
 		t.Fatalf("private Run error = %v, want the viewer's not-a-terminal error", err)
 	}
@@ -678,7 +678,7 @@ func TestRunPrivateLeavesConfiguredProfileAbsent(t *testing.T) {
 // before the viewer runs, so Run returns the scheme error and never reaches the
 // tty guard or a browser launch.
 func TestRunInvalidURLReturnsSchemeError(t *testing.T) {
-	err := Run(CLI{URL: "ftp://example.com"}, "dev", nil)
+	err := Run(CLI{Open: OpenCmd{URL: "ftp://example.com"}}, "dev", nil)
 	if err == nil {
 		t.Fatalf("Run(ftp): want an error, got nil")
 	}

@@ -27,6 +27,53 @@ Mouse input works on the page. The wheel scrolls at the pointer, clicks reach th
 | `--disable-frame-rate-limit` | off | Disable Chromium's browser frame-rate limit for benchmark testing. Does not control terminal or display synchronisation. |
 | `--version` | | Print the version and exit. |
 
+## Live CDP targets
+
+List the live Chrome DevTools Protocol (CDP) browser and page endpoints for a managed persistent profile:
+
+```bash
+nyala targets
+nyala targets --json
+nyala targets --profile /path/to/profile --json
+nyala targets --browser brave --json
+```
+
+`nyala targets` accepts `--json`, `--profile`, and `--browser`. You can place `--profile` and `--browser` before or after `targets`. Profile resolution matches page launches: explicit `--profile` or `NYALA_PROFILE`, then `$XDG_DATA_HOME/nyala/profile` (or `~/.local/share/nyala/profile`) with `-brave` or `-edge` suffixes selected from `--browser`, `NYALA_BROWSER`, `CHROME_PATH`, or automatic discovery. See [Profiles and Browsers](Profiles-and-Browsers).
+
+Because `targets` is a subcommand, pass `./targets` when opening a local file named `targets` in the current directory.
+
+`nyala targets` is read-only and requires no controlling terminal, so it works in pipes, scripts, and detached shells. It never launches Chromium, creates missing profile directories or files, or holds a blocking profile lock. It still inspects the resolved local persistent profile when `NYALA_REMOTE_DEBUGGING_URL` is set in the environment.
+
+`nyala targets` probes `.nyala.lock` before reading `DevToolsActivePort`, so it ignores any stale `DevToolsActivePort` left by an unclean shutdown. When no live Nyala instance holds the lock, or `DevToolsActivePort` is absent, the command exits with status `0`. Plain-text output prints `No live browser for profile <dir>`, and `--json` emits an empty `browserWebSocketUrl` string with `"targets": []`.
+
+When a managed browser is live, `nyala targets` queries `http://127.0.0.1:<port>/json/list` directly with a 2-second timeout and bypasses proxy environment variables. It lists `page` targets only. Plain-text output prints `Profile`, `Browser`, and each target's `Target`, `Title`, `URL`, and `WS` fields (or `No open page targets.` when none are open).
+
+`--json` prints indented JSON:
+
+```json
+{
+  "profile": "/home/user/.local/share/nyala/profile",
+  "browserWebSocketUrl": "ws://127.0.0.1:9222/devtools/browser/<id>",
+  "targets": [
+    {
+      "id": "<target-id>",
+      "title": "Example Domain",
+      "url": "https://example.com/",
+      "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/<target-id>"
+    }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `profile` | Resolved persistent profile directory. |
+| `browserWebSocketUrl` | CDP WebSocket URL for the browser, or `""` when no managed browser is running. |
+| `targets` | Array of open `page` targets (always `[]` when empty). Each entry carries `id`, `title`, `url`, and `webSocketDebuggerUrl`. |
+
+> [!CAUTION]
+> Managed Chromium binds its debugging port to loopback `127.0.0.1` only. Local CDP access grants full control of that profile's browser session, including every open tab, cookie, and saved login, to the current OS user. Never forward or expose the port beyond `127.0.0.1`, and treat the profile directory and its live endpoints as sensitive.
+
 ## Keys
 
 | Binding | Action |
@@ -103,6 +150,6 @@ sudo update-alternatives --config www-browser
 
 - **Single URL only**: Nyala accepts one URL or local path argument per invocation and exits with an error when given more than one.
 - **Accepted schemes**: Nyala accepts only `http`, `https`, `file`, existing local paths, and bare hosts (which gain `https://`). Nyala rejects other explicit and opaque schemes such as `mailto:`, `javascript:`, `data:`, and `about:`.
-- **Controlling terminal required**: Detached invocations with no controlling terminal fail promptly with a non-zero exit status before launching Chromium. On Windows, `stdin` must be attached to a console because `/dev/tty` fallback applies to Unix only.
+- **Controlling terminal required**: Opening a page with no controlling terminal fails promptly with a non-zero exit status before launching Chromium. On Windows, `stdin` must be attached to a console because `/dev/tty` fallback applies to Unix only. `nyala targets` requires no controlling terminal.
 - **Remote Chromium OAuth callbacks**: Loopback callbacks (`127.0.0.1:<port>`) do not cross hosts when Nyala uses `--remote-debugging-url`. See [Remote Chromium and Proxies](Remote-Chromium-and-Proxies#oauth-loopback-callbacks).
 - **Not built into Nyala**: Nyala does not render Markdown files to HTML, split terminal multiplexer panes, or provide a background control socket or daemon.
