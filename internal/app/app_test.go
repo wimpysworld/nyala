@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -125,7 +126,7 @@ func TestHelpDescribesRemoteAttach(t *testing.T) {
 		"--remote-debugging-url=STRING",
 		"NYALA_REMOTE_DEBUGGING_URL",
 		"Attach to a running Chromium",
-		"Excludes --browser, --profile, and --private ($NYALA_REMOTE_DEBUGGING_URL)",
+		"Excludes --browser, --profile, --private, and --ssh ($NYALA_REMOTE_DEBUGGING_URL)",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help is missing %q:\n%s", want, output.String())
@@ -794,7 +795,7 @@ func TestSendMouseCarriesHover(t *testing.T) {
 	if got != want {
 		t.Errorf("hover mapping = %+v, want %+v", got, want)
 	}
-	engineAdapter{engine.New("")}.SendMouse(hover)
+	engineAdapter{ChromiumEngine: engine.New("")}.SendMouse(hover)
 }
 
 // TestTargetsRejectsPrivate guards the CLI contract and profile boundary:
@@ -894,5 +895,132 @@ func TestWriteTargetsSanitisesTerminalOutput(t *testing.T) {
 	if decoded.Profile != live.Profile || decoded.BrowserWebSocketURL != live.BrowserWebSocketURL ||
 		len(decoded.Targets) != 1 || decoded.Targets[0] != live.Targets[0] {
 		t.Errorf("json round-trip = %+v, want %+v", decoded, live)
+	}
+}
+
+// TestSSHFlagValidation covers T1: guards the CLI boundary against combining
+// --ssh with --remote-debugging-url (flag or NYALA_REMOTE_DEBUGGING_URL),
+// invalid SSH targets that could inject SSH options or traverse profile paths,
+// and combining --ssh with nyala targets.
+func TestSSHFlagValidation(t *testing.T) {
+	t.Run("valid_targets_parse", func(t *testing.T) {
+		for _, target := range []string{"devbox", "alice@dev.example.com", "alice@[::1]"} {
+			cli := parse(t, "--ssh", target, "http://localhost:3000")
+			if cli.SSH != target {
+				t.Errorf("--ssh %q: SSH = %q, want %q", target, cli.SSH, target)
+			}
+		}
+	})
+
+	t.Run("rejects_remote_debugging_url_flag_and_env", func(t *testing.T) {
+		const endpoint = "http://127.0.0.1:9222"
+
+		isolateRemoteEnv(t)
+		if _, err := tryParse("--ssh", "devbox", "--remote-debugging-url", endpoint, "http://localhost:3000"); err == nil {
+			t.Fatal("parse with --ssh and --remote-debugging-url: want error, got nil")
+		} else if !strings.Contains(err.Error(), "--ssh") || !strings.Contains(err.Error(), "does not launch Chromium") {
+			t.Errorf("parse with --ssh and --remote-debugging-url: error = %q", err)
+		}
+
+		t.Setenv("NYALA_REMOTE_DEBUGGING_URL", endpoint)
+		if _, err := tryParse("--ssh", "devbox", "http://localhost:3000"); err == nil {
+			t.Fatal("parse with --ssh and NYALA_REMOTE_DEBUGGING_URL: want error, got nil")
+		} else if !strings.Contains(err.Error(), "--ssh") || !strings.Contains(err.Error(), "does not launch Chromium") {
+			t.Errorf("parse with --ssh and NYALA_REMOTE_DEBUGGING_URL: error = %q", err)
+		}
+
+		err := Run(CLI{
+			Open:               OpenCmd{URL: "http://localhost:3000"},
+			SSH:                "devbox",
+			RemoteDebuggingURL: endpoint,
+		}, "dev", nil)
+		if err == nil {
+			t.Fatal("Run with --ssh and --remote-debugging-url: want error, got nil")
+		}
+		if !strings.Contains(err.Error(), "--ssh") || !strings.Contains(err.Error(), "--remote-debugging-url") {
+			t.Errorf("Run conflict error = %q, want both flags mentioned", err)
+		}
+	})
+
+	t.Run("rejects_invalid_targets", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		invalid := []string{
+			"-oProxyCommand=id",
+			"alice@-evil",
+			"dev box",
+			"dev\tbox",
+			"dev\nbox",
+			"dev\x00box",
+			"../devbox",
+			"a/b",
+			`a\b`,
+			".",
+			"..",
+			"alice@.",
+			"alice@..",
+			"a@b@c",
+			"@devbox",
+			"alice@",
+		}
+		for _, target := range invalid {
+			if _, err := tryParse("--ssh="+target, "http://localhost:3000"); err == nil {
+				t.Errorf("tryParse(--ssh=%q): want error, got nil", target)
+			} else if !strings.Contains(err.Error(), "invalid --ssh target") {
+				t.Errorf("tryParse(--ssh=%q): error = %q, want invalid --ssh target", target, err)
+			}
+			if err := Run(CLI{Open: OpenCmd{URL: "http://localhost:3000"}, SSH: target}, "dev", nil); err == nil {
+				t.Errorf("Run(SSH=%q): want error, got nil", target)
+			} else if !strings.Contains(err.Error(), "invalid --ssh target") {
+				t.Errorf("Run(SSH=%q): error = %q, want invalid --ssh target", target, err)
+			}
+		}
+	})
+
+	t.Run("rejects_targets_subcommand", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		for _, args := range [][]string{
+			{"targets", "--ssh", "devbox"},
+			{"--ssh", "devbox", "targets"},
+			{"targets", "--json", "--ssh", "devbox"},
+		} {
+			if _, err := tryParse(args...); err == nil {
+				t.Errorf("tryParse(%v): want error rejecting --ssh, got nil", args)
+			} else if !strings.Contains(err.Error(), "--ssh") {
+				t.Errorf("tryParse(%v): error = %q, want it to mention --ssh", args, err)
+			}
+		}
+
+		var out bytes.Buffer
+		err := RunTargets(t.Context(), CLI{SSH: "devbox"}, &out)
+		if err == nil {
+			t.Fatalf("RunTargets with SSH set: want error, got nil (output: %q)", out.String())
+		}
+		if !strings.Contains(err.Error(), "--ssh") {
+			t.Errorf("RunTargets with SSH set: error = %q, want it to mention --ssh", err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("RunTargets with SSH set: wrote %q, want empty output", out.String())
+		}
+	})
+}
+
+// TestEngineAdapterCloseRunsTeardownCallback guards tunnel teardown through
+// viewer.Stream's deferred eng.Close and handleFatalSignal paths.
+func TestEngineAdapterCloseRunsTeardownCallback(t *testing.T) {
+	called := 0
+	wantErr := errors.New("tunnel exit failed")
+	adapter := engineAdapter{
+		ChromiumEngine: engine.New(""),
+		onClose: func() error {
+			called++
+			return wantErr
+		},
+	}
+	err := adapter.Close()
+	if called != 1 {
+		t.Errorf("onClose calls = %d, want 1", called)
+	}
+	if !errors.Is(err, wantErr) {
+		t.Errorf("Close() error = %v, want %v", err, wantErr)
 	}
 }

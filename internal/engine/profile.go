@@ -49,10 +49,14 @@ func (e *ChromiumEngine) openProfileGuard() error {
 	return nil
 }
 
-// tryExclusive attempts LOCK_EX|LOCK_NB. It returns false when another
-// process holds the lock in any mode, and true when this engine now holds the
-// exclusive lock and is the launcher or the last client.
+// tryExclusive attempts LOCK_EX|LOCK_NB. It returns true immediately when this
+// guard already holds the exclusive lock, false when another process holds the
+// lock in any mode, and true when this engine now holds the exclusive lock and
+// is the launcher or the last client.
 func (g *profileGuard) tryExclusive() (bool, error) {
+	if g.mode == lockExclusive {
+		return true, nil
+	}
 	err := tryLockFile(g.file, lockExclusive)
 	if isLockBusy(err) {
 		return false, nil
@@ -97,8 +101,12 @@ func (g *profileGuard) downgrade() error {
 	return nil
 }
 
-// unlock releases the held lock and keeps the fd open for a later attempt.
+// unlock releases the held lock and keeps the fd open for a later attempt. It
+// is a no-op when no lock is currently held.
 func (g *profileGuard) unlock() error {
+	if g.mode == 0 {
+		return nil
+	}
 	if err := unlockFile(g.file); err != nil {
 		return fmt.Errorf("unlock profile guard: %w", err)
 	}
@@ -169,7 +177,7 @@ func (e *ChromiumEngine) releaseProfileGuard() error {
 	if guard == nil {
 		return nil
 	}
-	unlockErr := unlockFile(guard.file)
+	unlockErr := guard.unlock()
 	closeErr := guard.file.Close()
 	return errors.Join(unlockErr, closeErr)
 }

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,6 +26,19 @@ import (
 	"github.com/wimpysworld/nyala/internal/render/font"
 )
 
+// nyalaDataDir returns the base directory for Nyala persistent state beneath
+// XDG_DATA_HOME or the user's home directory.
+func nyalaDataDir() (string, error) {
+	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
+		return filepath.Join(dataHome, "nyala"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve profile directory: %w", err)
+	}
+	return filepath.Join(home, ".local", "share", "nyala"), nil
+}
+
 // resolveProfileDir returns the profile directory to use. It tries, in order:
 // the --profile flag value, the NYALA_PROFILE environment variable, a profile
 // beneath XDG_DATA_HOME, then a profile beneath the user's home directory. It
@@ -35,14 +50,55 @@ func resolveProfileDir(flag string) (string, error) {
 	if value := os.Getenv("NYALA_PROFILE"); value != "" {
 		return value, nil
 	}
-	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
-		return filepath.Join(dataHome, "nyala", "profile"), nil
-	}
-	home, err := os.UserHomeDir()
+	base, err := nyalaDataDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot resolve profile directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, ".local", "share", "nyala", "profile"), nil
+	return filepath.Join(base, "profile"), nil
+}
+
+// resolveSSHProfileDir returns the persistent profile directory for --ssh mode.
+// An explicit --profile flag wins verbatim; otherwise it derives a host-scoped
+// directory beneath <nyalaDataDir>/ssh/<key>, ignoring NYALA_PROFILE so remote
+// localhost cookies never mix with local browsing state.
+func resolveSSHProfileDir(flag, sshTarget string) (string, error) {
+	if flag != "" {
+		return flag, nil
+	}
+	base, err := nyalaDataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "ssh", sshProfileKey(sshTarget)), nil
+}
+
+// sshProfileKey derives a readable, filesystem-safe, collision-resistant
+// directory name of the form <safe>-<sha256-hex-8> for sshTarget.
+func sshProfileKey(target string) string {
+	sum := sha256.Sum256([]byte(target))
+	hash8 := hex.EncodeToString(sum[:4])
+
+	var b strings.Builder
+	b.Grow(len(target))
+	for _, r := range target {
+		isSafe := (r >= 'A' && r <= 'Z') ||
+			(r >= 'a' && r <= 'z') ||
+			(r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '@' || r == '-'
+		if isSafe {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	safe := strings.Trim(b.String(), ".")
+	if len(safe) > 48 {
+		safe = strings.TrimRight(safe[:48], ".")
+	}
+	if safe == "" {
+		safe = "host"
+	}
+	return safe + "-" + hash8
 }
 
 // surfaceFloorPx is the minimum captured-surface dimension. A 0x0 pty (the agent
@@ -106,6 +162,8 @@ type allocatorConfig struct {
 	enableGPU             bool
 	enableAudio           bool
 	disableFrameRateLimit bool
+	disableNonProxiedUDP  bool
+	exclusiveProfile      bool
 }
 
 // newAllocator builds a chromedp ExecAllocator for the resolved executable,
@@ -224,6 +282,9 @@ func launchFlags(cfg allocatorConfig) []launchFlag {
 	}
 	for _, pair := range proxyFlags(cfg.proxy) {
 		flags = append(flags, launchFlag{pair[0], pair[1]})
+	}
+	if cfg.disableNonProxiedUDP {
+		flags = append(flags, launchFlag{"force-webrtc-ip-handling-policy", "disable_non_proxied_udp"})
 	}
 	index := make(map[string]int, len(flags))
 	out := flags[:0]
@@ -817,12 +878,17 @@ func launchPrivate(cfg allocatorConfig) (context.Context, context.CancelFunc, fu
 	return ctx, cancel, closeBrowser
 }
 
+// errProfileInUse is returned without retrying when an exclusive-profile
+// session (such as --ssh) finds .nyala.lock already held by another session.
+var errProfileInUse = errors.New("profile is already in use by another Nyala session")
+
 // launchShared connects this engine to the profile's shared Chromium, spawning
 // it when no other client has. Each attempt takes the lock in the right mode
 // through attachShared, then creates this instance's own target with
 // newInstanceTarget. A failed attempt unlocks the guard and retries, capped at
-// maxLaunchAttempts. It returns the target context, a raw cancel that cancels the
-// target then the websocket, and the sharedCloseOp graceful close.
+// maxLaunchAttempts, except for errProfileInUse which fails immediately. It
+// returns the target context, a raw cancel that cancels the target then the
+// websocket, and the sharedCloseOp graceful close.
 func (e *ChromiumEngine) launchShared(cfg allocatorConfig) (context.Context, context.CancelFunc, func(context.Context) error, error) {
 	if err := e.openProfileGuard(); err != nil {
 		return nil, nil, nil, err
@@ -858,16 +924,22 @@ func (e *ChromiumEngine) launchShared(cfg allocatorConfig) (context.Context, con
 			closeSocket()
 		}
 		errs = append(errs, err, guard.unlock())
+		if errors.Is(err, errProfileInUse) {
+			return nil, nil, nil, err
+		}
 	}
 	return nil, nil, nil, fmt.Errorf("launch shared browser after %d attempts: %w", maxLaunchAttempts, errors.Join(errs...))
 }
 
 // attachShared runs one lock-and-connect attempt. The LOCK_EX winner is the
 // launcher: it adopts or spawns the browser through spawnShared, then downgrades
-// to LOCK_SH so waiting clients proceed. Every other engine waits for LOCK_SH,
-// reads DevToolsActivePort, and connects. It returns the holder context and its
-// socket cancel. On error the caller unlocks and retries, so a client whose
-// launcher died, or whose browser is gone, becomes the launcher itself.
+// to LOCK_SH so waiting clients proceed, unless cfg.exclusiveProfile keeps
+// LOCK_EX held for the session lifetime. When cfg.exclusiveProfile is true and
+// another session holds the lock, it fails immediately with errProfileInUse.
+// Otherwise other engines wait for LOCK_SH, read DevToolsActivePort, and
+// connect. It returns the holder context and its socket cancel. On error the
+// caller unlocks and retries, so a client whose launcher died, or whose browser
+// is gone, becomes the launcher itself.
 func attachShared(guard *profileGuard, cfg allocatorConfig, connect connectFunc) (context.Context, context.CancelFunc, error) {
 	exclusive, err := guard.tryExclusive()
 	if err != nil {
@@ -878,11 +950,16 @@ func attachShared(guard *profileGuard, cfg allocatorConfig, connect connectFunc)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := guard.downgrade(); err != nil {
-			closeSocket()
-			return nil, nil, err
+		if !cfg.exclusiveProfile {
+			if err := guard.downgrade(); err != nil {
+				closeSocket()
+				return nil, nil, err
+			}
 		}
 		return holder, closeSocket, nil
+	}
+	if cfg.exclusiveProfile {
+		return nil, nil, fmt.Errorf("%w: %q; close the other session or pass --private or a separate --profile", errProfileInUse, cfg.profileDir)
 	}
 	lockCtx, stopLock := context.WithTimeout(context.Background(), sharedLockTimeout)
 	defer stopLock()
@@ -924,9 +1001,11 @@ func spawnShared(guard *profileGuard, cfg allocatorConfig, connect connectFunc) 
 		return nil, nil, err
 	}
 	if pid, ok := guard.readPID(); ok && processAlive(pid) {
-		if wsURL, err := readDevToolsActivePort(profileDir); err == nil {
-			if holder, closeSocket, err := connect(context.Background(), wsURL, adoptConnectTimeout); err == nil {
-				return holder, closeSocket, nil
+		if !cfg.exclusiveProfile {
+			if wsURL, err := readDevToolsActivePort(profileDir); err == nil {
+				if holder, closeSocket, err := connect(context.Background(), wsURL, adoptConnectTimeout); err == nil {
+					return holder, closeSocket, nil
+				}
 			}
 		}
 		stopBrowser(pid, profileDir)
@@ -1102,16 +1181,20 @@ func RemoteLostControls() []string {
 // It stores the context, its cancel, the graceful close, and the window id on
 // the engine.
 func (e *ChromiumEngine) launch(flag string) error {
-	if e.proxyErr != nil {
-		return e.proxyErr
-	}
 	e.mu.Lock()
+	proxy := e.proxy
+	proxyErr := e.proxyErr
 	surfW, surfH := e.surfaceSize(e.cols, e.rows)
 	forcing := e.backend.UsesTextOverlay()
 	z := e.layoutScale()
 	disableFrameRateLimit := e.disableFrameRateLimit
+	disableNonProxiedUDP := e.disableNonProxiedUDP
+	exclusiveProfile := e.exclusiveProfile
 	remoteURL := e.remoteURL
 	e.mu.Unlock()
+	if proxyErr != nil {
+		return proxyErr
+	}
 	var (
 		ctx          context.Context
 		cancel       context.CancelFunc
@@ -1141,10 +1224,12 @@ func (e *ChromiumEngine) launch(flag string) error {
 			surfaceWidth:          surfW,
 			surfaceHeight:         surfH,
 			scale:                 z,
-			proxy:                 e.proxy,
+			proxy:                 proxy,
 			enableGPU:             true,
 			enableAudio:           audioAvailable(),
 			disableFrameRateLimit: disableFrameRateLimit,
+			disableNonProxiedUDP:  disableNonProxiedUDP,
+			exclusiveProfile:      exclusiveProfile,
 		}
 		if profileDir == "" {
 			ctx, cancel, closeBrowser = launchPrivate(cfg)
@@ -1198,7 +1283,7 @@ func (e *ChromiumEngine) launch(flag string) error {
 	e.mu.Lock()
 	e.sizedSurfaceW, e.sizedSurfaceH, e.sizedScale = surfW, surfH, z
 	e.mu.Unlock()
-	if err := e.enableProxyAuth(ctx); err != nil {
+	if err := enableProxyAuth(ctx, proxy); err != nil {
 		e.teardownSession()
 		return wrap(err)
 	}
@@ -1268,13 +1353,8 @@ func proxyAuthDecision(ev any, answered map[fetch.RequestID]bool, cfg ProxyConfi
 // and no-proxy paths register no listener and call no fetch.Enable, and pay zero
 // per-request Fetch cost. With credentials it mirrors the watchCrash listener:
 // the answered-id set is created per session here (not a shared engine field), so
-// a rebuild that re-runs launch resets it. The proxy user and password live on
-// the set-once e.proxy and need no lock; the listener runs its CDP call in a
+// a rebuild that re-runs launch resets it. The listener runs its CDP call in a
 // goroutine and never holds e.mu across chromedp.Run.
-func (e *ChromiumEngine) enableProxyAuth(ctx context.Context) error {
-	return enableProxyAuth(ctx, e.proxy)
-}
-
 func enableProxyAuth(ctx context.Context, cfg ProxyConfig) error {
 	if !cfg.HasCredentials {
 		return nil

@@ -1,6 +1,6 @@
 # Remote Chromium and Proxies
 
-Nyala can attach to an already-running Chrome or Chromium over the Chrome DevTools Protocol (CDP) and can route managed browser launches through standard proxy environment variables.
+Nyala supports three remote and proxy workflows. It can attach to an already-running Chrome or Chromium over the Chrome DevTools Protocol (CDP). It can also tunnel a local managed browser through an OpenSSH dynamic SOCKS5 proxy, or route managed launches through standard proxy environment variables.
 
 ## Attach to a remote Chromium
 
@@ -49,7 +49,7 @@ Use the `http` form unless you have a reason to pin one browser socket. `https` 
 
 ### Flag restrictions
 
-`--remote-debugging-url` cannot be combined with `--browser`, `--profile`, or `--private`. Nyala does not launch Chromium in this mode, so each of those flags is rejected with an error that names it. Managed launch stays the default when the flag is absent. See [Profiles and Browsers](Profiles-and-Browsers) for managed browser options.
+`--remote-debugging-url` cannot be combined with `--browser`, `--profile`, `--private`, or `--ssh`. Nyala does not launch Chromium in this mode, so each of those flags is rejected with an error that names it. Managed launch stays the default when the flag is absent. See [Profiles and Browsers](Profiles-and-Browsers) for managed browser options.
 
 ### What you see and what you lose
 
@@ -91,6 +91,64 @@ Three workarounds handle this split:
 
 > [!CAUTION]
 > The debugging port grants full control of that Chrome profile: every open tab, every cookie, every saved login. Bind it to `127.0.0.1` as in the recipe above and reach it over SSH only. Never expose the port on a network interface, and never put it behind a plain port forward on a shared host.
+
+## Dynamic SSH SOCKS5 proxy
+
+Use `--ssh` to browse services bound to `localhost` on a remote machine without installing Nyala or Chromium there:
+
+```bash
+nyala --ssh <user@host> http://localhost:<port>
+```
+
+The target can be a `host`, `user@host`, or an SSH config alias. Nyala validates the target before launching `ssh`. It rejects empty values, leading `-`, whitespace, control characters, path separators, `.` or `..`, and malformed `@` syntax.
+
+### Choosing `--ssh` or `--remote-debugging-url`
+
+| Aspect | `--ssh` | `--remote-debugging-url` |
+|---|---|---|
+| Where Nyala runs | Local machine | Remote host (or any host with tunnel access) |
+| Where Chromium runs | Local managed headless Chromium | Already-running Chrome or Chromium (typically on your laptop) |
+| Remote host requirements | OpenSSH server with TCP forwarding | Nyala installed and an `ssh -R` reverse tunnel |
+| Managed browser controls | Full control (device scale, headless, GPU, audio, proxy) | Fixed by the existing browser |
+| Remote `localhost` access | Direct through the local SOCKS5 proxy | Fails for remote loopback addresses unless forwarded separately |
+
+### Proxy and WebRTC behaviour
+
+Nyala allocates a free loopback TCP port on `127.0.0.1` and launches local Chromium with three network switches:
+
+- `--proxy-server=socks5://127.0.0.1:<port>`: routes browser traffic through the SSH tunnel.
+- `--proxy-bypass-list=<-loopback>`: sends `localhost`, `127.0.0.1`, and `::1` through the proxy instead of bypassing to your local machine.
+- `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`: blocks non-proxied WebRTC UDP traffic so local IP addresses do not leak outside the tunnel.
+
+`--ssh` overrides ambient proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`).
+
+### SSH lifecycle and teardown
+
+Nyala starts `ssh` from `PATH` before the viewer enters raw or alternate-screen terminal mode. `ssh` inherits the controlling terminal on `stdin` and writes prompts to `stderr`, so interactive passphrase, password, and host-key prompts work normally. Nyala then waits until the local SOCKS5 port accepts TCP connections before starting the viewer.
+
+Tunnel management differs by platform:
+
+- **Unix (Linux and macOS)**: Nyala creates a per-session `0700` temporary control directory and starts an OpenSSH ControlMaster with `ssh -f -N -M -S <ctl> -D 127.0.0.1:<port> -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- <target>`. On teardown, Nyala runs `ssh -S <ctl> -O exit -- <target>` and removes the temporary control directory.
+- **Windows**: OpenSSH on Windows does not support ControlMaster Unix sockets. Nyala starts a managed child process with `ssh -N -D 127.0.0.1:<port> -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- <target>`, then kills and reaps that child process on teardown.
+
+Teardown runs on normal quit (<kbd>Ctrl</kbd>+<kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd>), on startup or launch failure, and on caught fatal signals (`SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM`). Nyala closes Chromium first, then stops the SSH tunnel.
+
+### Profile isolation and session locking
+
+By default, `--ssh` stores cookies and site data in a host-scoped persistent profile directory:
+
+- `$XDG_DATA_HOME/nyala/ssh/<safe>-<hash8>` when `XDG_DATA_HOME` is set
+- `~/.local/share/nyala/ssh/<safe>-<hash8>` otherwise
+
+`<safe>` is the sanitised SSH target (capped at 48 bytes) and `<hash8>` is the first 8 hex characters of the target's SHA-256 hash. Default Brave and Microsoft Edge launches append `-brave` or `-edge` to that path. `--ssh` ignores `NYALA_PROFILE` so remote `localhost` cookies do not mix with local browsing state.
+
+Pass `--profile <dir>` to use an explicit persistent profile directory verbatim. Pass `--private` to use a disposable profile and ignore `--profile` and the host-scoped default.
+
+Chromium binds `--proxy-server=socks5://127.0.0.1:<port>` at startup, so one browser process cannot serve two sessions with different ephemeral tunnel ports. A `--ssh` session holds `.nyala.lock` exclusively (`LOCK_EX`) for its lifetime and stops any stale browser process on that profile instead of adopting it. Starting a second `--ssh` session against the same profile fails immediately with a profile-in-use error. To run concurrent sessions, pass `--private` or a separate `--profile`.
+
+### SSH flag restrictions
+
+`--ssh` cannot be combined with `--remote-debugging-url` (including `NYALA_REMOTE_DEBUGGING_URL`), because remote attach does not launch a local Chromium. `nyala targets` also rejects `--ssh`. To inspect live CDP targets for a host-scoped SSH profile, pass its directory explicitly with `nyala targets --profile <dir>`.
 
 ## Proxy configuration
 

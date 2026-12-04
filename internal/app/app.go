@@ -16,9 +16,11 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -26,6 +28,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/wimpysworld/nyala/internal/engine"
+	"github.com/wimpysworld/nyala/internal/sshtunnel"
 	"github.com/wimpysworld/nyala/internal/viewer"
 )
 
@@ -60,12 +63,17 @@ type CLI struct {
 	// Private uses a disposable browser profile and ignores persistent profile settings.
 	Private bool `help:"Use a disposable browser profile and ignore --profile." name:"private"`
 
+	// SSH tunnels managed local Chromium traffic through a dynamic OpenSSH
+	// SOCKS5 proxy so remote localhost services load locally. It excludes
+	// --remote-debugging-url and defaults to a host-scoped persistent profile.
+	SSH string `help:"Tunnel traffic through a dynamic SSH SOCKS5 proxy (host, user@host, or SSH config alias). Excludes --remote-debugging-url." name:"ssh"`
+
 	// RemoteDebuggingURL attaches to a running Chromium at its debugging
-	// endpoint instead of launching one. It excludes --browser, --profile, and
-	// --private. Kong reads NYALA_REMOTE_DEBUGGING_URL for it at parse time,
-	// unlike the engine-side environment lookups for --browser and --profile,
-	// because validateLaunchMode checks the flag here in app.
-	RemoteDebuggingURL string `help:"Attach to a running Chromium at http://host:port or ws://host:port/devtools/browser/<id> instead of launching one. Excludes --browser, --profile, and --private." name:"remote-debugging-url" env:"NYALA_REMOTE_DEBUGGING_URL"`
+	// endpoint instead of launching one. It excludes --browser, --profile,
+	// --private, and --ssh. Kong reads NYALA_REMOTE_DEBUGGING_URL for it at
+	// parse time, unlike the engine-side environment lookups for --browser and
+	// --profile, because validateLaunchMode checks the flag here in app.
+	RemoteDebuggingURL string `help:"Attach to a running Chromium at http://host:port or ws://host:port/devtools/browser/<id> instead of launching one. Excludes --browser, --profile, --private, and --ssh." name:"remote-debugging-url" env:"NYALA_REMOTE_DEBUGGING_URL"`
 
 	// DisableFrameRateLimit removes Chromium's browser frame-rate limit. It does
 	// not control terminal or display synchronisation.
@@ -142,13 +150,31 @@ func Run(cli CLI, version string, tty *os.File) error {
 	switch {
 	case cli.RemoteDebuggingURL != "":
 		chromium.SetRemoteDebuggingURL(cli.RemoteDebuggingURL)
+	case cli.SSH != "":
+		if !cli.Private {
+			if err := chromium.SetSSHProfileDir(cli.Profile, cli.SSH); err != nil {
+				return err
+			}
+		}
 	case !cli.Private:
 		if err := chromium.SetProfileDir(cli.Profile); err != nil {
 			return err
 		}
 	}
+	var onClose func() error
+	if cli.SSH != "" {
+		startCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM)
+		tunnel, err := sshtunnel.Start(startCtx, cli.SSH, tty)
+		stopSignals()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tunnel.Close() }()
+		chromium.SetSSHProxy(tunnel.SOCKSAddr())
+		onClose = tunnel.Close
+	}
 	chromium.SetDisableFrameRateLimit(cli.DisableFrameRateLimit)
-	eng := engineAdapter{chromium}
+	eng := engineAdapter{ChromiumEngine: chromium, onClose: onClose}
 	return viewer.Stream(eng, target, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version)
 }
 
@@ -223,8 +249,26 @@ func sanitiseTerminalText(s string) string {
 // engineAdapter wraps a ChromiumEngine to satisfy viewer.Engine. The viewer
 // declares the methods it needs with terminal-neutral parameters, so it never
 // imports the engine package; the adapter maps the viewer's string key code to
-// the engine's Key. The other methods pass straight through.
-type engineAdapter struct{ *engine.ChromiumEngine }
+// the engine's Key and runs any post-close teardown callback (such as stopping an
+// SSH tunnel) after ChromiumEngine.Close. The other methods pass straight
+// through.
+type engineAdapter struct {
+	*engine.ChromiumEngine
+	onClose func() error
+}
+
+// Close tears down the Chromium engine and then runs any post-close teardown
+// callback such as closing an SSH tunnel.
+func (a engineAdapter) Close() error {
+	var err error
+	if a.ChromiumEngine != nil {
+		err = a.ChromiumEngine.Close()
+	}
+	if a.onClose != nil {
+		err = errors.Join(err, a.onClose())
+	}
+	return err
+}
 
 // SendKey maps a viewer key code to an engine Key. The engine dispatches every
 // stroke code (Tab, Enter, and the caret keys such as ArrowUp and PageDown) as
@@ -360,45 +404,57 @@ func validateExtraURLs(open OpenCmd) error {
 	return nil
 }
 
-// validateTargetsMode rejects --private on the targets subcommand because
-// disposable profiles are excluded from persistent-profile target discovery.
+// validateTargetsMode rejects --private and --ssh on the targets subcommand:
+// disposable profiles are excluded from persistent-profile discovery, and
+// host-scoped SSH profiles are inspected by passing --profile explicitly.
 func validateTargetsMode(cli CLI) error {
 	if cli.Private {
 		return errors.New("targets cannot be combined with --private: disposable profiles are excluded")
+	}
+	if cli.SSH != "" {
+		return errors.New("targets cannot be combined with --ssh: pass --profile to inspect a host-scoped SSH profile")
 	}
 	return nil
 }
 
 // validateLaunchMode checks that the launch flags agree with the launch mode.
-// Without --remote-debugging-url every combination is valid. With it, Nyala
-// does not launch Chromium, so --browser, --profile, and --private are
-// rejected, and the endpoint must carry an http, https, ws, or wss scheme.
+// With --remote-debugging-url, Nyala does not launch Chromium, so --browser,
+// --profile, --private, and --ssh are rejected, and the endpoint must carry an
+// http, https, ws, or wss scheme. With --ssh alone, the SSH target is
+// validated against option injection and unsafe path characters.
 func validateLaunchMode(cli CLI) error {
-	if cli.RemoteDebuggingURL == "" {
-		return nil
+	if cli.RemoteDebuggingURL != "" {
+		var flag string
+		switch {
+		case cli.Browser != "":
+			flag = "--browser"
+		case cli.Profile != "":
+			flag = "--profile"
+		case cli.Private:
+			flag = "--private"
+		case cli.SSH != "":
+			flag = "--ssh"
+		}
+		if flag != "" {
+			return fmt.Errorf("--remote-debugging-url cannot be combined with %s: Nyala does not launch Chromium when it attaches to %s", flag, cli.RemoteDebuggingURL)
+		}
+		parsed, err := url.Parse(cli.RemoteDebuggingURL)
+		if err != nil {
+			return fmt.Errorf("invalid --remote-debugging-url %q: %w", cli.RemoteDebuggingURL, err)
+		}
+		switch parsed.Scheme {
+		case "http", "https", "ws", "wss":
+			return nil
+		default:
+			return fmt.Errorf("unsupported --remote-debugging-url scheme %q in %s (want http, https, ws, or wss)", parsed.Scheme, cli.RemoteDebuggingURL)
+		}
 	}
-	var flag string
-	switch {
-	case cli.Browser != "":
-		flag = "--browser"
-	case cli.Profile != "":
-		flag = "--profile"
-	case cli.Private:
-		flag = "--private"
+	if cli.SSH != "" {
+		if err := sshtunnel.ValidateTarget(cli.SSH); err != nil {
+			return fmt.Errorf("invalid --ssh target %q: %w", cli.SSH, err)
+		}
 	}
-	if flag != "" {
-		return fmt.Errorf("--remote-debugging-url cannot be combined with %s: Nyala does not launch Chromium when it attaches to %s", flag, cli.RemoteDebuggingURL)
-	}
-	parsed, err := url.Parse(cli.RemoteDebuggingURL)
-	if err != nil {
-		return fmt.Errorf("invalid --remote-debugging-url %q: %w", cli.RemoteDebuggingURL, err)
-	}
-	switch parsed.Scheme {
-	case "http", "https", "ws", "wss":
-		return nil
-	default:
-		return fmt.Errorf("unsupported --remote-debugging-url scheme %q in %s (want http, https, ws, or wss)", parsed.Scheme, cli.RemoteDebuggingURL)
-	}
+	return nil
 }
 
 // normaliseURL resolves an explicit URL, an existing local file path, or a
