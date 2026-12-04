@@ -116,8 +116,14 @@ func resolveManagedProfileDir(profileFlag, browserFlag string) (string, error) {
 // beneath profileDir. It opens an existing lock file with O_RDWR (without
 // O_CREATE, so missing directories or files are never created while supplying
 // the write access Windows LockFileEx requires for an exclusive lock probe).
-// When the exclusive probe reports busy, the descriptor is closed immediately
-// without taking any lock so shared browser teardown is never blocked.
+// Neither flock(2) nor Windows LockFileEx provides a portable non-acquiring
+// query (Linux fcntl F_GETLK does not observe flock locks), and a shared lock
+// probe would not detect live clients holding lockShared. When the probe
+// reports busy, it closes the descriptor without holding a lock. When unlocked,
+// it briefly takes lockExclusive and releases it immediately. A concurrent
+// launch retries via launchShared, whereas a closing last client that loses its
+// single tryExclusive upgrade in sharedCloseOp during that window can leave
+// Chromium running until the next launch adopts or stops it in spawnShared.
 func profileLockBusy(profileDir string) (bool, error) {
 	lockPath := filepath.Join(profileDir, profileLockName)
 	file, err := os.OpenFile(lockPath, os.O_RDWR, 0)
