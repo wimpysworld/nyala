@@ -136,10 +136,10 @@ const probePollTimeout = 120 * time.Millisecond
 // shared-memory object holding a 1x1 f=24 pixel, the three cell-size queries,
 // the XTVERSION identity query, the kitty keyboard-protocol flags query, the
 // OSC 11 background-colour query, the OSC 22 pointer-shape capability query,
-// the OSC 4 palette query, then the DA1 fence. The kitty queries store
-// nothing (a=q); DA1 is last so its reply marks the end of the batch.
-// Terminals that ignore a query stay silent, and the DA1 fence still bounds
-// the read.
+// the OSC 4 palette query, the DEC 2031 colour-scheme query (CSI ?996n), then
+// the DA1 fence. The kitty queries store nothing (a=q); DA1 is last so its
+// reply marks the end of the batch. Terminals that ignore a query stay silent,
+// and the DA1 fence still bounds the read.
 //
 // The OSC 11 query rides here rather than mid-session because the handshake
 // runs before the key reader goroutine exists, so its reply is parsed off the
