@@ -206,10 +206,7 @@ func handleFatalSignal(sig os.Signal, restore func(), closeEngine func() error, 
 func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string) (err error) {
 	scheme := resolveScheme(blocks, os.Environ())
 	// The live fps meter counts every drawn frame for the badge and the quit
-	// summary. The session summary defer is registered before setupViewer's restore
-	// below, so LIFO runs it last: after raw mode and the full-screen escapes are
-	// undone, so its line lands readable on the normal screen. The meter is nil
-	// unless NYALA_FPS_TIMING is set.
+	// summary. The meter is nil unless NYALA_FPS_TIMING is set.
 	fps := newFPSMeter(os.Environ())
 	// Read the optional ingest reporter on every session so an off run can report
 	// decode failures at quit. When the meter is armed, the same reporter supplies
@@ -219,7 +216,6 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	if fps != nil {
 		fps.ingest = ingest
 	}
-	defer printStreamSummary(os.Stdout, fps, ingest)
 	fd, st, restore, err := setupViewer(tty, colourFlag, kittyTransport, scheme)
 	if err != nil {
 		return err
@@ -246,6 +242,16 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	// push. It is an atomic because the fatal-signal watcher goroutine reads
 	// it through restoreTerminal.
 	var titlePushed atomic.Bool
+	// Register the post-restore report defer after setupViewer succeeds and
+	// before restoreTerminal so LIFO restores the terminal first, writes the
+	// quit summary to tty rather than a caller's captured stdout, and flushes
+	// any mid-frame diagnostics to stderr on the normal screen.
+	defer func() {
+		printStreamSummary(tty, fps, ingest)
+		if session != nil {
+			session.flushWarnings(os.Stderr)
+		}
+	}()
 	restoreTerminal := func() {
 		restoreOnce.Do(func() {
 			if stopKeys != nil {
@@ -346,12 +352,17 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	// A caught signal restores the terminal before bounded browser teardown can
 	// wait, or raw mode and mouse reporting could remain active during that wait.
 	// The watcher shares restoreTerminal's Once with the deferred teardown, so the
-	// restore runs exactly once, then the engine closes before the process exits
-	// with the unchanged 128-plus-signal status. It starts after session is set,
-	// so the drawn-state read never races this goroutine's start.
+	// restore runs exactly once, then the engine closes and recorded warnings
+	// flush to stderr before the process exits with the unchanged 128-plus-signal
+	// status. It starts after session is set, so the drawn-state and warning
+	// reads never race this goroutine's start.
 	fatal := make(chan os.Signal, 1)
 	signal.Notify(fatal, fatalSignals...)
-	stopFatal := watchFatalSignal(fatal, restoreTerminal, eng.Close, os.Exit)
+	fatalExit := func(status int) {
+		s.flushWarnings(os.Stderr)
+		os.Exit(status)
+	}
+	stopFatal := watchFatalSignal(fatal, restoreTerminal, eng.Close, fatalExit)
 	// Restoring the terminal stops the key reader. Join the watcher so a
 	// closed key channel cannot let Stream return before the fatal exit.
 	defer stopFatal()
@@ -492,8 +503,10 @@ type streamSession struct {
 	// firstDrawn is atomic because the producer goroutine writes it per frame
 	// while Stream's fatal-signal watcher reads it for the teardown escapes.
 	firstDrawn   atomic.Bool
-	nilImageOnce sync.Once // guards the one-shot nil-image diagnostic
-	resizeOnce   sync.Once // guards the one-shot dropped-resize diagnostic
+	nilImageOnce sync.Once  // guards the one-shot nil-image diagnostic
+	resizeOnce   sync.Once  // guards the one-shot dropped-resize diagnostic
+	warningsMu   sync.Mutex // guards warnings across the producer loop and fatal-signal teardown
+	warnings     []string   // post-restore stderr diagnostics
 	// writer owns the terminal writes on its own goroutine, so the producer's next
 	// frame encode overlaps the current frame's write. It is nil until loop starts
 	// the pipeline and nil again after loop stops it, so the startup and teardown
@@ -1040,7 +1053,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			}
 			if !frame.HasImage() {
 				s.nilImageOnce.Do(func() {
-					fmt.Fprintln(os.Stderr, "nyala: dropped a frame with no image")
+					s.recordWarning("nyala: dropped a frame with no image\n")
 				})
 				continue
 			}
@@ -1698,7 +1711,7 @@ func (s *streamSession) resize() error {
 		// A GetSize failure drops this resize: the engine keeps the old grid, so the
 		// view desyncs until the next resize. A one-shot diagnostic makes it observable.
 		s.resizeOnce.Do(func() {
-			fmt.Fprintf(os.Stderr, "nyala: dropped a resize (terminal size unavailable): %v\n", err)
+			s.recordWarning(fmt.Sprintf("nyala: dropped a resize (terminal size unavailable): %v\n", err))
 		})
 		return nil
 	}
@@ -2767,6 +2780,26 @@ func (m *fpsMeter) refresh(now time.Time) {
 	// burst is older than fpsPeakHold the text falls back to 0.
 	m.samplePeak(now)
 	m.formatBarText(now)
+}
+
+// recordWarning buffers a session diagnostic for post-restore stderr output.
+func (s *streamSession) recordWarning(msg string) {
+	s.warningsMu.Lock()
+	s.warnings = append(s.warnings, msg)
+	s.warningsMu.Unlock()
+}
+
+// flushWarnings writes and clears diagnostics recorded during the session
+// after the terminal has been restored, keeping stderr output out of active
+// frames and preventing duplicate output if called more than once.
+func (s *streamSession) flushWarnings(w io.Writer) {
+	s.warningsMu.Lock()
+	msgs := s.warnings
+	s.warnings = nil
+	s.warningsMu.Unlock()
+	for _, msg := range msgs {
+		_, _ = io.WriteString(w, msg)
+	}
 }
 
 // printStreamSummary writes the one session-end report. An armed fps meter owns

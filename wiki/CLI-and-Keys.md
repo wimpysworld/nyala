@@ -6,7 +6,9 @@ Open a page from the terminal:
 nyala example.com
 ```
 
-A bare host gains an `https://` scheme. Nyala accepts the `http`, `https`, and `file` schemes and rejects all other schemes. Nyala launches headless Chromium, streams the live page, and renders it to the TTY.
+Nyala accepts one URL or local file path argument and rejects multiple arguments. An existing local path (`./report.html`, `~/index.html`, an absolute path, or an existing relative path) resolves to a percent-escaped `file://` URL. Otherwise, a bare host or `host:port` gains an `https://` scheme. Nyala accepts only the `http`, `https`, and `file` schemes and rejects other explicit or opaque schemes such as `mailto:`, `javascript:`, or `data:`.
+
+Nyala launches headless Chromium, streams the live page, and renders it to the terminal. On Unix, when `stdin` is not a read-write terminal, Nyala opens `/dev/tty` instead. On Windows, Nyala uses `stdin` when it is attached to a console. When no controlling terminal is available, Nyala exits with a non-zero status before launching Chromium.
 
 Mouse input works on the page. The wheel scrolls at the pointer, clicks reach the page, and dragging works on sliders, maps, scrollbars, and page text. Pages also see pointer movement, so links highlight under the pointer and hover menus open.
 
@@ -14,7 +16,7 @@ Mouse input works on the page. The wheel scrolls at the pointer, clicks reach th
 
 | Flag | Default | Description |
 |---|---|---|
-| `<url>` | required | Page to open. |
+| `<url>` | required | Page or existing local file to open. |
 | `--browser` | auto | Browser executable. Chrome/Chromium takes precedence over Brave, then Microsoft Edge. See [Profiles and Browsers](Profiles-and-Browsers). |
 | `--profile` | browser-specific | Persistent browser profile directory. `NYALA_PROFILE` and `XDG_DATA_HOME` can change the default. See [Profiles and Browsers](Profiles-and-Browsers). |
 | `--private` | off | Use a disposable browser profile and ignore persistent profile settings. |
@@ -75,3 +77,32 @@ Mouse input works on the page. The wheel scrolls at the pointer, clicks reach th
 - **Terminal capability gates**: The Block mode and colour cycles skip modes the terminal cannot render. See [Terminal Compatibility](Terminal-Compatibility) and [Block and Colour Modes](Block-and-Colour-Modes).
 - **Block-only bindings**: The Block and colour cycles and the palette toggle work only while the Block backend is on screen. The palette toggle also requires terminal palette control and `256` or `grey` mode. See [Block and Colour Modes](Block-and-Colour-Modes).
 - **Multiplexer Alt chords**: A multiplexer with custom Alt binds can shadow the Alt chords. The zellij defaults leave <kbd>Alt</kbd>+<kbd>R</kbd>, <kbd>Alt</kbd>+<kbd>B</kbd>, <kbd>Alt</kbd>+<kbd>C</kbd>, and <kbd>Alt</kbd>+<kbd>P</kbd> free. Multiplexer sessions do not expose palette control, so <kbd>Alt</kbd>+<kbd>P</kbd> has no effect there.
+
+## Using Nyala as the default browser
+
+Set `BROWSER` in your shell profile on terminal-only or SSH hosts:
+
+```bash
+export BROWSER=nyala
+```
+
+Tools that honour `BROWSER`, including Python's `webbrowser` module and headless `xdg-open`, then launch Nyala for URLs and local files. On Linux, `xdg-open` uses `BROWSER` when `DISPLAY` and `WAYLAND_DISPLAY` are unset.
+
+When a caller redirects `stdin` or `stdin` is not a read-write terminal, Nyala falls back to `/dev/tty` on Unix (for example, `echo | nyala https://example.com`). Nyala probes capabilities, reads input, and renders frames through the resolved terminal file (`stdin` or `/dev/tty`) rather than `stdout`, so captured `stdout` stays empty. Nyala blocks in the foreground until you quit with <kbd>Ctrl</kbd>+<kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd>. On normal quit or launch failure, Nyala restores the terminal and flushes deferred stream warnings to `stderr` before returning control to the caller. On normal quit, Nyala also writes any quit summary (such as `NYALA_FPS_TIMING=1` output) to the controlling TTY after restoration, never to captured `stdout`. Once the viewer's signal handler is active (after startup setup), Nyala restores the terminal and flushes deferred stream warnings to `stderr` before exiting on a terminating signal (`SIGHUP`, `SIGINT`, `SIGQUIT`, or `SIGTERM`).
+
+### Debian and Ubuntu `www-browser`
+
+Nyala packages do not register the `www-browser` alternative automatically. To point `www-browser` at Nyala on Debian or Ubuntu, register it manually:
+
+```bash
+sudo update-alternatives --install /usr/bin/www-browser www-browser "$(command -v nyala)" 50
+sudo update-alternatives --config www-browser
+```
+
+### Known limitations
+
+- **Single URL only**: Nyala accepts one URL or local path argument per invocation and exits with an error when given more than one.
+- **Accepted schemes**: Nyala accepts only `http`, `https`, `file`, existing local paths, and bare hosts (which gain `https://`). Nyala rejects other explicit and opaque schemes such as `mailto:`, `javascript:`, `data:`, and `about:`.
+- **Controlling terminal required**: Detached invocations with no controlling terminal fail promptly with a non-zero exit status before launching Chromium. On Windows, `stdin` must be attached to a console because `/dev/tty` fallback applies to Unix only.
+- **Remote Chromium OAuth callbacks**: Loopback callbacks (`127.0.0.1:<port>`) do not cross hosts when Nyala uses `--remote-debugging-url`. See [Remote Chromium and Proxies](Remote-Chromium-and-Proxies#oauth-loopback-callbacks).
+- **Not built into Nyala**: Nyala does not render Markdown files to HTML, split terminal multiplexer panes, or provide a background control socket or daemon.

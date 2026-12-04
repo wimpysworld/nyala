@@ -7,6 +7,7 @@ import (
 	"github.com/alecthomas/kong"
 
 	"github.com/wimpysworld/nyala/internal/app"
+	"github.com/wimpysworld/nyala/internal/viewer"
 )
 
 // version is overridden at release time via -ldflags -X main.version; it stays
@@ -24,8 +25,18 @@ func main() {
 		kong.Vars{"version": version},
 	)
 
-	if err := app.Run(cli, version, os.Stdin); err != nil {
+	if err := run(cli); err != nil {
 		fmt.Fprintln(os.Stderr, "nyala:", err)
 		os.Exit(1)
 	}
+}
+
+func run(cli app.CLI) error {
+	tty, closeTTY, err := viewer.OpenTTY(os.Stdin)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = closeTTY() }()
+
+	return app.Run(cli, version, tty)
 }
