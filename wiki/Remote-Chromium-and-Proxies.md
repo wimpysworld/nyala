@@ -144,7 +144,7 @@ By default, `--ssh` stores cookies and site data in a host-scoped persistent pro
 
 Pass `--profile <dir>` to use an explicit persistent profile directory verbatim. Pass `--private` to use a disposable profile and ignore `--profile` and the host-scoped default.
 
-Chromium binds `--proxy-server=socks5://127.0.0.1:<port>` at startup, so one browser process cannot serve two sessions with different ephemeral tunnel ports. A `--ssh` session holds `.nyala.lock` exclusively (`LOCK_EX`) for its lifetime and stops any stale browser process on that profile instead of adopting it. Starting a second `--ssh` session against the same profile fails immediately with a profile-in-use error. To run concurrent sessions, pass `--private` or a separate `--profile`.
+Chromium binds `--proxy-server=socks5://127.0.0.1:<port>` at startup, so one browser process cannot serve two sessions with different ephemeral tunnel ports. A persistent `--ssh` session holds `.nyala.lock` exclusively (`LOCK_EX`) for its lifetime and stops any stale browser process on that profile instead of adopting it. With `--private`, Nyala takes no profile lock. Starting a second persistent `--ssh` session against the same profile fails immediately with a profile-in-use error. To run concurrent sessions, pass `--private` or a separate `--profile`.
 
 ### SSH flag restrictions
 
