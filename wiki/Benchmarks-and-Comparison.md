@@ -5,8 +5,9 @@ highest fidelity terminal browser. It records what was measured, what was read
 from source, and what remains unproven.
 
 Terminal browsers are a small field working on a hard problem, and the projects here
-solve it in genuinely different ways: patched Chromium, CEF windowless rendering,
-Servo, a Firefox extension, and headless Chrome over CDP. Reading their source has
+solve it in genuinely different ways: patched Chromium, patched Electron, CEF
+windowless rendering, Servo, a Firefox extension, and headless Chrome over CDP. Reading
+their source has
 been the best education available on this problem. Nyala's combined cell grid is
 Browsh's indexed grid and Carbonyl's cell model ported, and Browsh's hardcoded 9 CSS
 px per column is the prior art behind Nyala's layout anchor, both recorded in
@@ -50,6 +51,7 @@ reductions. That asymmetry is stated in every table that mixes them.
 | Casty | Chrome Headless Shell over CDP. A quarter-resolution JPEG q30 screencast detects change, then a separate full-resolution screenshot supplies output. | Kitty | A serial capture guard drops screencast events while capture is active. Output is lossless PNG on kitty, Ghostty, and WezTerm, because the terminal detection that would select JPEG fails there. | Source audit at [v1.2.2](https://github.com/sanohiro/casty/blob/v1.2.2/lib/browser.js). Observed bound only; no FPS instrumentation exists. |
 | Brow6el | CEF windowless rendering supplies full-resolution BGRA pixels and dirty rectangles. | Sixel, Kitty | Kitty sends full-frame lossless RGB in double-buffered image IDs. Sixel defaults to full-frame monolithic output; tiling exists but is off by default. | Source audit at [`771c650`](https://codeberg.org/janantos/brow6el/src/commit/771c650e49136de9dd2c4a686d521191bc2e7edd/src/kitty_renderer.cpp). |
 | Browsh | Firefox WebExtension `drawWindow` capture sends visible RGB data as JSON over WebSocket. Go combines vertical pixel pairs into half-block cells. | Unicode half-block cells | Text is blanked before capture and every glyph is redrawn as a real terminal character, keeping graphics and text separate. | Source audit at [`499ef38`](https://github.com/browsh-org/browsh/blob/499ef386d45cd1e2b5457dd04887c017f77b7e27/webext/src/dom/graphics_builder.js). |
+| terminal-browser | Patched Electron 45.5.0 (11 custom patches). macOS reads BGRA from GPU `IOSurface` shared textures; Linux reads BGRA from patched software SHM frames or `NativeImage.toBitmap()`. Popups stream CDP PNG screencasts. | Kitty graphics only (SHM `t=s`, file `t=f`/`t=t`, zlib inline `t=d`, tmux Unicode placeholders, and a direct Herdr socket stream) | A Rust compositor blits BGRA to lossless 32-bit RGBA alongside React-driven chrome. Ghostty >= 1.2, kitty, and Rex use z-order dirty-rectangle patches, 256 px tiles, and `ScrollTree` cached strips repositioned with `a=p`. Other terminals and tmux send full frames. | Source audit at [`60696b7`](https://github.com/zenbu-labs/terminal-browser/blob/60696b7d3322959b1e634794f90f3280d7400d33/pixel/engine/crates/pixel-kitty/src/present/mod.rs). No reproducible benchmark numbers are published. |
 
 ## Measured results
 
@@ -89,6 +91,7 @@ depth.
 | Browser | Renders at | Text layer | Colour |
 |---|---|---|---|
 | **Nyala** | `cols*cellW` x `rows*cellH`, the full terminal surface | Crisp glyphs on Block; real page typography on Kitty and Sixel | Truecolour, detected |
+| terminal-browser | `cols*cellW` x `rows*cellH`, less toolbar (~`2.1*basePx`), optional border, and docked DevTools | None for web content, pixels only | 32-bit lossless RGBA (`f=32`), optional transparency |
 | Brow6el | Full surface, less one row | None, pixels only | 24-bit RGB, lossless on Kitty |
 | Casty | Full surface, less one row, page zoomed `cellW/8` | None, pixels only | Lossless PNG |
 | Carboxyl | `cols*6.5` x `rows*13`, about 325% zoom | None, pixels only | 216-colour cube |
@@ -96,16 +99,19 @@ depth.
 | Browsh | `cols` x `rows*2` | Glyphs, but every element forced to 15 px | Truecolour, forced |
 
 At a 200 by 50 terminal with 13 by 27 pixel cells, those formulas give roughly 3.5
-million pixels per frame for Nyala, 3.4 million for Brow6el and Casty, 845 thousand
+million pixels per frame for Nyala, 3.4 million for Brow6el and Casty, about 3.3
+million for terminal-browser (after subtracting its rasterised toolbar), 845 thousand
 for Carboxyl, 78 thousand for Carbonyl, and 20 thousand for Browsh. That geometry is
 illustrative.
 
 ### Where Nyala loses
 
-Two projects encode pixels more faithfully than Nyala. Brow6el's Kitty path is
-lossless uncompressed 24-bit RGB, where Nyala's shared-memory Kitty captures JPEG q90.
-Casty outputs lossless PNG on kitty, Ghostty, and WezTerm, though only because its
-terminal detection fails, as its section records. Neither project reduces resolution.
+Three projects encode pixels more faithfully than Nyala. Brow6el's Kitty path is
+lossless uncompressed 24-bit RGB, and terminal-browser's Kitty path transmits lossless
+32-bit RGBA (`f=32`) with dirty-rectangle patches and scroll-strip reuse on Ghostty,
+kitty, and Rex, where Nyala's shared-memory Kitty captures JPEG q90. Casty outputs
+lossless PNG on kitty, Ghostty, and WezTerm, though only because its terminal detection
+fails, as its section records. None of the three reduces resolution by default.
 
 Nyala also forces a single font size, on Block, and
 [`ARCHITECTURE.md`](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md) records it as a deliberate trade. Carbonyl and
@@ -127,6 +133,8 @@ scope, so none is used above.
 | Carbonyl, jmagly fork | No reproducible achieved FPS for the image backends. Fixed-fixture payloads only: 1,135,440 bytes Kitty and 133,180 bytes Sixel at 1280x800. | Payload sizes, not rates. |
 | Carboxyl | 60 FPS and 1% idle, stated on the branch. | Configured ceiling, with no hardware, resolution, workload, terminal, or method. Superseded by the measured result above. |
 | Third party | Carbonyl felt faster and more responsive than Browsh. | Subjective evidence. No timings. |
+| terminal-browser | `pixel` website lists "120 fps pixel perfect graphics in the terminal". | Configured ceiling / marketing claim, with no hardware, terminal, or workload stated. Default `setFrameRate` tracks display refresh up to 240 Hz (`pixel/packages/pixel/src/web/frame-rate.ts:32-36`). |
+| terminal-browser | README says it reads pixels directly from the GPU and renders smoothly without dropping any frames (`README.md:88`). | Overstated. GPU `IOSurface` capture is macOS-only; Linux uses software SHM frames (`offscreen.ts:9-16`), and frames coalesce in `SurfaceMailbox` (`surface.rs:58-80`). |
 
 ## Per-browser findings
 
@@ -320,6 +328,51 @@ At [`499ef38`](https://github.com/browsh-org/browsh/blob/499ef386d45cd1e2b5457dd
   sample config is written verbatim as the user's config and loaded as the base layer
   either way.
 
+### terminal-browser
+
+At [`60696b7`](https://github.com/zenbu-labs/terminal-browser/tree/60696b7d3322959b1e634794f90f3280d7400d33).
+
+- **Renders full terminal pixels by default.** The pixel extent comes from `TIOCGWINSZ`
+  refined by `CSI 16t` (`pixel/engine/crates/pixel-terminal/src/backend.rs:79-94`), less
+  the rasterised toolbar, optional border, and docked DevTools
+  (`browser/src/session/layout.ts:104-144`). Optional downscaling exists through
+  `PIXEL_RENDER_SCALE` and `PIXEL_MAX_PIXELS` (`pixel/packages/pixel/src/web/host.ts:671-680`).
+- **Kitty graphics only.** `pixel-kitty` implements POSIX shared memory (`t=s`) with a
+  background pre-faulting pool, file transfer (`t=f`/`t=t`), zlib-compressed inline
+  base64 (`t=d`, `o=z`), tmux DCS passthrough with Kitty Unicode placeholders, and a
+  direct Herdr Unix-socket file stream (`pixel/engine/crates/pixel-kitty/src/lib.rs:269-386`,
+  `wrapper.rs:27-38`, `herdr.rs:47-150`). There is no Sixel, iTerm2 OSC 1337, or
+  character-cell web renderer: `CellsPresenter` draws a literal `"web view"` placeholder
+  box (`pixel/engine/crates/pixel-cells/src/paint.rs:255-258`).
+- **Patched Electron 45.5.0 with platform-split capture.** Eleven custom patches in
+  `pixel/electron/patches/0001..0011` add Linux software SHM offscreen frames, Wayland
+  DPR, macOS VSync, wheel phase, and Chromium `ScrollTree` metadata. macOS reads BGRA
+  directly from GPU `IOSurface` textures (`pixel/packages/pixel/src/web/offscreen.ts:9-11`),
+  whereas Linux sets `useSharedTexture: false` and reads software SHM or
+  `NativeImage.toBitmap()` (`offscreen.ts:12-16`, `paint.ts:40-97`). Popups fall back to
+  CDP PNG screencasts (`popup.ts:107-119`).
+- **Lossless 32-bit RGBA with dirty-rect patches and scroll-strip reuse.** The Rust
+  compositor swizzles BGRA to RGBA (`pixel-raster/src/canvas.rs:1076-1120`) and sends
+  lossless `f=32` frames wrapped in DEC 2026 (`present/mod.rs:351-368`). On Ghostty >=
+  1.2, kitty, and Rex, `Patched` presenter stacks up to 96 z-ordered dirty-rectangle
+  patches (200 MiB budget, flattening after 400 ms idle), 256 px tiles, and 128 px
+  `ScrollTree` cached strips uploaded unplaced (`a=t`) and repositioned with `a=p`
+  (`transmit_strategy.rs:6-20`, `tiles.rs:12-15`, `webview.rs:209-350`). Other terminals
+  and tmux receive full frames.
+- **Rasterised React chrome and macOS-only smooth-scroll helper.** Outer UI chrome
+  (tabs, toolbar, command palette, modals, docked DevTools) runs through a React 18
+  reconciler onto the shared Rust canvas (`taffy`, `tiny-skia`, `fontdue`). The
+  documented Swift helper for smooth scrolling and trackpad pinch-to-zoom builds on
+  macOS only and loads private `MultitouchSupport.framework` (`pixel-kitty/build.rs:2-4`,
+  `native-scroll-helper.swift:110-120`); Linux falls back to 120 px discrete terminal
+  wheel ticks (`input.ts:132-149`).
+- **Agent-first CLI and daemon workflow.** Beyond rendering, terminal-browser runs a
+  shared Electron daemon with per-pane Unix control sockets (`ls`, `new-tab`, `action`
+  wrapping `agent-browser`), an element picker (`Ctrl+G` via bundled `react-grab`), a
+  scriptless local Markdown renderer, `--ssh` dynamic SOCKS5 proxying, and native pane
+  scripting adapters for 12 terminals including Herdr and tmux (`cli/src/main.ts`,
+  `pixel/packages/pixel/src/ssh/index.ts`, `pixel/packages/pixel/src/terminal/terminals/index.ts`).
+
 ## The coward's lever
 
 Our house view: aggressive downscaling for headline numbers is the coward’s lever. 😁
@@ -331,8 +384,9 @@ of the three can be configured out of it. Casty is a milder case: it zooms the l
 viewport, so less page is visible, but it loses no pixels.
 
 Brow6el queries the terminal's real pixel size and renders exactly that, at device
-scale factor 1.0 and page zoom 1.0. The reduction the other three make is therefore a
-choice rather than a necessity.
+scale factor 1.0 and page zoom 1.0, and terminal-browser likewise renders full terminal
+pixels by default. The reduction the other three make is therefore a choice rather than
+a necessity.
 
 Nyala fixes resolution and fidelity during performance work because that exposes the
 true bottleneck. Downscaling can hide browser encoding, pixel mapping, allocation,
@@ -390,10 +444,10 @@ Decisions:
 
 - Claim "fastest and highest fidelity terminal browser". It rests on measured Nyala
   output, measured Carboxyl output, source-verified configured ceilings for the rest,
-  and source-verified fidelity reductions in four of the five other projects. The claim stands
+  and source-verified fidelity reductions in four of the six other projects. The claim stands
   until a cross-project benchmark under the protocol above contradicts it.
-- State what the claim does not cover. Brow6el and Casty beat Nyala on pixel encoding,
-  and no other project has been measured on the full workload set.
+- State what the claim does not cover. Brow6el, Casty, and terminal-browser beat Nyala
+  on pixel encoding, and no other project has been measured on the full workload set.
 - Make every launch statement backend-specific, workload-specific, resolution-specific,
   and terminal-specific, and keep achieved FPS, configured ceilings, and internal
   compute ceilings separate.
@@ -425,4 +479,5 @@ Sources not already linked inline above.
 - Casty: [README](https://github.com/sanohiro/casty/blob/v1.2.2/README.md), [Kitty source](https://github.com/sanohiro/casty/blob/v1.2.2/lib/kitty.js).
 - Brow6el: [README](https://codeberg.org/janantos/brow6el/src/commit/771c650e49136de9dd2c4a686d521191bc2e7edd/README.md), [Sixel renderer](https://codeberg.org/janantos/brow6el/src/commit/771c650e49136de9dd2c4a686d521191bc2e7edd/src/sixel_renderer.cpp).
 - Browsh: [README](https://github.com/browsh-org/browsh/blob/499ef386d45cd1e2b5457dd04887c017f77b7e27/README.md), [configuration](https://github.com/browsh-org/browsh/blob/499ef386d45cd1e2b5457dd04887c017f77b7e27/interfacer/src/browsh/config_sample.go#L55-L60), [frame builder](https://github.com/browsh-org/browsh/blob/499ef386d45cd1e2b5457dd04887c017f77b7e27/interfacer/src/browsh/frame_builder.go).
+- terminal-browser: [README](https://github.com/zenbu-labs/terminal-browser/blob/60696b7d3322959b1e634794f90f3280d7400d33/README.md), [offscreen capture](https://github.com/zenbu-labs/terminal-browser/blob/60696b7d3322959b1e634794f90f3280d7400d33/pixel/packages/pixel/src/web/offscreen.ts), [frame rate](https://github.com/zenbu-labs/terminal-browser/blob/60696b7d3322959b1e634794f90f3280d7400d33/pixel/packages/pixel/src/web/frame-rate.ts), [Kitty presenter](https://github.com/zenbu-labs/terminal-browser/blob/60696b7d3322959b1e634794f90f3280d7400d33/pixel/engine/crates/pixel-kitty/src/present/mod.rs), [Electron patches](https://github.com/zenbu-labs/terminal-browser/tree/60696b7d3322959b1e634794f90f3280d7400d33/pixel/electron/patches).
 - Third-party context: [xkyle.com console browser comparison](https://xkyle.com/Modern-Text-Console-Browsers-in-2023/).
