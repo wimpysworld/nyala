@@ -352,12 +352,17 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	// A caught signal restores the terminal before bounded browser teardown can
 	// wait, or raw mode and mouse reporting could remain active during that wait.
 	// The watcher shares restoreTerminal's Once with the deferred teardown, so the
-	// restore runs exactly once, then the engine closes before the process exits
-	// with the unchanged 128-plus-signal status. It starts after session is set,
-	// so the drawn-state read never races this goroutine's start.
+	// restore runs exactly once, then the engine closes and recorded warnings
+	// flush to stderr before the process exits with the unchanged 128-plus-signal
+	// status. It starts after session is set, so the drawn-state and warning
+	// reads never race this goroutine's start.
 	fatal := make(chan os.Signal, 1)
 	signal.Notify(fatal, fatalSignals...)
-	stopFatal := watchFatalSignal(fatal, restoreTerminal, eng.Close, os.Exit)
+	fatalExit := func(status int) {
+		s.flushWarnings(os.Stderr)
+		os.Exit(status)
+	}
+	stopFatal := watchFatalSignal(fatal, restoreTerminal, eng.Close, fatalExit)
 	// Restoring the terminal stops the key reader. Join the watcher so a
 	// closed key channel cannot let Stream return before the fatal exit.
 	defer stopFatal()
@@ -498,9 +503,10 @@ type streamSession struct {
 	// firstDrawn is atomic because the producer goroutine writes it per frame
 	// while Stream's fatal-signal watcher reads it for the teardown escapes.
 	firstDrawn   atomic.Bool
-	nilImageOnce sync.Once // guards the one-shot nil-image diagnostic
-	resizeOnce   sync.Once // guards the one-shot dropped-resize diagnostic
-	warnings     []string  // post-restore stderr diagnostics, producer-goroutine only
+	nilImageOnce sync.Once  // guards the one-shot nil-image diagnostic
+	resizeOnce   sync.Once  // guards the one-shot dropped-resize diagnostic
+	warningsMu   sync.Mutex // guards warnings across the producer loop and fatal-signal teardown
+	warnings     []string   // post-restore stderr diagnostics
 	// writer owns the terminal writes on its own goroutine, so the producer's next
 	// frame encode overlaps the current frame's write. It is nil until loop starts
 	// the pipeline and nil again after loop stops it, so the startup and teardown
@@ -1047,7 +1053,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			}
 			if !frame.HasImage() {
 				s.nilImageOnce.Do(func() {
-					s.warnings = append(s.warnings, "nyala: dropped a frame with no image\n")
+					s.recordWarning("nyala: dropped a frame with no image\n")
 				})
 				continue
 			}
@@ -1705,7 +1711,7 @@ func (s *streamSession) resize() error {
 		// A GetSize failure drops this resize: the engine keeps the old grid, so the
 		// view desyncs until the next resize. A one-shot diagnostic makes it observable.
 		s.resizeOnce.Do(func() {
-			s.warnings = append(s.warnings, fmt.Sprintf("nyala: dropped a resize (terminal size unavailable): %v\n", err))
+			s.recordWarning(fmt.Sprintf("nyala: dropped a resize (terminal size unavailable): %v\n", err))
 		})
 		return nil
 	}
@@ -2776,10 +2782,22 @@ func (m *fpsMeter) refresh(now time.Time) {
 	m.formatBarText(now)
 }
 
-// flushWarnings writes diagnostics recorded during the session after the
-// terminal has been restored, keeping stderr output out of active frames.
+// recordWarning buffers a session diagnostic for post-restore stderr output.
+func (s *streamSession) recordWarning(msg string) {
+	s.warningsMu.Lock()
+	s.warnings = append(s.warnings, msg)
+	s.warningsMu.Unlock()
+}
+
+// flushWarnings writes and clears diagnostics recorded during the session
+// after the terminal has been restored, keeping stderr output out of active
+// frames and preventing duplicate output if called more than once.
 func (s *streamSession) flushWarnings(w io.Writer) {
-	for _, msg := range s.warnings {
+	s.warningsMu.Lock()
+	msgs := s.warnings
+	s.warnings = nil
+	s.warningsMu.Unlock()
+	for _, msg := range msgs {
 		_, _ = io.WriteString(w, msg)
 	}
 }
