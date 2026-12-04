@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/alecthomas/kong"
@@ -1023,4 +1024,47 @@ func TestEngineAdapterCloseRunsTeardownCallback(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Errorf("Close() error = %v, want %v", err, wantErr)
 	}
+}
+
+// TestWatchStartupSignalHandoff catches both signal-handoff defects around SSH
+// tunnel startup: a signal racing startup completion must cancel the startup
+// context and remain visible to the caller instead of being swallowed, and a
+// clean startup must leave the fatal channel open and armed for viewer handoff.
+func TestWatchStartupSignalHandoff(t *testing.T) {
+	t.Run("signal_cancels_and_is_retained", func(t *testing.T) {
+		fatal := make(chan os.Signal, 1)
+		startCtx, finishStartup := watchStartupSignal(fatal)
+
+		fatal <- os.Interrupt
+		select {
+		case <-startCtx.Done():
+		case <-time.After(time.Second):
+			t.Fatal("startCtx was not cancelled after fatal signal")
+		}
+
+		sig, signalled := finishStartup()
+		if !signalled || sig != os.Interrupt {
+			t.Fatalf("finishStartup() = (%v, %v), want (%v, true)", sig, signalled, os.Interrupt)
+		}
+	})
+
+	t.Run("clean_startup_leaves_fatal_armed", func(t *testing.T) {
+		fatal := make(chan os.Signal, 1)
+		_, finishStartup := watchStartupSignal(fatal)
+
+		sig, signalled := finishStartup()
+		if signalled || sig != nil {
+			t.Fatalf("finishStartup() = (%v, %v), want (nil, false)", sig, signalled)
+		}
+
+		fatal <- os.Interrupt
+		select {
+		case got := <-fatal:
+			if got != os.Interrupt {
+				t.Fatalf("post-handoff signal = %v, want %v", got, os.Interrupt)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("fatal channel lost post-handoff signal")
+		}
+	})
 }

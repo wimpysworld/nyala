@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -161,21 +160,63 @@ func Run(cli CLI, version string, tty *os.File) error {
 			return err
 		}
 	}
-	var onClose func() error
+	var (
+		onClose func() error
+		fatal   chan os.Signal
+	)
 	if cli.SSH != "" {
-		startCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM)
+		fatal = viewer.NotifyFatalSignals()
+		defer signal.Stop(fatal)
+
+		startCtx, finishStartup := watchStartupSignal(fatal)
 		tunnel, err := sshtunnel.Start(startCtx, cli.SSH, tty)
-		stopSignals()
+		sig, signalled := finishStartup()
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tunnel.Close() }()
+		if signalled {
+			return fmt.Errorf("start ssh tunnel to %s: interrupted by %s", cli.SSH, sig)
+		}
 		chromium.SetSSHProxy(tunnel.SOCKSAddr())
 		onClose = tunnel.Close
 	}
 	chromium.SetDisableFrameRateLimit(cli.DisableFrameRateLimit)
 	eng := engineAdapter{ChromiumEngine: chromium, onClose: onClose}
-	return viewer.Stream(eng, target, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version)
+	return viewer.StreamWithFatalSignals(eng, target, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version, fatal)
+}
+
+// watchStartupSignal bridges fatal signals into a context for pre-viewer
+// startup without unregistering fatal. A received signal is re-queued so a
+// caller whose startup raced signal delivery still observes it on finish,
+// while a clean startup leaves fatal armed for viewer.StreamWithFatalSignals.
+func watchStartupSignal(fatal chan os.Signal) (context.Context, func() (os.Signal, bool)) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case sig := <-fatal:
+			select {
+			case fatal <- sig:
+			default:
+			}
+			cancel()
+		case <-stopWatch:
+		}
+	}()
+	return ctx, func() (os.Signal, bool) {
+		close(stopWatch)
+		<-watchDone
+		cancel()
+		select {
+		case sig, ok := <-fatal:
+			return sig, ok
+		default:
+			return nil, false
+		}
+	}
 }
 
 // RunTargets inspects the managed Chromium profile resolved from cli and writes

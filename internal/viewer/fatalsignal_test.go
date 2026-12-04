@@ -3,13 +3,19 @@
 package viewer
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // TestFatalSignalsCoverTheKillingSignals pins the set the watcher registers.
@@ -167,5 +173,86 @@ func TestSignalTeardownResetsTheModesItEnabled(t *testing.T) {
 		if kitty && !strings.Contains(teardown, disableKittyKeyboard) {
 			t.Error("the signal teardown does not pop the kitty keyboard protocol it pushed")
 		}
+	}
+}
+
+const (
+	preDeliveredFatalEnv    = "NYALA_TEST_PREDELIVERED_FATAL"
+	preDeliveredCloseMarker = "NYALA_TEST_CLOSE_MARKER"
+)
+
+type closeMarkerEngine struct {
+	*fakeEngine
+	marker string
+}
+
+func (e *closeMarkerEngine) Close() error {
+	return os.WriteFile(e.marker, []byte("closed"), 0o600)
+}
+
+func TestStreamWithFatalSignalsPreDeliveredHelper(_ *testing.T) {
+	if os.Getenv(preDeliveredFatalEnv) != "1" {
+		return
+	}
+	marker := os.Getenv(preDeliveredCloseMarker)
+	fatal := NotifyFatalSignals()
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		signal.Stop(fatal)
+		fmt.Fprintf(os.Stderr, "kill self: %v\n", err)
+		os.Exit(2)
+	}
+	select {
+	case sig := <-fatal:
+		fatal <- sig
+	case <-time.After(2 * time.Second):
+		signal.Stop(fatal)
+		fmt.Fprintln(os.Stderr, "timed out waiting for SIGTERM")
+		os.Exit(3)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		signal.Stop(fatal)
+		fmt.Fprintf(os.Stderr, "pipe: %v\n", err)
+		os.Exit(4)
+	}
+
+	_ = StreamWithFatalSignals(&closeMarkerEngine{fakeEngine: &fakeEngine{}, marker: marker}, "https://example.com", r, "auto", "block", "auto", "auto", "dev", fatal)
+	signal.Stop(fatal)
+	_ = r.Close()
+	_ = w.Close()
+	os.Exit(5)
+}
+
+// TestStreamWithFatalSignalsHandlesPreDeliveredSignal catches a handoff gap
+// where SIGTERM arrives after NotifyFatalSignals and before StreamWithFatalSignals
+// starts its watcher: the process must not die by default disposition, must run
+// Engine.Close (which closes any live SSH tunnel), and must exit 143.
+func TestStreamWithFatalSignalsHandlesPreDeliveredSignal(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "closed")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestStreamWithFatalSignalsPreDeliveredHelper$")
+	cmd.Env = append(os.Environ(),
+		preDeliveredFatalEnv+"=1",
+		preDeliveredCloseMarker+"="+marker,
+	)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("helper error = %v, want ExitError with status 143 (output: %q)", err, out)
+	}
+	if got := exitErr.ExitCode(); got != 128+int(syscall.SIGTERM) {
+		t.Fatalf("helper exit code = %d, want %d (output: %q)", got, 128+int(syscall.SIGTERM), out)
+	}
+	data, readErr := os.ReadFile(marker)
+	if readErr != nil || string(data) != "closed" {
+		t.Fatalf("Engine.Close marker = (%q, %v), want (%q, nil)", string(data), readErr, "closed")
 	}
 }
