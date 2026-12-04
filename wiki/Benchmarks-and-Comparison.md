@@ -91,7 +91,7 @@ depth.
 | Browser | Renders at | Text layer | Colour |
 |---|---|---|---|
 | **Nyala** | `cols*cellW` x `rows*cellH`, the full terminal surface | Crisp glyphs on Block; real page typography on Kitty and Sixel | Truecolour, detected |
-| terminal-browser | `cols*cellW` x `rows*cellH`, less toolbar (~`2.1*basePx`), optional border, and docked DevTools | None for web content, pixels only | 32-bit lossless RGBA (`f=32`), optional transparency |
+| terminal-browser | `cols*cellW` x `rows*cellH`, less toolbar (`round(2.1*basePx)`), default padding or border, and docked DevTools | None for web content, pixels only | 32-bit lossless RGBA (`f=32`), optional transparency |
 | Brow6el | Full surface, less one row | None, pixels only | 24-bit RGB, lossless on Kitty |
 | Casty | Full surface, less one row, page zoomed `cellW/8` | None, pixels only | Lossless PNG |
 | Carboxyl | `cols*6.5` x `rows*13`, about 325% zoom | None, pixels only | 216-colour cube |
@@ -99,10 +99,13 @@ depth.
 | Browsh | `cols` x `rows*2` | Glyphs, but every element forced to 15 px | Truecolour, forced |
 
 At a 200 by 50 terminal with 13 by 27 pixel cells, those formulas give roughly 3.5
-million pixels per frame for Nyala, 3.4 million for Brow6el and Casty, about 3.3
-million for terminal-browser (after subtracting its rasterised toolbar), 845 thousand
-for Carboxyl, 78 thousand for Carbonyl, and 20 thousand for Browsh. That geometry is
-illustrative.
+million pixels per frame for Nyala, 3.4 million for Brow6el and Casty, 3.37 million
+for terminal-browser (with default chrome), 845 thousand for Carboxyl, 78 thousand for
+Carbonyl, and 20 thousand for Browsh. For terminal-browser, `basePx` is the pixel size
+of its bundled monospace font (`JetBrainsMono-Regular.ttf`, 1.32x line height) whose
+line height equals `cellH`. At `cellH = 27`, `basePx` is 20.45 px, which gives a 43 px
+toolbar (`2600 x 1307`, or 3.40 million pixels) and `2587 x 1303` after default window
+padding (13 px horizontal, 4 px bottom). That geometry is illustrative.
 
 ### Where Nyala loses
 
@@ -334,8 +337,13 @@ At [`60696b7`](https://github.com/zenbu-labs/terminal-browser/tree/60696b7d33229
 
 - **Renders full terminal pixels by default.** The pixel extent comes from `TIOCGWINSZ`
   refined by `CSI 16t` (`pixel/engine/crates/pixel-terminal/src/backend.rs:79-94`), less
-  the rasterised toolbar, optional border, and docked DevTools
-  (`browser/src/session/layout.ts:104-144`). Optional downscaling exists through
+  the rasterised toolbar (`round(2.1*basePx)`), default padding or border, and docked
+  DevTools (`browser/src/session/layout.ts:104-144`, `shared/src/config/settings.ts:115-130`).
+  `basePx` is computed by `px_for_cell_height` from the bundled monospace font
+  (`JetBrainsMono-Regular.ttf`) so one font line equals `cellH`
+  (`pixel/engine/crates/pixel-core/src/engine/mod.rs:342, 918-924`,
+  `pixel/engine/crates/pixel-bridge/src/lib.rs:17, 44-47`,
+  `pixel/engine/crates/pixel-node/src/lib.rs:477`). Optional downscaling exists through
   `PIXEL_RENDER_SCALE` and `PIXEL_MAX_PIXELS` (`pixel/packages/pixel/src/web/host.ts:671-680`).
 - **Kitty graphics only.** `pixel-kitty` implements POSIX shared memory (`t=s`) with a
   background pre-faulting pool, file transfer (`t=f`/`t=t`), zlib-compressed inline
