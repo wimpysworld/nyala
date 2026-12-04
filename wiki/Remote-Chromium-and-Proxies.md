@@ -79,6 +79,16 @@ On Linux, keep at least one tab of your own open in the remote Chrome. Chrome on
 
 A dropped SSH tunnel shows as a lost connection. Nyala tears its session down and dials the same URL once a second for up to one minute, so the page returns when the tunnel returns. Restart the `ssh -R` command within that minute and the session heals. After one minute, Nyala exits and you must start it again.
 
+### OAuth loopback callbacks
+
+Many CLI tools log in by starting a temporary HTTP listener on `127.0.0.1:<port>` on the SSH host and opening an OAuth URL through `BROWSER=nyala`. When Nyala attaches to Chrome on your laptop with `--remote-debugging-url`, the identity provider redirects Chrome to `http://127.0.0.1:<port>`. Chrome connects to `127.0.0.1` on the laptop, not the SSH host, so the callback never reaches the CLI listener.
+
+Three workarounds handle this split:
+
+- **Use managed Chromium on the SSH host**: unset `NYALA_REMOTE_DEBUGGING_URL` (or omit `--remote-debugging-url`) for that login command. Chromium then runs on the SSH host and reaches the local `127.0.0.1:<port>` listener directly.
+- **Forward a fixed callback port with `ssh -L`**: when the CLI uses a fixed port, forward it from the laptop to the SSH host (for example `ssh -L 8085:127.0.0.1:8085 devbox`). This does not work for random ephemeral ports chosen after the SSH session starts.
+- **Use a device-code or copy-paste flow**: when the CLI offers a device-code login or manual redirect-URL paste, use that flow instead of a loopback callback.
+
 > [!CAUTION]
 > The debugging port grants full control of that Chrome profile: every open tab, every cookie, every saved login. Bind it to `127.0.0.1` as in the recipe above and reach it over SSH only. Never expose the port on a network interface, and never put it behind a plain port forward on a shared host.
 

@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/alecthomas/kong"
@@ -67,9 +69,15 @@ type CLI struct {
 	// forces the in-band PNG path, and shm forces the shared-memory fast path.
 	KittyTransport string `help:"Kitty graphics transport: auto, direct, or shm." name:"kitty-transport" default:"auto" enum:"auto,direct,shm"`
 
-	// URL is the page to open. A bare host gains an https:// scheme; http,
-	// https, and file schemes are accepted, others are rejected.
+	// URL is the page or local file to open. An existing local path resolves to
+	// an absolute file:// URL, a bare host gains an https:// scheme, http,
+	// https, and file schemes are accepted, and others are rejected.
 	URL string `arg:"" help:"URL to open."`
+
+	// ExtraURLs captures any trailing positional arguments so Validate and Run
+	// can reject multiple URL arguments with a clear single-URL error while
+	// keeping --help showing only <url>.
+	ExtraURLs []string `arg:"" optional:"" hidden:""`
 }
 
 // ColorFlag is the --color value. Kong decodes it through UnmarshalText
@@ -88,20 +96,24 @@ func (c *ColorFlag) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Run dispatches a parsed CLI on the given tty. It prepends https:// when the
-// URL has no scheme, accepts http, https, and file, and rejects any other
-// scheme with a clear error. It configures the Chromium engine from the
+// Run dispatches a parsed CLI on the given tty. It rejects multiple URL
+// arguments, resolves existing local paths to file:// URLs, prepends https://
+// when the URL has no scheme, accepts http, https, and file, and rejects any
+// other scheme with a clear error. It configures the Chromium engine from the
 // --browser and --profile flags, unless --private bypasses persistent profile
 // setup, then runs the interactive viewer. With --remote-debugging-url it
 // rejects those three flags, hands the endpoint to the engine, and resolves no
 // executable or profile. version is the build version main plumbs through for
 // the viewer's About line.
 func Run(cli CLI, version string, tty *os.File) error {
-	target, err := normaliseURL(cli.URL)
-	if err != nil {
+	if err := validateExtraURLs(cli); err != nil {
 		return err
 	}
 	if err := validateLaunchMode(cli); err != nil {
+		return err
+	}
+	target, err := normaliseURL(cli.URL)
+	if err != nil {
 		return err
 	}
 	chromium := engine.New(cli.Browser)
@@ -230,10 +242,25 @@ func mouseButton(b viewer.MouseButton) engine.MouseButton {
 	}
 }
 
-// Validate is kong's post-parse hook, so an attach endpoint combined with a
-// launch flag fails at parse time with a usage error, before Run.
+// Validate is kong's post-parse hook, so extra URL arguments, conflicting
+// launch flags, and invalid URLs fail at parse time before Run or terminal
+// setup.
 func (c *CLI) Validate() error {
-	return validateLaunchMode(*c)
+	if err := validateExtraURLs(*c); err != nil {
+		return err
+	}
+	if err := validateLaunchMode(*c); err != nil {
+		return err
+	}
+	_, err := normaliseURL(c.URL)
+	return err
+}
+
+func validateExtraURLs(cli CLI) error {
+	if len(cli.ExtraURLs) > 0 {
+		return fmt.Errorf("expected a single URL, got %d", 1+len(cli.ExtraURLs))
+	}
+	return nil
 }
 
 // validateLaunchMode checks that the launch flags agree with the launch mode.
@@ -268,22 +295,133 @@ func validateLaunchMode(cli CLI) error {
 	}
 }
 
-// normaliseURL prepends https:// when raw carries no scheme, then accepts only
-// http, https, and file. It returns a clear error for any other scheme.
+// normaliseURL resolves an explicit URL, an existing local file path, or a
+// bare host into a validated URL. Explicit :// schemes accept only http,
+// https, and file; existing local paths resolve to percent-escaped absolute
+// file:// URLs; opaque unsupported schemes are rejected without mistaking
+// host:port for a scheme; remaining inputs gain https://.
 func normaliseURL(raw string) (string, error) {
-	if !strings.Contains(raw, "://") {
-		raw = "https://" + raw
+	if idx := strings.Index(raw, "://"); idx == 0 || (idx > 0 && isURLScheme(raw[:idx])) {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			return "", fmt.Errorf("invalid URL %q: %w", raw, err)
+		}
+		switch parsed.Scheme {
+		case "http", "https", "file":
+			return raw, nil
+		default:
+			return "", fmt.Errorf("unsupported URL scheme %q (want http, https, or file)", parsed.Scheme)
+		}
 	}
 
-	parsed, err := url.Parse(raw)
+	fileURL, ok, err := localFileURL(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid URL %q: %w", raw, err)
+		return "", err
+	}
+	if ok {
+		return fileURL, nil
 	}
 
+	if scheme, ok := opaqueScheme(raw); ok {
+		switch scheme {
+		case "http", "https", "file":
+			return "", fmt.Errorf("invalid URL %q: missing // after %s scheme", raw, scheme)
+		default:
+			return "", fmt.Errorf("unsupported URL scheme %q (want http, https, or file)", scheme)
+		}
+	}
+
+	candidate := "https://" + raw
+	parsed, err := url.Parse(candidate)
+	if err != nil {
+		return "", fmt.Errorf("invalid URL %q: %w", candidate, err)
+	}
 	switch parsed.Scheme {
 	case "http", "https", "file":
-		return raw, nil
+		return candidate, nil
 	default:
 		return "", fmt.Errorf("unsupported URL scheme %q (want http, https, or file)", parsed.Scheme)
 	}
+}
+
+func expandHome(raw string) string {
+	if raw == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return home
+		}
+		return raw
+	}
+	if strings.HasPrefix(raw, "~/") || (runtime.GOOS == "windows" && strings.HasPrefix(raw, `~\`)) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, raw[2:])
+		}
+	}
+	return raw
+}
+
+func localFileURL(raw string) (string, bool, error) {
+	candidate := expandHome(raw)
+	if _, err := os.Stat(candidate); err != nil { //nolint:gosec // User-supplied CLI path checked intentionally for local file browsing.
+		return "", false, nil
+	}
+	abs, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve local path %q: %w", raw, err)
+	}
+	slash := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return (&url.URL{Scheme: "file", Path: slash}).String(), true, nil
+}
+
+func opaqueScheme(raw string) (string, bool) {
+	colon := strings.IndexByte(raw, ':')
+	if colon <= 0 {
+		return "", false
+	}
+	scheme := raw[:colon]
+	if !isURLScheme(scheme) || isHostPort(scheme, raw[colon+1:]) {
+		return "", false
+	}
+	return strings.ToLower(scheme), true
+}
+
+func isURLScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+			continue
+		}
+		if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHostPort(host, rest string) bool {
+	if strings.ContainsRune(host, '+') {
+		return false
+	}
+	if idx := strings.IndexAny(rest, "/?#"); idx >= 0 {
+		rest = rest[:idx]
+	}
+	if rest == "" {
+		return false
+	}
+	for i := range len(rest) {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

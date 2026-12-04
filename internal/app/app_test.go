@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -436,6 +437,164 @@ func TestNormaliseURLUnsupportedScheme(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLocalFilePathNormalisation catches local paths (including spaces and
+// special characters) being turned into https:// URLs or failing file://
+// escaping, while preserving host-like inputs on https:// and rejecting
+// unsupported schemes and multiple URL arguments.
+func TestLocalFilePathNormalisation(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	workDir := filepath.Join(root, "work")
+	subDir := filepath.Join(workDir, "sub")
+	for _, dir := range []string{homeDir, subDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %q: %v", dir, err)
+		}
+	}
+
+	const specialName = "report #1?a=b%20[v].html"
+	writeFixture := func(path string) string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("<h1>ok</h1>"), 0o600); err != nil {
+			t.Fatalf("write %q: %v", path, err)
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			t.Fatalf("abs %q: %v", path, err)
+		}
+		return abs
+	}
+
+	absSpecial := writeFixture(filepath.Join(subDir, specialName))
+	absHome := writeFixture(filepath.Join(homeDir, specialName))
+	absParent := writeFixture(filepath.Join(workDir, "parent #1.html"))
+	absRelative := writeFixture(filepath.Join(subDir, "plain.html"))
+
+	t.Setenv("HOME", homeDir)
+	t.Chdir(subDir)
+
+	localCases := []struct {
+		name           string
+		raw            string
+		wantAbs        string
+		wantEscapedSub []string
+	}{
+		{"absolute with special chars", absSpecial, absSpecial, []string{"%20", "%23", "%3F", "%2520", "%5B", "%5D"}},
+		{"home tilde path", "~/" + specialName, absHome, []string{"%20", "%23", "%3F", "%2520", "%5B", "%5D"}},
+		{"dot-slash relative path", "./" + specialName, absSpecial, []string{"%20", "%23", "%3F", "%2520", "%5B", "%5D"}},
+		{"dot-dot-slash relative path", "../parent #1.html", absParent, []string{"%20", "%23"}},
+		{"existing bare relative path", "plain.html", absRelative, nil},
+	}
+	for _, tc := range localCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normaliseURL(tc.raw)
+			if err != nil {
+				t.Fatalf("normaliseURL(%q): unexpected error %v", tc.raw, err)
+			}
+			if !strings.HasPrefix(got, "file:///") {
+				t.Fatalf("normaliseURL(%q) = %q, want file:/// prefix", tc.raw, got)
+			}
+			for _, esc := range tc.wantEscapedSub {
+				if !strings.Contains(got, esc) {
+					t.Errorf("normaliseURL(%q) = %q, want escaped sequence %q", tc.raw, got, esc)
+				}
+			}
+			parsed, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("url.Parse(%q): %v", got, err)
+			}
+			wantPath := filepath.ToSlash(tc.wantAbs)
+			if !strings.HasPrefix(wantPath, "/") {
+				wantPath = "/" + wantPath
+			}
+			if parsed.Scheme != "file" || parsed.Path != wantPath {
+				t.Errorf("parsed %q = (%q, %q), want (\"file\", %q)", got, parsed.Scheme, parsed.Path, wantPath)
+			}
+		})
+	}
+
+	hostCases := []struct {
+		raw  string
+		want string
+	}{
+		{"example.com", "https://example.com"},
+		{"localhost:8080", "https://localhost:8080"},
+		{"example.com:8080/path", "https://example.com:8080/path"},
+		{"[::1]:8080", "https://[::1]:8080"},
+		{"127.0.0.1:3000/page", "https://127.0.0.1:3000/page"},
+	}
+	for _, tc := range hostCases {
+		t.Run("host_"+tc.raw, func(t *testing.T) {
+			got, err := normaliseURL(tc.raw)
+			if err != nil {
+				t.Fatalf("normaliseURL(%q): unexpected error %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Errorf("normaliseURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+
+	isolateRemoteEnv(t)
+	rejectedSchemes := []string{
+		"ftp://example.com",
+		"ws://example.com",
+		"mailto:user@example.com",
+		"javascript:alert(1)",
+		"data:text/html,<h1>hi</h1>",
+		"about:blank",
+		"view-source:https://example.com",
+	}
+	for _, raw := range rejectedSchemes {
+		t.Run("reject_"+raw, func(t *testing.T) {
+			if _, err := tryParse(raw); err == nil {
+				t.Errorf("tryParse(%q): want unsupported scheme error, got nil", raw)
+			} else if !strings.Contains(err.Error(), "unsupported URL scheme") {
+				t.Errorf("tryParse(%q): err = %q, want unsupported URL scheme", raw, err)
+			}
+			if err := Run(CLI{URL: raw}, "dev", nil); err == nil {
+				t.Errorf("Run(%q): want unsupported scheme error, got nil", raw)
+			} else if !strings.Contains(err.Error(), "unsupported URL scheme") {
+				t.Errorf("Run(%q): err = %q, want unsupported URL scheme", raw, err)
+			}
+		})
+	}
+
+	t.Run("reject_multiple_urls", func(t *testing.T) {
+		if _, err := tryParse("example.com", "https://example.org"); err == nil {
+			t.Fatal("tryParse with two URLs: want error, got nil")
+		} else if !strings.Contains(err.Error(), "single URL") {
+			t.Errorf("tryParse with two URLs: err = %q, want single-URL error", err)
+		}
+		if err := Run(CLI{URL: "example.com", ExtraURLs: []string{"https://example.org"}}, "dev", nil); err == nil {
+			t.Fatal("Run with ExtraURLs: want error, got nil")
+		} else if !strings.Contains(err.Error(), "single URL") {
+			t.Errorf("Run with ExtraURLs: err = %q, want single-URL error", err)
+		}
+
+		var cli CLI
+		var out bytes.Buffer
+		parser, err := kong.New(
+			&cli,
+			kong.Name("nyala"),
+			kong.Vars{"version": "test"},
+			kong.Writers(&out, &out),
+			kong.Exit(func(int) {}),
+		)
+		if err != nil {
+			t.Fatalf("kong.New: %v", err)
+		}
+		_, _ = parser.Parse([]string{"--help"})
+		help := out.String()
+		if !strings.Contains(help, "<url>") {
+			t.Errorf("help missing <url>:\n%s", help)
+		}
+		if strings.Contains(help, "extra-urls") {
+			t.Errorf("help should hide extra-urls:\n%s", help)
+		}
+	})
 }
 
 // TestRunValidURLPassesValidation asserts a valid URL passes normalisation and

@@ -206,10 +206,7 @@ func handleFatalSignal(sig os.Signal, restore func(), closeEngine func() error, 
 func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string) (err error) {
 	scheme := resolveScheme(blocks, os.Environ())
 	// The live fps meter counts every drawn frame for the badge and the quit
-	// summary. The session summary defer is registered before setupViewer's restore
-	// below, so LIFO runs it last: after raw mode and the full-screen escapes are
-	// undone, so its line lands readable on the normal screen. The meter is nil
-	// unless NYALA_FPS_TIMING is set.
+	// summary. The meter is nil unless NYALA_FPS_TIMING is set.
 	fps := newFPSMeter(os.Environ())
 	// Read the optional ingest reporter on every session so an off run can report
 	// decode failures at quit. When the meter is armed, the same reporter supplies
@@ -219,7 +216,6 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	if fps != nil {
 		fps.ingest = ingest
 	}
-	defer printStreamSummary(os.Stdout, fps, ingest)
 	fd, st, restore, err := setupViewer(tty, colourFlag, kittyTransport, scheme)
 	if err != nil {
 		return err
@@ -246,6 +242,16 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	// push. It is an atomic because the fatal-signal watcher goroutine reads
 	// it through restoreTerminal.
 	var titlePushed atomic.Bool
+	// Register the post-restore report defer after setupViewer succeeds and
+	// before restoreTerminal so LIFO restores the terminal first, writes the
+	// quit summary to tty rather than a caller's captured stdout, and flushes
+	// any mid-frame diagnostics to stderr on the normal screen.
+	defer func() {
+		printStreamSummary(tty, fps, ingest)
+		if session != nil {
+			session.flushWarnings(os.Stderr)
+		}
+	}()
 	restoreTerminal := func() {
 		restoreOnce.Do(func() {
 			if stopKeys != nil {
@@ -494,6 +500,7 @@ type streamSession struct {
 	firstDrawn   atomic.Bool
 	nilImageOnce sync.Once // guards the one-shot nil-image diagnostic
 	resizeOnce   sync.Once // guards the one-shot dropped-resize diagnostic
+	warnings     []string  // post-restore stderr diagnostics, producer-goroutine only
 	// writer owns the terminal writes on its own goroutine, so the producer's next
 	// frame encode overlaps the current frame's write. It is nil until loop starts
 	// the pipeline and nil again after loop stops it, so the startup and teardown
@@ -1040,7 +1047,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			}
 			if !frame.HasImage() {
 				s.nilImageOnce.Do(func() {
-					fmt.Fprintln(os.Stderr, "nyala: dropped a frame with no image")
+					s.warnings = append(s.warnings, "nyala: dropped a frame with no image\n")
 				})
 				continue
 			}
@@ -1698,7 +1705,7 @@ func (s *streamSession) resize() error {
 		// A GetSize failure drops this resize: the engine keeps the old grid, so the
 		// view desyncs until the next resize. A one-shot diagnostic makes it observable.
 		s.resizeOnce.Do(func() {
-			fmt.Fprintf(os.Stderr, "nyala: dropped a resize (terminal size unavailable): %v\n", err)
+			s.warnings = append(s.warnings, fmt.Sprintf("nyala: dropped a resize (terminal size unavailable): %v\n", err))
 		})
 		return nil
 	}
@@ -2767,6 +2774,14 @@ func (m *fpsMeter) refresh(now time.Time) {
 	// burst is older than fpsPeakHold the text falls back to 0.
 	m.samplePeak(now)
 	m.formatBarText(now)
+}
+
+// flushWarnings writes diagnostics recorded during the session after the
+// terminal has been restored, keeping stderr output out of active frames.
+func (s *streamSession) flushWarnings(w io.Writer) {
+	for _, msg := range s.warnings {
+		_, _ = io.WriteString(w, msg)
+	}
 }
 
 // printStreamSummary writes the one session-end report. An armed fps meter owns
