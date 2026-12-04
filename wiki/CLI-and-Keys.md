@@ -20,7 +20,8 @@ Mouse input works on the page. The wheel scrolls at the pointer, clicks reach th
 | `--browser` | auto | Browser executable. Chrome/Chromium takes precedence over Brave, then Microsoft Edge. See [Profiles and Browsers](Profiles-and-Browsers). |
 | `--profile` | browser-specific | Persistent browser profile directory. `NYALA_PROFILE` and `XDG_DATA_HOME` can change the default. See [Profiles and Browsers](Profiles-and-Browsers). |
 | `--private` | off | Use a disposable browser profile and ignore persistent profile settings. |
-| `--remote-debugging-url` | off | Attach to a running Chromium at `http://host:port` or `ws://host:port/devtools/browser/<id>` instead of launching one. `NYALA_REMOTE_DEBUGGING_URL` sets the same value. Excludes `--browser`, `--profile`, and `--private`. See [Remote Chromium and Proxies](Remote-Chromium-and-Proxies). |
+| `--ssh` | off | Tunnel traffic through a dynamic SSH SOCKS5 proxy (`host`, `user@host`, or an SSH config alias) so remote `localhost` services load locally. Uses a host-scoped persistent profile by default and excludes `--remote-debugging-url`. See [Remote Chromium and Proxies](Remote-Chromium-and-Proxies#dynamic-ssh-socks5-proxy). |
+| `--remote-debugging-url` | off | Attach to a running Chromium at `http://host:port` or `ws://host:port/devtools/browser/<id>` instead of launching one. `NYALA_REMOTE_DEBUGGING_URL` sets the same value. Excludes `--browser`, `--profile`, `--private`, and `--ssh`. See [Remote Chromium and Proxies](Remote-Chromium-and-Proxies). |
 | `--backend` | `auto` | Renderer backend: `auto`, `block`, `kitty`, or `sixel`. `auto` picks the terminal's best supported backend. A named backend sets the starting renderer and fails fast if the terminal cannot run it. |
 | `--blocks` | `auto` | Block glyph mode: `auto`, `sextant` (2x3), or `quadrant` (2x2). `auto` picks sextant on terminals known to self-draw it, read from a static allow-list of environment variables, and quadrant elsewhere. |
 | `--color` | `auto` | Block colour mode: `auto`, `truecolor`, `256`, or `grey`. See [Block and Colour Modes](Block-and-Colour-Modes). |
@@ -38,7 +39,7 @@ nyala targets --profile /path/to/profile --json
 nyala targets --browser brave --json
 ```
 
-`nyala targets` accepts `--json`, `--profile`, and `--browser`. You can place `--profile` and `--browser` before or after `targets`. Profile resolution matches page launches: explicit `--profile` or `NYALA_PROFILE`, then `$XDG_DATA_HOME/nyala/profile` (or `~/.local/share/nyala/profile`) with `-brave` or `-edge` suffixes selected from `--browser`, `NYALA_BROWSER`, `CHROME_PATH`, or automatic discovery. See [Profiles and Browsers](Profiles-and-Browsers).
+`nyala targets` accepts `--json`, `--profile`, and `--browser`. You can place `--profile` and `--browser` before or after `targets`. Profile resolution matches page launches: explicit `--profile` or `NYALA_PROFILE`, then `$XDG_DATA_HOME/nyala/profile` (or `~/.local/share/nyala/profile`) with `-brave` or `-edge` suffixes selected from `--browser`, `NYALA_BROWSER`, `CHROME_PATH`, or automatic discovery. `nyala targets` rejects `--ssh`. Pass `--profile` to inspect a host-scoped SSH profile. See [Profiles and Browsers](Profiles-and-Browsers).
 
 Because `targets` is a subcommand, pass `./targets` when opening a local file named `targets` in the current directory.
 

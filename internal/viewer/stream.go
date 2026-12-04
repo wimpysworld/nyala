@@ -207,7 +207,27 @@ func handleFatalSignal(sig os.Signal, restore func(), closeEngine func() error, 
 // configureBackends resolves it against the probe result and the allow and
 // deny lists. version is the Nyala build version (main.version, ldflags-set)
 // the bar's About mode shows.
-func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string) (err error) {
+func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string) error {
+	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, version, nil)
+}
+
+// StreamWithFatalSignals runs Stream while taking ownership of fatal, a signal
+// channel registered by NotifyFatalSignals. Passing nil registers a fresh
+// channel on entry. Callers that pass a non-nil channel should still defer
+// signal.Stop(fatal) so early errors before the watcher starts do not leave
+// the channel registered.
+func StreamWithFatalSignals(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string, fatal chan os.Signal) error {
+	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, version, fatal)
+}
+
+func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string, fatal chan os.Signal) error {
+	if fatal == nil {
+		fatal = NotifyFatalSignals()
+		defer signal.Stop(fatal)
+	}
+	if sig, ok := pollFatalSignal(fatal); ok {
+		handleFatalSignal(sig, func() {}, eng.Close, os.Exit)
+	}
 	scheme := resolveScheme(blocks, os.Environ())
 	// The live fps meter counts every drawn frame for the badge and the quit
 	// summary. The meter is nil unless NYALA_FPS_TIMING is set.
@@ -272,6 +292,9 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 		})
 	}
 	defer restoreTerminal()
+	if sig, ok := pollFatalSignal(fatal); ok {
+		handleFatalSignal(sig, restoreTerminal, eng.Close, os.Exit)
+	}
 
 	if verr := st.validateForcedBackend(mode); verr != nil {
 		return verr
@@ -364,8 +387,6 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	// flush to stderr before the process exits with the unchanged 128-plus-signal
 	// status. It starts after session is set, so the drawn-state and warning
 	// reads never race this goroutine's start.
-	fatal := make(chan os.Signal, 1)
-	signal.Notify(fatal, fatalSignals...)
 	fatalExit := func(status int) {
 		s.flushWarnings(os.Stderr)
 		os.Exit(status)

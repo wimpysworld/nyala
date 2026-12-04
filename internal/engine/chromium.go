@@ -335,11 +335,13 @@ type ChromiumEngine struct {
 	// unstarted session (a unit test) is safe.
 	timing *loadTimer
 
-	// Proxy config parsed once in New, read-only afterwards. Unlike the
-	// mutex-guarded group above, these are set before any goroutine starts and
-	// never written again, so they need no mu guard.
-	proxy    ProxyConfig // parsed proxy settings for the launch path
-	proxyErr error       // proxy parse error, returned later by launch
+	// Proxy and SSH-tunnel launch policy. Initialised in New from the
+	// environment, optionally overridden by SetSSHProxy before Navigate, and
+	// read under mu in launch.
+	proxy                ProxyConfig // parsed proxy settings for the launch path
+	proxyErr             error       // proxy parse error, returned later by launch
+	disableNonProxiedUDP bool        // pass --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+	exclusiveProfile     bool        // hold .nyala.lock exclusively without sharing or stale adoption
 
 	// Lifecycle. The supervisor goroutine owns the engine lifetime: it starts
 	// each browser session, watches for a crash or a lost connection, rebuilds
@@ -388,6 +390,41 @@ func (e *ChromiumEngine) SetProfileDir(flag string) error {
 	e.defaultProfile = flag == "" && os.Getenv("NYALA_PROFILE") == ""
 	e.mu.Unlock()
 	return nil
+}
+
+// SetSSHProfileDir resolves and records the persistent browser profile
+// directory for --ssh mode. An explicit flag is used verbatim; otherwise it
+// isolates cookies and site storage under a host-scoped directory, ignoring
+// NYALA_PROFILE and enabling browser-family suffixing for Brave and Edge. Call
+// it before Navigate. It does not create, inspect, or lock the directory.
+func (e *ChromiumEngine) SetSSHProfileDir(flag, sshTarget string) error {
+	profileDir, err := resolveSSHProfileDir(flag, sshTarget)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.profileDir = profileDir
+	e.defaultProfile = flag == ""
+	e.mu.Unlock()
+	return nil
+}
+
+// SetSSHProxy configures Chromium to route all traffic (including loopback
+// hosts) through the local SSH SOCKS5 proxy at socksAddr, disables non-proxied
+// WebRTC UDP, clears any ambient proxy environment configuration or parse
+// error, and enables exclusive profile locking so sessions cannot share or
+// adopt a browser pinned to a different ephemeral SOCKS5 port. Call it before
+// Navigate.
+func (e *ChromiumEngine) SetSSHProxy(socksAddr string) {
+	e.mu.Lock()
+	e.proxy = ProxyConfig{
+		Server: "socks5://" + socksAddr,
+		Bypass: "<-loopback>",
+	}
+	e.proxyErr = nil
+	e.disableNonProxiedUDP = true
+	e.exclusiveProfile = true
+	e.mu.Unlock()
 }
 
 // SetRemoteDebuggingURL records the debugging endpoint of a Chromium that is
