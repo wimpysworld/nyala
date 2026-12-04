@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -454,7 +455,7 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 		}
 	}
 
-	const specialName = "report #1?a=b%20[v].html"
+	const specialName = "report #1%20[v].html"
 	writeFixture := func(path string) string {
 		t.Helper()
 		if err := os.WriteFile(path, []byte("<h1>ok</h1>"), 0o600); err != nil {
@@ -473,19 +474,31 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 	absRelative := writeFixture(filepath.Join(subDir, "plain.html"))
 
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 	t.Chdir(subDir)
 
-	localCases := []struct {
+	type localCase struct {
 		name           string
 		raw            string
 		wantAbs        string
 		wantEscapedSub []string
-	}{
-		{"absolute with special chars", absSpecial, absSpecial, []string{"%20", "%23", "%3F", "%2520", "%5B", "%5D"}},
-		{"home tilde path", "~/" + specialName, absHome, []string{"%20", "%23", "%3F", "%2520", "%5B", "%5D"}},
-		{"dot-slash relative path", "./" + specialName, absSpecial, []string{"%20", "%23", "%3F", "%2520", "%5B", "%5D"}},
+	}
+	localCases := []localCase{
+		{"absolute with special chars", absSpecial, absSpecial, []string{"%20", "%23", "%2520", "%5B", "%5D"}},
+		{"home tilde path", "~/" + specialName, absHome, []string{"%20", "%23", "%2520", "%5B", "%5D"}},
+		{"dot-slash relative path", "./" + specialName, absSpecial, []string{"%20", "%23", "%2520", "%5B", "%5D"}},
 		{"dot-dot-slash relative path", "../parent #1.html", absParent, []string{"%20", "%23"}},
 		{"existing bare relative path", "plain.html", absRelative, nil},
+	}
+	if runtime.GOOS != "windows" {
+		const queryName = "report #1?a=b%20[v].html"
+		absQuery := writeFixture(filepath.Join(subDir, queryName))
+		localCases = append(localCases, localCase{
+			name:           "question mark in filename",
+			raw:            absQuery,
+			wantAbs:        absQuery,
+			wantEscapedSub: []string{"%20", "%23", "%3F", "%2520", "%5B", "%5D"},
+		})
 	}
 	for _, tc := range localCases {
 		t.Run(tc.name, func(t *testing.T) {
