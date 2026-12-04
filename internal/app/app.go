@@ -19,8 +19,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/alecthomas/kong"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/wimpysworld/nyala/internal/engine"
 	"github.com/wimpysworld/nyala/internal/viewer"
@@ -161,30 +164,59 @@ func RunTargets(ctx context.Context, cli CLI, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if cli.Targets.JSON {
+	return writeTargets(out, result, cli.Targets.JSON)
+}
+
+func writeTargets(out io.Writer, result engine.LiveTargets, asJSON bool) error {
+	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		return enc.Encode(result)
 	}
 	if result.BrowserWebSocketURL == "" {
-		_, err = fmt.Fprintf(out, "No live browser for profile %s\n", result.Profile)
+		_, err := fmt.Fprintf(out, "No live browser for profile %s\n", sanitiseTerminalText(result.Profile))
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Profile: %s\nBrowser: %s\n", result.Profile, result.BrowserWebSocketURL); err != nil {
+	if _, err := fmt.Fprintf(out, "Profile: %s\nBrowser: %s\n",
+		sanitiseTerminalText(result.Profile),
+		sanitiseTerminalText(result.BrowserWebSocketURL),
+	); err != nil {
 		return err
 	}
 	if len(result.Targets) == 0 {
-		_, err = fmt.Fprintln(out, "No open page targets.")
+		_, err := fmt.Fprintln(out, "No open page targets.")
 		return err
 	}
 	for _, target := range result.Targets {
 		if _, err := fmt.Fprintf(out, "Target: %s\n  Title: %s\n  URL:   %s\n  WS:    %s\n",
-			target.ID, target.Title, target.URL, target.WebSocketDebuggerURL); err != nil {
+			sanitiseTerminalText(target.ID),
+			sanitiseTerminalText(target.Title),
+			sanitiseTerminalText(target.URL),
+			sanitiseTerminalText(target.WebSocketDebuggerURL),
+		); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sanitiseTerminalText strips ANSI escape sequences, C0/DEL/C1 control runes,
+// and invalid UTF-8 bytes so page-controlled metadata cannot manipulate the
+// terminal or forge extra lines in plain-text output.
+func sanitiseTerminalText(s string) string {
+	stripped := ansi.Strip(s)
+	var b strings.Builder
+	b.Grow(len(stripped))
+	for i := 0; i < len(stripped); {
+		r, size := utf8.DecodeRuneInString(stripped[i:])
+		i += size
+		if (r == utf8.RuneError && size == 1) || unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // engineAdapter wraps a ChromiumEngine to satisfy viewer.Engine. The viewer

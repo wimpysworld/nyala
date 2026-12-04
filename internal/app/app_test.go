@@ -2,12 +2,14 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/alecthomas/kong"
 	"github.com/wimpysworld/nyala/internal/engine"
@@ -823,5 +825,73 @@ func TestTargetsRejectsPrivate(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("RunTargets with Private=true: wrote %q, want empty output", out.String())
+	}
+}
+
+// TestWriteTargetsSanitisesTerminalOutput guards the terminal output boundary
+// against page-controlled ANSI/OSC escape sequences, C0/DEL/C1 controls, and
+// injected newlines forging extra lines in plain-text targets output, while
+// keeping --json data faithful for CDP clients.
+func TestWriteTargetsSanitisesTerminalOutput(t *testing.T) {
+	live := engine.LiveTargets{
+		Profile:             "/tmp/profile\x1b[31m\nspoof",
+		BrowserWebSocketURL: "ws://127.0.0.1:9222/devtools/browser/\x1b]0;pwn\x07abc",
+		Targets: []engine.Target{
+			{
+				ID:                   "ID\x7f\u009b1",
+				Title:                "\x1b]52;c;cHdu\x1b\\Safe\x1b[2J Title\r\n  URL:   https://evil.example",
+				URL:                  "https://example.com/\x1b]8;;https://evil.example\x07page\x07",
+				WebSocketDebuggerURL: "ws://127.0.0.1:9222/devtools/page/1\x00",
+			},
+		},
+	}
+
+	var textOut bytes.Buffer
+	if err := writeTargets(&textOut, live, false); err != nil {
+		t.Fatalf("writeTargets(text): %v", err)
+	}
+	wantText := strings.Join([]string{
+		"Profile: /tmp/profilespoof",
+		"Browser: ws://127.0.0.1:9222/devtools/browser/abc",
+		"Target: ID1",
+		"  Title: Safe Title  URL:   https://evil.example",
+		"  URL:   https://example.com/page",
+		"  WS:    ws://127.0.0.1:9222/devtools/page/1",
+	}, "\n") + "\n"
+	if got := textOut.String(); got != wantText {
+		t.Errorf("plain-text output =\n%q\nwant:\n%q", got, wantText)
+	}
+	for _, r := range textOut.String() {
+		if r != '\n' && unicode.IsControl(r) {
+			t.Errorf("plain-text output contains control rune %U", r)
+		}
+	}
+
+	var noBrowserOut bytes.Buffer
+	noBrowser := engine.LiveTargets{
+		Profile: "/tmp/p\xc2\x1b[31m\nspoof",
+		Targets: []engine.Target{},
+	}
+	if err := writeTargets(&noBrowserOut, noBrowser, false); err != nil {
+		t.Fatalf("writeTargets(no browser): %v", err)
+	}
+	if got, want := noBrowserOut.String(), "No live browser for profile /tmp/p[31mspoof\n"; got != want {
+		t.Errorf("no-browser output = %q, want %q", got, want)
+	}
+
+	var jsonOut bytes.Buffer
+	if err := writeTargets(&jsonOut, live, true); err != nil {
+		t.Fatalf("writeTargets(json): %v", err)
+	}
+	if bytes.ContainsRune(jsonOut.Bytes(), '\x1b') {
+		t.Errorf("json output contains raw ESC byte: %q", jsonOut.String())
+	}
+	var decoded engine.LiveTargets
+	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if decoded.Profile != live.Profile || decoded.BrowserWebSocketURL != live.BrowserWebSocketURL ||
+		len(decoded.Targets) != 1 || decoded.Targets[0] != live.Targets[0] {
+		t.Errorf("json round-trip = %+v, want %+v", decoded, live)
 	}
 }
