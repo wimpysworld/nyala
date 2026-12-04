@@ -1349,7 +1349,8 @@ One write batches the whole probe (`queryBytes`): the Kitty graphics query
 (`a=q`), an optional Kitty shared-memory transport query, the three cell-size
 queries, the XTVERSION identity query, the Kitty keyboard-protocol flags query,
 the OSC 11 background-colour query, the OSC 22 pointer-shape capability query,
-then DA1:
+the DEC 2031 colour-scheme query (`CSI ?996n`, `ansi.RequestLightDarkReport`),
+then DA1 (`reducedQueryBytes` omits `CSI ?996n` for multiplexers):
 
 ```
 CSI 16t   cell size in pixels
@@ -1359,13 +1360,16 @@ CSI > 0 q XTVERSION
 CSI ? u   Kitty keyboard-protocol flags
 OSC 11 ?  terminal background colour
 OSC 22 ?  pointer-shape capability
+CSI ?996n DEC 2031 colour-scheme preference
 CSI c     DA1
 ```
 
 DA1 is the fence: terminals answer it last, so its arrival means every earlier
-reply is already buffered. A bare TTY never answers DA1, so a 200 ms timeout
-fails closed to Block. The read loop polls with `unix.Poll` because a tty
-returns ErrNoDeadline for SetReadDeadline.
+reply is already buffered. `findDA1Params` matches `\x1b[?` followed only by
+ASCII digits and `;` up to `c`, so preceding `CSI ?` replies such as
+`\x1b[?997;1n` or `\x1b[?0u` do not terminate DA1 early. A bare TTY never
+answers DA1, so a 200 ms timeout fails closed to Block. The read loop polls
+with `unix.Poll` because a tty returns ErrNoDeadline for SetReadDeadline.
 
 Kitty support is the APC reply carrying `;OK` for the probe's image id. Sixel
 support is a DA1 attribute element exactly equal to "4", split-matched so "64"
@@ -1476,12 +1480,15 @@ reads an OSC body to BEL or ST, and its `ESC P` arm reads a DCS body to ST,
 both bounded at 4096 bytes, so a reply arriving mid-session is consumed and
 dropped rather than typed into the page as text. The handshake drains its own
 replies before the key reader goroutine exists; these arms are the safety net
-for a late one. The one reply Nyala solicits beyond the handshake set above
-is the OSC 22 capability reply, which rides the DA1-fenced probe batch: the
-query sends `?` plus the thirty kitty pointer-shape names, and the terminal
+for a late one. The OSC 22 capability reply rides the DA1-fenced probe batch:
+the query sends `?` plus the thirty kitty pointer-shape names, and the terminal
 answers one flag per name, paired by position. Silence, a missing terminator,
 or an unparseable body all read as no support, and like OSC 11 the reply
-carries no `CSI ?`, so it can never end the DA1 read early.
+carries no `CSI ?`, so it can never end the DA1 read early. Beyond the
+handshake, when `CSI ?996n` reports a colour scheme and Nyala enables
+`CSI ?2031h`, `keyDecoder` consumes live `CSI ?997;1n` (dark) and `CSI ?997;2n`
+(light) notifications, and the viewer routes changes to
+`Emulation.setEmulatedMedia`.
 
 ### The terminal title
 
@@ -2215,11 +2222,15 @@ paste bound is unchanged. `SendPaste` reports a paste the page had no field to
 take, which the bar says out loud, under Copy and paste signals above.
 
 `exitTerminal` is the sole teardown composer, and a deferred restore behind a
-`sync.Once` is the only path that runs it. Go runs no deferred function for a
-signal left on its default disposition, so a signal that killed Nyala would
-strand raw mode, mouse reporting, and bracketed paste, and the shell would then
-read SGR mouse reports as typed input. `Stream` therefore watches SIGHUP,
-SIGINT, SIGQUIT, and SIGTERM on one channel. A caught signal restores through
+`sync.Once` is the only path that runs it. When the handshake reports a colour
+scheme, `enterTerminalModes` enables DEC 2031 notifications (`CSI ?2031h`)
+beside mouse reporting and bracketed paste. `exitTerminal` emits `CSI ?2031l`
+unconditionally on normal exit and fatal-signal teardown. Go runs no deferred
+function for a signal left on its default disposition, so a signal that killed
+Nyala would strand raw mode, mouse reporting, bracketed paste, and DEC 2031
+notifications, and the shell would then read SGR mouse or colour-scheme reports
+as typed input. `Stream` therefore watches SIGHUP, SIGINT, SIGQUIT, and SIGTERM
+on one channel. A caught signal restores through
 the same `Once`, calls `Engine.Close` to request the 500 ms bounded
 `Browser.close`, then exits 128 plus the signal number: 129, 130, 131, and 143.
 The browser result cannot change the status or block exit past the bounded raw

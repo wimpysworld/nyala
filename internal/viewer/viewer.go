@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	emmb64 "github.com/emmansun/base64"
 	"github.com/wimpysworld/nyala/internal/cellraster"
 	"github.com/wimpysworld/nyala/internal/metrics"
@@ -246,6 +247,12 @@ type State struct {
 	// pre-detection value, which barStyle reads as reverse video, so a State
 	// that never ran a handshake still draws a legible bar.
 	barSGR string
+
+	// colourScheme is the terminal's DEC 2031 colour-scheme preference
+	// ("dark" or "light"), seeded from the startup handshake and updated by
+	// live CSI ?997;1n / ?997;2n reports. Empty leaves Chromium's default
+	// untouched and keeps DEC 2031 notifications disabled.
+	colourScheme string
 }
 
 // KittyTransport returns the effective Kitty transmission medium resolved by
@@ -1210,41 +1217,54 @@ func progressSequence(state, percent int) string {
 // unconditionally, so no exit path leaves a progress indicator behind.
 const progressClear = "\x1b]9;4;0;0\x1b\\"
 
+// DEC 2031 colour-scheme update notification mode. Stream enables it only when
+// the startup handshake answered CSI ?996n, and exitTerminal disables it
+// unconditionally alongside mouse reporting and bracketed paste.
+const (
+	enableColourSchemeUpdates  = ansi.SetModeLightDark
+	disableColourSchemeUpdates = ansi.ResetModeLightDark
+)
+
 // enterTerminalModes returns the mode-enable sequence Stream writes once after
 // the startup handshake: the full-screen escapes, mouse reporting, bracketed
-// paste, and the kitty keyboard protocol when this terminal answered the
-// capability query. Every mode it turns on is undone by exitTerminal, which runs
-// on normal exit, on every signal in fatalSignals, and on an error return, so
-// the pairing is one function either side.
-func enterTerminalModes(kittyKeyboard bool) string {
+// paste, the kitty keyboard protocol when this terminal answered the capability
+// query, and DEC 2031 colour-scheme notifications when the terminal answered
+// CSI ?996n. Every mode it turns on is undone by exitTerminal, which runs on
+// normal exit, on every signal in fatalSignals, and on an error return, so the
+// pairing is one function either side.
+func enterTerminalModes(kittyKeyboard, colourSchemeUpdates bool) string {
 	modes := enterFullScreen + enableMouseReporting + enableBracketedPaste + pushTitle
 	if kittyKeyboard {
 		modes += enableKittyKeyboard
+	}
+	if colourSchemeUpdates {
+		modes += enableColourSchemeUpdates
 	}
 	return modes
 }
 
 // exitTerminal returns the teardown sequence for the interactive viewer. It
-// resets SGR attributes, disables mouse reporting and bracketed paste
-// unconditionally (pairing the enableMouseReporting write and a quit taken
-// mid URL edit, so a leaked mode cannot spray reports or paste markers into
-// the shell), pops the kitty keyboard protocol when kittyKeyboard records that
-// this session pushed it (the pop is conditional where the other resets are
-// not, because the protocol is a stack: an unmatched pop would discard the
-// entry an outer application pushed), resets Sixel display mode, restores
-// auto-wrap, and shows the cursor. Resetting DECSDM here also covers an interrupted Sixel write that
-// did not reach its per-frame reset. After a frame has drawn, it first moves to
-// column one of the final rendered row and emits one CRLF. The necessary
-// single-line scroll leaves the complete browser area above a clean row for an
-// FPS summary or the shell prompt, independent of the cursor position left by
-// Block, Sixel, or Kitty. Before the first frame it preserves the cursor
-// position, so a startup failure does not displace terminal content. The title
-// pop is emitted only when titlePushed records that enterTerminalModes wrote
-// the matching push, because the title stack is shared: an unmatched pop would
-// discard the entry an outer application, such as tmux, saved. The palette
-// restore is emitted only when paletteWritten records that the adaptive colour
-// mode set OSC 4 registers, so a run that never disturbed the palette leaves the
-// user's theme untouched.
+// resets SGR attributes, disables mouse reporting, bracketed paste, and DEC
+// 2031 colour-scheme notifications unconditionally (pairing the mode enables
+// and a quit taken mid URL edit, so a leaked mode cannot spray reports or
+// paste markers into the shell), pops the kitty keyboard protocol when
+// kittyKeyboard records that this session pushed it (the pop is conditional
+// where the other resets are not, because the protocol is a stack: an
+// unmatched pop would discard the entry an outer application pushed), resets
+// Sixel display mode, restores auto-wrap, and shows the cursor. Resetting
+// DECSDM here also covers an interrupted Sixel write that did not reach its
+// per-frame reset. After a frame has drawn, it first moves to column one of
+// the final rendered row and emits one CRLF. The necessary single-line scroll
+// leaves the complete browser area above a clean row for an FPS summary or the
+// shell prompt, independent of the cursor position left by Block, Sixel, or
+// Kitty. Before the first frame it preserves the cursor position, so a startup
+// failure does not displace terminal content. The title pop is emitted only
+// when titlePushed records that enterTerminalModes wrote the matching push,
+// because the title stack is shared: an unmatched pop would discard the entry
+// an outer application, such as tmux, saved. The palette restore is emitted
+// only when paletteWritten records that the adaptive colour mode set OSC 4
+// registers, so a run that never disturbed the palette leaves the user's theme
+// untouched.
 //
 // The palette restore lives here, beside the other unconditional resets, rather
 // than in exitTerminalWithTitle, which owns one thing: the title-pop fallback.
@@ -1252,7 +1272,7 @@ func enterTerminalModes(kittyKeyboard bool) string {
 // so one addition covers them all.
 func exitTerminal(rows int, drawn, kittyKeyboard, titlePushed, paletteWritten bool) string {
 	const reset = "\x1b[0m"
-	restore := disableMouseReporting + disableBracketedPaste
+	restore := disableMouseReporting + disableBracketedPaste + disableColourSchemeUpdates
 	if kittyKeyboard {
 		restore += disableKittyKeyboard
 	}

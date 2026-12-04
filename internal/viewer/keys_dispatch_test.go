@@ -3,6 +3,7 @@ package viewer
 import (
 	"bytes"
 	"image/color"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -954,4 +955,106 @@ func TestHandleKeyBlockCycleOffBlockIsNoOp(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestColourSchemeEventConsumedWithoutLeakingInput asserts DEC 2031 reports
+// arriving during waitForNavigate or loop (including while a bar mode owns
+// keys) update the engine asynchronously, deduplicate repeats, and never leak
+// into SendKey or SendText.
+func TestColourSchemeEventConsumedWithoutLeakingInput(t *testing.T) {
+	t.Run("waitForNavigate", func(t *testing.T) {
+		st := NewState(80, 24)
+		st.colourScheme = "dark"
+		schemeCh := make(chan string, 4)
+		leakedCh := make(chan string, 4)
+		eng := streamTestEngine{
+			setColourScheme: func(s string) { schemeCh <- s },
+			sendKey:         func(code string) { leakedCh <- "key:" + code },
+			sendText:        func(text string) { leakedCh <- "text:" + text },
+		}
+		ks := newKeySender(eng)
+		defer ks.close()
+		s := &streamSession{eng: eng, st: &st, tty: io.Discard, keySender: ks}
+
+		keys := make(chan keyEvent, 4)
+		navigated := make(chan error, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- s.waitForNavigate(nil, keys, navigated)
+		}()
+		keys <- keyEvent{colourScheme: "dark"}  // duplicate of startup value
+		keys <- keyEvent{colourScheme: "light"} // live toggle during navigate
+
+		select {
+		case got := <-schemeCh:
+			if got != "light" {
+				t.Fatalf("SetColourScheme = %q, want light", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("waitForNavigate did not forward live colour-scheme toggle")
+		}
+		navigated <- nil
+		if err := <-errCh; err != nil {
+			t.Fatalf("waitForNavigate: %v", err)
+		}
+		if st.colourScheme != "light" {
+			t.Fatalf("st.colourScheme = %q, want light", st.colourScheme)
+		}
+		select {
+		case leaked := <-leakedCh:
+			t.Fatalf("colour-scheme event leaked to input: %q", leaked)
+		default:
+		}
+	})
+
+	t.Run("loop in edit mode", func(t *testing.T) {
+		st := NewState(80, 24)
+		st.colourScheme = "light"
+		frames := make(chan render.Frame)
+		schemeCh := make(chan string, 4)
+		leakedCh := make(chan string, 4)
+		eng := streamTestEngine{
+			frames:          frames,
+			setColourScheme: func(s string) { schemeCh <- s },
+			sendKey:         func(code string) { leakedCh <- "key:" + code },
+			sendText:        func(text string) { leakedCh <- "text:" + text },
+		}
+		ks := newKeySender(eng)
+		defer ks.close()
+		s := &streamSession{eng: eng, st: &st, tty: io.Discard, keySender: ks}
+		s.handleKey(keyEvent{b: keyCtrlL})
+		if s.barMode != barModeEdit {
+			t.Fatalf("barMode = %d, want barModeEdit", s.barMode)
+		}
+
+		keys := make(chan keyEvent, 4)
+		keys <- keyEvent{colourScheme: "light"} // duplicate
+		keys <- keyEvent{colourScheme: "dark"}  // live toggle while URL editor open
+		close(keys)
+
+		if err := s.loop(nil, keys); err != nil {
+			t.Fatalf("loop: %v", err)
+		}
+		select {
+		case got := <-schemeCh:
+			if got != "dark" {
+				t.Fatalf("SetColourScheme = %q, want dark", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("loop did not forward live colour-scheme toggle")
+		}
+		select {
+		case extra := <-schemeCh:
+			t.Fatalf("unexpected duplicate SetColourScheme(%q)", extra)
+		default:
+		}
+		if st.colourScheme != "dark" {
+			t.Fatalf("st.colourScheme = %q, want dark", st.colourScheme)
+		}
+		select {
+		case leaked := <-leakedCh:
+			t.Fatalf("colour-scheme event leaked to input: %q", leaked)
+		default:
+		}
+	})
 }

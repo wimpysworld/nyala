@@ -12,9 +12,11 @@ import (
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
 	"github.com/wimpysworld/nyala/internal/render"
 )
 
@@ -109,13 +111,17 @@ type ChromiumEngine struct {
 	cellW int // resolved cell width in pixels
 	cellH int // resolved cell height in pixels
 
-	backend        render.Backend // active terminal rendering backend
-	browserFlag    string         // --browser value, empty for env/PATH discovery
-	execPath       string         // selected public launcher, retained across recovery
-	defaultProfile bool           // profile has no flag or environment override
-	profileDir     string         // resolved profile directory, empty until configured
-	remoteURL      string         // running Chromium to attach to, empty for a managed launch
-	profileGuard   *profileGuard  // held for the engine lifetime, including recovery
+	backend render.Backend // active terminal rendering backend
+	// colourScheme holds the terminal's DEC 2031 prefers-color-scheme preference
+	// ("dark" or "light"), or empty when unset. Guarded by e.mu and preserved
+	// across teardownSession so crash recovery reapplies it automatically.
+	colourScheme   string
+	browserFlag    string        // --browser value, empty for env/PATH discovery
+	execPath       string        // selected public launcher, retained across recovery
+	defaultProfile bool          // profile has no flag or environment override
+	profileDir     string        // resolved profile directory, empty until configured
+	remoteURL      string        // running Chromium to attach to, empty for a managed launch
+	profileGuard   *profileGuard // held for the engine lifetime, including recovery
 	// disableFrameRateLimit passes Chromium's launch-time
 	// --disable-frame-rate-limit switch. It is set before Navigate and remains
 	// false by default, preserving Chromium's normal frame scheduling.
@@ -297,6 +303,7 @@ type ChromiumEngine struct {
 	stopScreencastOp  func(context.Context) error
 	startScreencastOp func(context.Context, int, int, screencastFmt) error
 	applySizingOp     func(context.Context, browser.WindowID, int, int, float64) error
+	emulateMediaOp    func(context.Context, *emulation.SetEmulatedMediaParams) error
 	ackScreencastOp   func(context.Context, int64) error
 	navigateOp        func(context.Context, string) (cdp.FrameID, cdp.LoaderID, bool, error)
 	beforeInitialLock func()
@@ -445,6 +452,76 @@ func (e *ChromiumEngine) SetDiagnosticTextPaint(enabled bool) {
 	e.mu.Lock()
 	e.diagnosticTextPaint = enabled
 	e.mu.Unlock()
+}
+
+// SetColourScheme records the terminal's preferred colour scheme ("dark" or
+// "light") and, while a session is active, applies it via CDP
+// Emulation.setEmulatedMedia under inputDispatchTimeout and wakes the Block
+// text-overlay snapshotter so glyph foreground colours refresh. Empty or
+// unrecognised values are ignored, leaving Chromium's default untouched. The
+// recorded scheme survives teardownSession so crash recovery reapplies it.
+func (e *ChromiumEngine) SetColourScheme(scheme string) {
+	scheme = normaliseColourScheme(scheme)
+	if scheme == "" {
+		return
+	}
+	e.mu.Lock()
+	e.colourScheme = scheme
+	active := e.sessionActive
+	ctx := e.ctx
+	reSnap := e.reSnap
+	e.mu.Unlock()
+	if !active || ctx == nil {
+		return
+	}
+	runCtx, cancel := context.WithTimeout(ctx, inputDispatchTimeout)
+	defer cancel()
+	if err := e.applyColourScheme(runCtx, scheme); err != nil {
+		return
+	}
+	if reSnap != nil {
+		select {
+		case reSnap <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// normaliseColourScheme validates a DEC 2031 colour-scheme value, accepting
+// only "dark" and "light" and returning empty for any other input.
+func normaliseColourScheme(scheme string) string {
+	switch scheme {
+	case "dark", "light":
+		return scheme
+	default:
+		return ""
+	}
+}
+
+// colourSchemeMediaParams builds the Emulation.setEmulatedMedia command for
+// prefers-color-scheme, or nil when scheme is empty or invalid so Chromium's
+// default media features stay untouched.
+func colourSchemeMediaParams(scheme string) *emulation.SetEmulatedMediaParams {
+	scheme = normaliseColourScheme(scheme)
+	if scheme == "" {
+		return nil
+	}
+	return emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{
+		{Name: "prefers-color-scheme", Value: scheme},
+	})
+}
+
+// applyColourScheme dispatches Emulation.setEmulatedMedia for scheme on ctx, or
+// does nothing when scheme is unset or invalid.
+func (e *ChromiumEngine) applyColourScheme(ctx context.Context, scheme string) error {
+	params := colourSchemeMediaParams(scheme)
+	if params == nil || ctx == nil {
+		return nil
+	}
+	if e.emulateMediaOp != nil {
+		return e.emulateMediaOp(ctx, params)
+	}
+	return chromedp.Run(ctx, params)
 }
 
 // Navigate launches the browser, loads url, and records it in engine state so a

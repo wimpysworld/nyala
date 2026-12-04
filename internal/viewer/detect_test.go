@@ -534,3 +534,77 @@ func TestPointerShapeQueryRidesTheHandshake(t *testing.T) {
 		t.Fatalf("reduced handshake %q carries the pointer-shape query", reduced)
 	}
 }
+
+// TestColourSchemeQueryRidesTheHandshake asserts CSI ?996n travels in the full
+// handshake ahead of the DA1 fence and is omitted from the reduced multiplexer
+// handshake.
+func TestColourSchemeQueryRidesTheHandshake(t *testing.T) {
+	full := string(queryBytes(""))
+	at := strings.Index(full, ansi.RequestLightDarkReport)
+	if at < 0 {
+		t.Fatalf("full handshake %q omits the DEC 2031 query %q", full, ansi.RequestLightDarkReport)
+	}
+	da1 := strings.Index(full, ansi.RequestPrimaryDeviceAttributes)
+	if da1 < 0 {
+		t.Fatalf("full handshake %q has no DA1 fence", full)
+	}
+	if at > da1 {
+		t.Fatal("DEC 2031 query trails the DA1 fence, so its reply could arrive after the read ends")
+	}
+	if reduced := string(reducedQueryBytes()); strings.Contains(reduced, ansi.RequestLightDarkReport) {
+		t.Fatalf("reduced handshake %q carries the DEC 2031 query", reduced)
+	}
+}
+
+// TestParseColourScheme pins the DEC 2031 handshake reply parse across valid,
+// silent, and malformed replies alongside other private CSI reports.
+func TestParseColourScheme(t *testing.T) {
+	cases := []struct {
+		name string
+		buf  string
+		want string
+	}{
+		{"dark before da1", "\x1b[?997;1n\x1b[?62;4c", "dark"},
+		{"light before da1", "\x1b[?997;2n\x1b[?62;4c", "light"},
+		{"after kitty keyboard", "\x1b[?0u\x1b[?997;1n\x1b[?62;4c", "dark"},
+		{"silent terminal", "\x1b[?0u\x1b[?62;4c", ""},
+		{"empty buffer", "", ""},
+		{"unknown value", "\x1b[?997;3n\x1b[?62;4c", ""},
+		{"extra parameter", "\x1b[?997;1;0n\x1b[?62;4c", ""},
+		{"missing value", "\x1b[?997;n\x1b[?62;4c", ""},
+		{"truncated before da1", "\x1b[?997;1\x1b[?62;4c", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := parseColourScheme([]byte(c.buf)); got != c.want {
+				t.Fatalf("parseColourScheme(%q) = %q, want %q", c.buf, got, c.want)
+			}
+		})
+	}
+}
+
+// TestDA1IgnoresPrecedingPrivateCSI asserts that preceding "\x1b[?" replies
+// (DEC 2031 and kitty keyboard) neither trip the DA1 fence early on a 'c' in
+// another reply nor break Sixel element matching when DA1 arrives.
+func TestDA1IgnoresPrecedingPrivateCSI(t *testing.T) {
+	for _, partial := range []string{
+		"\x1b[?997;1n\x1b]11;rgb:1c1c/1c1c/1c1c\x07",
+		"\x1b[?0u\x1b]11;rgb:1c1c/1c1c/1c1c\x07",
+		"\x1b[?997;2n",
+	} {
+		if hasDA1Terminator([]byte(partial)) {
+			t.Fatalf("hasDA1Terminator(%q) = true before DA1 arrived", partial)
+		}
+	}
+	for _, full := range []string{
+		"\x1b[?997;1n\x1b[?4c",
+		"\x1b[?0u\x1b[?997;2n\x1b[?62;4;22c",
+	} {
+		if !hasDA1Terminator([]byte(full)) {
+			t.Fatalf("hasDA1Terminator(%q) = false, want true", full)
+		}
+		if !parseDA1Sixel([]byte(full)) {
+			t.Fatalf("parseDA1Sixel(%q) = false, want true", full)
+		}
+	}
+}

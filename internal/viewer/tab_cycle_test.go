@@ -47,6 +47,7 @@ func (e *tabCycleEngine) backends() []string {
 }
 
 func (e *tabCycleEngine) Frames() <-chan render.Frame { return e.frames }
+func (e *tabCycleEngine) SetColourScheme(string)      {}
 func (e *tabCycleEngine) StreamError() error          { return nil }
 func (e *tabCycleEngine) Navigate(string) error       { return nil }
 func (e *tabCycleEngine) SendKey(string)              {}

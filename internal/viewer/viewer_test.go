@@ -67,11 +67,12 @@ func TestCycleBackendBlockOnly(t *testing.T) {
 
 // TestExitTerminal pins the shared backend exit contract: reset SGR, move below
 // a rendered full-height frame with exactly one CRLF, then disable mouse
-// reporting and bracketed paste unconditionally, reset Sixel display mode,
-// restore auto-wrap, and reveal the cursor. An exit before the first frame
-// restores terminal modes in place, without scrolling unrelated content.
+// reporting, bracketed paste, and DEC 2031 colour-scheme notifications
+// unconditionally, reset Sixel display mode, restore auto-wrap, and reveal the
+// cursor. An exit before the first frame restores terminal modes in place,
+// without scrolling unrelated content.
 func TestExitTerminal(t *testing.T) {
-	const want = "\x1b[0m\x1b[24;1H\r\n\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?80l\x1b[?7h\x1b[?25h\x1b[23;0t\x1b]9;4;0;0\x1b\\"
+	const want = "\x1b[0m\x1b[24;1H\r\n\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?2031l\x1b[?80l\x1b[?7h\x1b[?25h\x1b[23;0t\x1b]9;4;0;0\x1b\\"
 	for _, backend := range []Backend{BackendBlock, BackendKitty, BackendSixel} {
 		t.Run(backend.String(), func(t *testing.T) {
 			if got := exitTerminal(24, true, false, true, false); got != want {
@@ -80,7 +81,7 @@ func TestExitTerminal(t *testing.T) {
 		})
 	}
 
-	const restoreInPlace = "\x1b[0m\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?80l\x1b[?7h\x1b[?25h\x1b[23;0t\x1b]9;4;0;0\x1b\\"
+	const restoreInPlace = "\x1b[0m\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?2031l\x1b[?80l\x1b[?7h\x1b[?25h\x1b[23;0t\x1b]9;4;0;0\x1b\\"
 	if got := exitTerminal(24, false, false, true, false); got != restoreInPlace {
 		t.Fatalf("startup exit = %q, want %q", got, restoreInPlace)
 	}
@@ -89,9 +90,9 @@ func TestExitTerminal(t *testing.T) {
 	}
 
 	// A session that pushed the kitty keyboard protocol pops exactly one entry,
-	// between the paste reset and the Sixel reset, and a session that did not
+	// between the mode resets and the Sixel reset, and a session that did not
 	// push emits no pop, so an outer application's entry survives.
-	const pushed = "\x1b[0m\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[<u\x1b[?80l\x1b[?7h\x1b[?25h\x1b[23;0t\x1b]9;4;0;0\x1b\\"
+	const pushed = "\x1b[0m\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?2031l\x1b[<u\x1b[?80l\x1b[?7h\x1b[?25h\x1b[23;0t\x1b]9;4;0;0\x1b\\"
 	if got := exitTerminal(0, false, true, true, false); got != pushed {
 		t.Fatalf("kitty-keyboard exit = %q, want %q", got, pushed)
 	}
@@ -104,10 +105,10 @@ func TestExitTerminal(t *testing.T) {
 }
 
 // TestTerminalModesPairEnableWithTeardown asserts every mode Stream turns on is
-// turned off by the teardown that runs on normal exit, on a terminating signal, and on an
-// error return, and that the kitty keyboard protocol is pushed and popped
-// together: on where the handshake found it, off again on the way out, and
-// neither touched on a terminal that never advertised it.
+// turned off by the teardown that runs on normal exit, on a terminating signal,
+// and on an error return. The kitty keyboard protocol is pushed and popped
+// together, and DEC 2031 notifications enable only when supported while
+// teardown disables them unconditionally.
 func TestTerminalModesPairEnableWithTeardown(t *testing.T) {
 	pairs := []struct{ enable, disable string }{
 		{enableMouseReporting, disableMouseReporting},
@@ -115,21 +116,29 @@ func TestTerminalModesPairEnableWithTeardown(t *testing.T) {
 		{pushTitle, popTitle},
 	}
 	for _, kitty := range []bool{false, true} {
-		modes := enterTerminalModes(kitty)
-		teardown := exitTerminal(24, true, kitty, true, false)
-		for _, p := range pairs {
-			if !strings.Contains(modes, p.enable) {
-				t.Fatalf("enterTerminalModes(%t) = %q, missing %q", kitty, modes, p.enable)
+		for _, colourScheme := range []bool{false, true} {
+			modes := enterTerminalModes(kitty, colourScheme)
+			teardown := exitTerminal(24, true, kitty, true, false)
+			for _, p := range pairs {
+				if !strings.Contains(modes, p.enable) {
+					t.Fatalf("enterTerminalModes(%t, %t) = %q, missing %q", kitty, colourScheme, modes, p.enable)
+				}
+				if !strings.Contains(teardown, p.disable) {
+					t.Fatalf("exitTerminal with kitty=%t = %q, missing %q", kitty, teardown, p.disable)
+				}
 			}
-			if !strings.Contains(teardown, p.disable) {
-				t.Fatalf("exitTerminal with kitty=%t = %q, missing %q", kitty, teardown, p.disable)
+			if got := strings.Contains(modes, enableKittyKeyboard); got != kitty {
+				t.Fatalf("enterTerminalModes(%t, %t) pushes the protocol = %v, want %v", kitty, colourScheme, got, kitty)
 			}
-		}
-		if got := strings.Contains(modes, enableKittyKeyboard); got != kitty {
-			t.Fatalf("enterTerminalModes(%t) pushes the protocol = %v, want %v", kitty, got, kitty)
-		}
-		if got := strings.Contains(teardown, disableKittyKeyboard); got != kitty {
-			t.Fatalf("exitTerminal with kitty=%t pops the protocol = %v, want %v", kitty, got, kitty)
+			if got := strings.Contains(teardown, disableKittyKeyboard); got != kitty {
+				t.Fatalf("exitTerminal with kitty=%t pops the protocol = %v, want %v", kitty, got, kitty)
+			}
+			if got := strings.Contains(modes, enableColourSchemeUpdates); got != colourScheme {
+				t.Fatalf("enterTerminalModes(%t, %t) enables DEC 2031 = %v, want %v", kitty, colourScheme, got, colourScheme)
+			}
+			if !strings.Contains(teardown, disableColourSchemeUpdates) {
+				t.Fatalf("exitTerminal with kitty=%t = %q, missing %q", kitty, teardown, disableColourSchemeUpdates)
+			}
 		}
 	}
 }
@@ -756,6 +765,7 @@ type streamTestEngine struct {
 	sendText           func(string)
 	sendPaste          func(string)
 	onConfigureCapture func(string)
+	setColourScheme    func(string)
 	sendNav            func(NavAction)
 	sendMouse          func(MouseEvent)
 	openURL            func(string)
@@ -778,6 +788,12 @@ func (e streamTestEngine) ConfigureCapture(backend Backend, _, _, _, _ int, _ bo
 		e.onConfigureCapture(backend.String())
 	}
 	return nil
+}
+
+func (e streamTestEngine) SetColourScheme(scheme string) {
+	if e.setColourScheme != nil {
+		e.setColourScheme(scheme)
+	}
 }
 
 func (e streamTestEngine) StreamError() error { return nil }

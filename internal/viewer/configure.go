@@ -139,6 +139,10 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 	st.setTerminalCompatibility(res.TermID, environ)
 	st.configureColour(colourFlag, environ, detected, isTTY)
 	st.barSGR = resolveBarStyle(res.BackgroundDark, res.BackgroundOK)
+	// DEC 2031 rides the full handshake only, matching OSC 11, OSC 22, and
+	// OSC 4: multiplexer sessions send no CSI ?996n query and leave Chromium's
+	// prefers-color-scheme default untouched.
+	st.colourScheme = res.ColourScheme
 	// The pointer-shape capability rides the full handshake only, like the
 	// keyboard protocol above: the reduced handshake sends no OSC 22 query,
 	// so multiplexer sessions keep the terminal's own pointer.

@@ -159,7 +159,7 @@ func TestCatchingSIGINTLeavesCtrlCOnTheKeyPath(t *testing.T) {
 func TestSignalTeardownResetsTheModesItEnabled(t *testing.T) {
 	for _, kitty := range []bool{false, true} {
 		teardown := exitTerminal(24, true, kitty, true, false)
-		for _, off := range []string{disableMouseReporting, disableBracketedPaste} {
+		for _, off := range []string{disableMouseReporting, disableBracketedPaste, disableColourSchemeUpdates} {
 			if !strings.Contains(teardown, off) {
 				t.Errorf("the signal teardown (kitty=%v) does not emit %q", kitty, off)
 			}

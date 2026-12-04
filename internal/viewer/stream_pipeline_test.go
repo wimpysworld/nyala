@@ -81,6 +81,7 @@ type pipeEngine struct {
 }
 
 func (e *pipeEngine) ConfigureCapture(Backend, int, int, int, int, bool) error { return nil }
+func (e *pipeEngine) SetColourScheme(string)                                   {}
 func (e *pipeEngine) StreamError() error                                       { return nil }
 func (e *pipeEngine) Navigate(string) error                                    { return nil }
 func (e *pipeEngine) Frames() <-chan render.Frame                              { return e.frames }
