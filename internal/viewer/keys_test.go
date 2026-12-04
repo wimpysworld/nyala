@@ -831,3 +831,45 @@ func TestNextEventPasteBound(t *testing.T) {
 		t.Fatalf("oversized paste emitted %d bytes, want rejection", len(ev.paste))
 	}
 }
+
+// TestReadKeysColourScheme asserts DEC 2031 DSR reports decode to typed
+// colour-scheme events across split writes, malformed ?997;...n reports drop
+// without leaking bytes, and surrounding keys arrive intact.
+func TestReadKeysColourScheme(t *testing.T) {
+	events := collectEvents(t, "\x1b[?997;1n\x1b[?997;3n\x1b[?997;n\x1b[?997;2nq")
+	if len(events) != 3 {
+		t.Fatalf("events = %d (%+v), want 3 (dark, light, q)", len(events), events)
+	}
+	if events[0].colourScheme != "dark" || events[0].b != 0 || events[0].act != actionNone {
+		t.Fatalf("event 0 = %+v, want dark colour-scheme event only", events[0])
+	}
+	if events[1].colourScheme != "light" || events[1].b != 0 || events[1].act != actionNone {
+		t.Fatalf("event 1 = %+v, want light colour-scheme event only", events[1])
+	}
+	if events[2].b != 'q' || events[2].colourScheme != "" {
+		t.Fatalf("event 2 = %+v, want trailing key 'q'", events[2])
+	}
+
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	defer close(done)
+	keys, _ := readKeys(newKeyDecoder(pr, nil), done)
+	go func() {
+		defer pw.Close()
+		if _, err := pw.Write([]byte("\x1b[?99")); err != nil {
+			return
+		}
+		if _, err := pw.Write([]byte("7;2nq")); err != nil {
+			return
+		}
+	}()
+
+	first, ok := <-keys
+	if !ok || first.colourScheme != "light" || first.b != 0 {
+		t.Fatalf("split DEC 2031 reply = %+v (ok %v), want light colour-scheme event", first, ok)
+	}
+	second, ok := <-keys
+	if !ok || second.b != 'q' {
+		t.Fatalf("key after split DEC 2031 reply = %+v (ok %v), want 'q'", second, ok)
+	}
+}

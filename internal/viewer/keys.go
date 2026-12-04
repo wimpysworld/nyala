@@ -451,24 +451,40 @@ func decodeCSIAction(body []byte) (keyAction, bool) {
 	}
 }
 
+// decodeColourScheme maps a DEC 2031 colour-scheme DSR body (the CSI bytes
+// after ESC [) to "dark" or "light". Only "?997;1n" (dark) and "?997;2n"
+// (light) are recognised; any other body returns "", false.
+func decodeColourScheme(body []byte) (string, bool) {
+	switch string(body) {
+	case "?997;1n":
+		return "dark", true
+	case "?997;2n":
+		return "light", true
+	default:
+		return "", false
+	}
+}
+
 // keyEvent is one parsed key from the reader: a single byte (b, with scroll ==
 // ScrollNone), an assembled multi-byte UTF-8 rune (r set), a recognised scroll
 // key (scroll set), a decoded escape-sequence command (act set), a decoded SGR
-// mouse report (mouse set), a bracketed-paste payload (paste set), or a Kitty
-// graphics response (apc set). The reader resolves escape sequences so the
-// consumer handles whole events, not raw bytes; single-byte commands (Tab,
-// Enter, Ctrl+Q) stay byte events the dispatcher maps through byteKeyAction.
+// mouse report (mouse set), a bracketed-paste payload (paste set), a Kitty
+// graphics response (apc set), or a DEC 2031 colour-scheme report
+// (colourScheme set). The reader resolves escape sequences so the consumer
+// handles whole events, not raw bytes; single-byte commands (Tab, Enter,
+// Ctrl+Q) stay byte events the dispatcher maps through byteKeyAction.
 type keyEvent struct {
-	b      byte        // the single key byte when scroll is ScrollNone
-	r      rune        // an assembled multi-byte UTF-8 rune; 0 for any other event
-	scroll ScrollKey   // the recognised scroll key, or ScrollNone for a byte
-	act    keyAction   // the decoded escape-sequence command, or actionNone
-	mod    int         // CDP modifier bits a kitty key report carried; 0 on the legacy path
-	apc    string      // Kitty graphics response body after ESC _ G, e.g. "i=1;OK"; "" otherwise
-	osc    string      // consumed OSC reply body, carried for a future handler; "" means unset
-	dcs    string      // consumed DCS reply body, carried for a future handler; "" means unset
-	paste  string      // bracketed-paste payload delivered as one unit; "" otherwise
-	mouse  *MouseEvent // decoded SGR mouse report; nil otherwise
+	b            byte        // the single key byte when scroll is ScrollNone
+	r            rune        // an assembled multi-byte UTF-8 rune; 0 for any other event
+	scroll       ScrollKey   // the recognised scroll key, or ScrollNone for a byte
+	act          keyAction   // the decoded escape-sequence command, or actionNone
+	mod          int         // CDP modifier bits a kitty key report carried; 0 on the legacy path
+	apc          string      // Kitty graphics response body after ESC _ G, e.g. "i=1;OK"; "" otherwise
+	osc          string      // consumed OSC reply body, carried for a future handler; "" means unset
+	dcs          string      // consumed DCS reply body, carried for a future handler; "" means unset
+	colourScheme string      // DEC 2031 colour-scheme report ("dark" or "light"); "" otherwise
+	paste        string      // bracketed-paste payload delivered as one unit; "" otherwise
+	mouse        *MouseEvent // decoded SGR mouse report; nil otherwise
 }
 
 // escapeLookahead bounds the wait for a byte that distinguishes a bare
@@ -619,6 +635,9 @@ func (d *keyDecoder) nextEvent(b byte) (keyEvent, bool) {
 	}
 	if act, ok := decodeCSIAction(body); ok {
 		return keyEvent{act: act}, true
+	}
+	if scheme, ok := decodeColourScheme(body); ok {
+		return keyEvent{colourScheme: scheme}, true
 	}
 	// A kitty keyboard-protocol key report, present only while the protocol is
 	// pushed. It normalises to the legacy event for the same key, so no consumer

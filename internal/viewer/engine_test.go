@@ -9,6 +9,7 @@ type fakeEngine struct {
 }
 
 func (e *fakeEngine) ConfigureCapture(Backend, int, int, int, int, bool) error { return nil }
+func (e *fakeEngine) SetColourScheme(string)                                   {}
 func (e *fakeEngine) StreamError() error                                       { return nil }
 func (e *fakeEngine) Navigate(string) error                                    { return nil }
 func (e *fakeEngine) Frames() <-chan render.Frame                              { return e.frames }

@@ -103,21 +103,23 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// Capacity 1 latest-wins, so a burst of publishes coalesces to one re-emit.
 	reEmit := make(chan struct{}, 1)
 	lifecycle := newSessionLifecycle()
-	e.mu.Lock()
-	e.rawQ = rawQ
-	e.acks = acks
-	e.ackPumpDone = ackPumpDone
-	e.text = ts
-	e.reSnap = reSnap
-	e.reflow = reflow
-	e.scroll = scroll
-	e.reEmit = reEmit
-	e.lifecycle = lifecycle
-	e.timing = timer
-	e.screencastFmt = screencastFmt{}
-	e.screencastStarted = false
-	e.sessionActive = true
-	e.mu.Unlock()
+	if err := e.activateSession(ctx, func() {
+		e.rawQ = rawQ
+		e.acks = acks
+		e.ackPumpDone = ackPumpDone
+		e.text = ts
+		e.reSnap = reSnap
+		e.reflow = reflow
+		e.scroll = scroll
+		e.reEmit = reEmit
+		e.lifecycle = lifecycle
+		e.timing = timer
+		e.screencastFmt = screencastFmt{}
+		e.screencastStarted = false
+	}); err != nil {
+		e.teardownSession()
+		return nil, err
+	}
 
 	// Every listener, queue, worker, collector, and acknowledgement path is live
 	// before navigation. Page.navigate can commit and paint immediately, so no
@@ -189,6 +191,31 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		}()
 	}
 	return crashed, nil
+}
+
+// activateSession applies any recorded DEC 2031 colour scheme before marking
+// the session live. It re-checks e.colourScheme under e.mu before flipping
+// sessionActive to true so a live SetColourScheme arriving during startup is
+// neither dropped nor applied out of order.
+func (e *ChromiumEngine) activateSession(ctx context.Context, publish func()) error {
+	var applied string
+	for {
+		e.mu.Lock()
+		scheme := e.colourScheme
+		if scheme == applied {
+			if publish != nil {
+				publish()
+			}
+			e.sessionActive = true
+			e.mu.Unlock()
+			return nil
+		}
+		e.mu.Unlock()
+		if err := e.applyColourScheme(ctx, scheme); err != nil {
+			return err
+		}
+		applied = scheme
+	}
 }
 
 // navGuard derives a context for the startup navigation waits that is

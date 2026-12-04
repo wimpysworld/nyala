@@ -46,6 +46,11 @@ type probeResult struct {
 	// query for the probed entry with a colour this package could parse. False
 	// means the terminal carries no palette support Nyala can rely on.
 	PaletteQueryOK bool
+
+	// ColourScheme records the DEC 2031 preference the terminal reported
+	// ("dark" or "light"), or empty when the terminal ignored CSI ?996n or
+	// answered with an unrecognised value.
+	ColourScheme string
 }
 
 // pointerShapeNames is the full kitty pointer-shape list Nyala maps, in the
@@ -131,10 +136,10 @@ const probePollTimeout = 120 * time.Millisecond
 // shared-memory object holding a 1x1 f=24 pixel, the three cell-size queries,
 // the XTVERSION identity query, the kitty keyboard-protocol flags query, the
 // OSC 11 background-colour query, the OSC 22 pointer-shape capability query,
-// the OSC 4 palette query, then the DA1 fence. The kitty queries store
-// nothing (a=q); DA1 is last so its reply marks the end of the batch.
-// Terminals that ignore a query stay silent, and the DA1 fence still bounds
-// the read.
+// the OSC 4 palette query, the DEC 2031 colour-scheme query (CSI ?996n), then
+// the DA1 fence. The kitty queries store nothing (a=q); DA1 is last so its
+// reply marks the end of the batch. Terminals that ignore a query stay silent,
+// and the DA1 fence still bounds the read.
 //
 // The OSC 11 query rides here rather than mid-session because the handshake
 // runs before the key reader goroutine exists, so its reply is parsed off the
@@ -161,6 +166,10 @@ func queryBytes(shmName string) []byte {
 	// as OSC 11 and OSC 22, and its reply carries no "\x1b[?", so it cannot end
 	// the read early.
 	b.WriteString(paletteQuery)
+	// The DEC 2031 colour-scheme query rides ahead of the DA1 fence so
+	// non-supporting terminals stay silent with no added startup delay. Its
+	// reply starts with "\x1b[?" and ends in 'n', which findDA1Params skips.
+	b.WriteString(ansi.RequestLightDarkReport)
 	b.WriteString(ansi.RequestPrimaryDeviceAttributes)
 	return b.Bytes()
 }
@@ -250,6 +259,7 @@ func probeTerminal(tty *os.File, cols, rows int) probeResult {
 	res.BackgroundDark, res.BackgroundOK = parseBackgroundDark(buf)
 	res.PointerShapes, res.PointerShapeOK = parsePointerShapes(buf)
 	res.PaletteQueryOK = parsePaletteQuery(buf)
+	res.ColourScheme = parseColourScheme(buf)
 	if px, ok := parseCellPixels(buf, cols, rows); ok {
 		res.cellPx = px
 		res.cellPxOK = true
@@ -257,14 +267,63 @@ func probeTerminal(tty *os.File, cols, rows int) probeResult {
 	return res
 }
 
-// hasDA1Terminator reports whether buf holds a complete DA1 reply: a CSI that
-// starts with "\x1b[?" and ends with 'c' after that prefix.
-func hasDA1Terminator(buf []byte) bool {
-	i := bytes.Index(buf, []byte(da1Prefix))
-	if i < 0 {
-		return false
+// findDA1Params returns the parameter list of the first complete DA1 reply in
+// buf: "\x1b[?" followed only by ASCII digits and ';' and ended by 'c'.
+// Continuing past other "\x1b[?" sequences keeps a preceding "\x1b[?0u" (kitty
+// keyboard) or "\x1b[?997;1n" (DEC 2031) reply from matching a later 'c'
+// inside another reply or corrupting the first DA1 parameter element.
+func findDA1Params(buf []byte) ([]byte, bool) {
+	search := buf
+	for {
+		i := bytes.Index(search, []byte(da1Prefix))
+		if i < 0 {
+			return nil, false
+		}
+		rest := search[i+len(da1Prefix):]
+		for n := range rest {
+			c := rest[n]
+			if (c >= '0' && c <= '9') || c == ';' {
+				continue
+			}
+			if c == da1Terminator {
+				return rest[:n], true
+			}
+			break
+		}
+		search = rest
 	}
-	return bytes.IndexByte(buf[i+len(da1Prefix):], da1Terminator) >= 0
+}
+
+// hasDA1Terminator reports whether buf holds a complete DA1 reply: a CSI that
+// starts with "\x1b[?", carries only digits and ';', and ends with 'c'.
+func hasDA1Terminator(buf []byte) bool {
+	_, ok := findDA1Params(buf)
+	return ok
+}
+
+// parseColourScheme extracts the DEC 2031 colour-scheme reply ("dark" or
+// "light") from the handshake buffer, reusing decodeColourScheme. It scans
+// every "\x1b[?" CSI sequence to its final byte (0x40..0x7e) so preceding or
+// trailing private CSI replies do not mask it, and returns an empty string when
+// the terminal stayed silent or answered with an unrecognised value.
+func parseColourScheme(buf []byte) string {
+	search := buf
+	for {
+		i := bytes.Index(search, []byte(da1Prefix))
+		if i < 0 {
+			return ""
+		}
+		body := search[i+2:]
+		for n, c := range body {
+			if c >= 0x40 && c <= 0x7e {
+				if scheme, ok := decodeColourScheme(body[:n+1]); ok {
+					return scheme
+				}
+				break
+			}
+		}
+		search = search[i+len(da1Prefix):]
+	}
 }
 
 // parseKittySupport reports whether the buffer holds a kitty graphics reply
@@ -569,20 +628,15 @@ func hexDigit(c byte) (n int, ok bool) {
 }
 
 // parseDA1Sixel reports whether the DA1 reply lists the sixel attribute. It
-// extracts the parameter list between "\x1b[?" and the trailing 'c', splits on
-// ';', and tests for an element exactly equal to "4". It matches the element, not
-// a substring, so "64" and "14" do not false-match.
+// extracts the parameter list through findDA1Params, splits on ';', and tests
+// for an element exactly equal to "4". It matches the element, not a substring,
+// so "64" and "14" do not false-match.
 func parseDA1Sixel(buf []byte) bool {
-	i := bytes.Index(buf, []byte(da1Prefix))
-	if i < 0 {
+	params, ok := findDA1Params(buf)
+	if !ok {
 		return false
 	}
-	rest := buf[i+len(da1Prefix):]
-	end := bytes.IndexByte(rest, da1Terminator)
-	if end < 0 {
-		return false
-	}
-	for _, p := range bytes.Split(rest[:end], []byte(";")) {
+	for _, p := range bytes.Split(params, []byte(";")) {
 		if bytes.Equal(p, []byte("4")) {
 			return true
 		}

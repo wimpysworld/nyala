@@ -32,6 +32,10 @@ type Engine interface {
 	// ConfigureCapture applies the backend, grid, cell pixels and transport
 	// together. When streaming it restarts capture, even for unchanged settings.
 	ConfigureCapture(backend render.Backend, cols, rows, cellW, cellH int, kittySHM bool) error
+	// SetColourScheme sets the emulated CSS prefers-color-scheme media feature
+	// ("dark" or "light") from the terminal's DEC 2031 report. An empty or
+	// unrecognised scheme leaves Chromium's default untouched.
+	SetColourScheme(scheme string)
 	// Navigate loads url and starts emitting frames.
 	Navigate(url string) error
 	// Frames returns the channel of pixel or direct-PNG frames, each with Text synced on.
@@ -282,18 +286,22 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	if err := captureConfigFor(st).apply(eng); err != nil {
 		return err
 	}
+	if st.colourScheme != "" {
+		eng.SetColourScheme(st.colourScheme)
+	}
 
-	// Mouse reporting, bracketed paste, and the kitty keyboard protocol enable
-	// here, beside the full-screen escapes and after the setupViewer handshake,
-	// so none of them races the startup probe replies. Bracketed paste is on for
-	// the whole session, not just the URL editor: with it off, a paste into the
-	// page would arrive as loose bytes and type character by character, so a
-	// pasted newline would submit a form. The keyboard protocol is pushed only
-	// where the handshake found it, so every other terminal keeps the legacy
-	// parser. restoreTerminal's exitTerminal write undoes all three on every
-	// teardown, including the signal path; the defer is already registered
-	// above, so an enable that fails half-way is still cleaned up.
-	if _, err := io.WriteString(tty, enterTerminalModes(st.kittyKeyboard)); err != nil {
+	// Mouse reporting, bracketed paste, the kitty keyboard protocol, and DEC
+	// 2031 colour-scheme notifications enable here, beside the full-screen
+	// escapes and after the setupViewer handshake, so none of them races the
+	// startup probe replies. Bracketed paste is on for the whole session, not
+	// just the URL editor: with it off, a paste into the page would arrive as
+	// loose bytes and type character by character, so a pasted newline would
+	// submit a form. The keyboard protocol and DEC 2031 notifications enable
+	// only where the handshake found support, so every other terminal stays
+	// untouched. restoreTerminal's exitTerminal write undoes all of them on
+	// every teardown, including the signal path; the defer is already
+	// registered above, so an enable that fails half-way is still cleaned up.
+	if _, err := io.WriteString(tty, enterTerminalModes(st.kittyKeyboard, st.colourScheme != "")); err != nil {
 		return err
 	}
 	titlePushed.Store(true)
@@ -1095,6 +1103,10 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 				}
 				continue
 			}
+			if ev.colourScheme != "" {
+				s.applyColourScheme(ev.colourScheme)
+				continue
+			}
 			// An OSC or DCS terminal reply is consumed here so it never
 			// types into the page. A future handler (WW-88) reads it here.
 			if ev.osc != "" || ev.dcs != "" {
@@ -1532,6 +1544,10 @@ func (s *streamSession) waitForNavigate(winch <-chan os.Signal, keys <-chan keyE
 		case ev, ok := <-keys:
 			if !ok {
 				return nil
+			}
+			if ev.colourScheme != "" {
+				s.applyColourScheme(ev.colourScheme)
+				continue
 			}
 			if startupQuit(ev) {
 				return nil
@@ -2119,6 +2135,21 @@ func (s *streamSession) handleAction(act keyAction) (quit bool) {
 	return false
 }
 
+// applyColourScheme deduplicates a DEC 2031 colour-scheme notification against
+// State, records the new preference, and forwards it to the engine off the
+// consumer loop through keySender so a slow CDP dispatch never stalls drawing.
+func (s *streamSession) applyColourScheme(scheme string) {
+	if scheme == "" || scheme == s.st.colourScheme {
+		return
+	}
+	s.st.colourScheme = scheme
+	if s.keySender != nil {
+		s.keySender.sendColourScheme(scheme)
+		return
+	}
+	s.eng.SetColourScheme(scheme)
+}
+
 // forwardKey forwards one key code to the engine off the input loop through
 // the keySender worker, so a wedged browser never freezes quit or draw.
 func (s *streamSession) forwardKey(code string) {
@@ -2420,6 +2451,15 @@ func (s *keySender) sendCopy(out chan<- inputOutcome) {
 // overtakes a search still waiting to dispatch.
 func (s *keySender) sendFindClear() {
 	s.enqueue(func(e Engine) { e.FindClear() })
+}
+
+// sendColourScheme queues one DEC 2031 colour-scheme update on the same worker
+// as input, so a slow CDP dispatch never blocks the stream loop.
+func (s *keySender) sendColourScheme(scheme string) {
+	if scheme == "" {
+		return
+	}
+	s.enqueue(func(e Engine) { e.SetColourScheme(scheme) })
 }
 
 // enqueue appends one forward closure with a non-blocking wake, so the input
