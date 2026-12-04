@@ -9,14 +9,21 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/alecthomas/kong"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/wimpysworld/nyala/internal/engine"
 	"github.com/wimpysworld/nyala/internal/viewer"
@@ -69,6 +76,21 @@ type CLI struct {
 	// forces the in-band PNG path, and shm forces the shared-memory fast path.
 	KittyTransport string `help:"Kitty graphics transport: auto, direct, or shm." name:"kitty-transport" default:"auto" enum:"auto,direct,shm"`
 
+	// Targets lists live CDP endpoints for the resolved persistent profile.
+	Targets TargetsCmd `cmd:"" help:"List live CDP targets for the resolved profile."`
+
+	// Open opens a URL or local file in the terminal browser.
+	Open OpenCmd `arg:"" name:"url" help:"URL to open."`
+}
+
+// TargetsCmd holds the flags for the read-only targets subcommand.
+type TargetsCmd struct {
+	// JSON outputs live target metadata as machine-readable JSON.
+	JSON bool `help:"Output live targets as JSON." name:"json"`
+}
+
+// OpenCmd holds the positional URL argument for opening a page in the terminal.
+type OpenCmd struct {
 	// URL is the page or local file to open. An existing local path resolves to
 	// an absolute file:// URL, a bare host gains an https:// scheme, http,
 	// https, and file schemes are accepted, and others are rejected.
@@ -106,13 +128,13 @@ func (c *ColorFlag) UnmarshalText(text []byte) error {
 // executable or profile. version is the build version main plumbs through for
 // the viewer's About line.
 func Run(cli CLI, version string, tty *os.File) error {
-	if err := validateExtraURLs(cli); err != nil {
+	if err := validateExtraURLs(cli.Open); err != nil {
 		return err
 	}
 	if err := validateLaunchMode(cli); err != nil {
 		return err
 	}
-	target, err := normaliseURL(cli.URL)
+	target, err := normaliseURL(cli.Open.URL)
 	if err != nil {
 		return err
 	}
@@ -128,6 +150,74 @@ func Run(cli CLI, version string, tty *os.File) error {
 	chromium.SetDisableFrameRateLimit(cli.DisableFrameRateLimit)
 	eng := engineAdapter{chromium}
 	return viewer.Stream(eng, target, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version)
+}
+
+// RunTargets inspects the managed Chromium profile resolved from cli and writes
+// live browser and page target endpoints to out as indented JSON or readable
+// plain text. It rejects --private, does not require a controlling terminal,
+// and never launches a browser or creates profile files.
+func RunTargets(ctx context.Context, cli CLI, out io.Writer) error {
+	if err := validateTargetsMode(cli); err != nil {
+		return err
+	}
+	result, err := engine.ListTargets(ctx, cli.Profile, cli.Browser)
+	if err != nil {
+		return err
+	}
+	return writeTargets(out, result, cli.Targets.JSON)
+}
+
+func writeTargets(out io.Writer, result engine.LiveTargets, asJSON bool) error {
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(result)
+	}
+	if result.BrowserWebSocketURL == "" {
+		_, err := fmt.Fprintf(out, "No live browser for profile %s\n", sanitiseTerminalText(result.Profile))
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Profile: %s\nBrowser: %s\n",
+		sanitiseTerminalText(result.Profile),
+		sanitiseTerminalText(result.BrowserWebSocketURL),
+	); err != nil {
+		return err
+	}
+	if len(result.Targets) == 0 {
+		_, err := fmt.Fprintln(out, "No open page targets.")
+		return err
+	}
+	for _, target := range result.Targets {
+		if _, err := fmt.Fprintf(out, "Target: %s\n  Title: %s\n  URL:   %s\n  WS:    %s\n",
+			sanitiseTerminalText(target.ID),
+			sanitiseTerminalText(target.Title),
+			sanitiseTerminalText(target.URL),
+			sanitiseTerminalText(target.WebSocketDebuggerURL),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sanitiseTerminalText strips ANSI escape sequences, C0/DEL/C1 control runes,
+// Unicode bidirectional control runes, and invalid UTF-8 bytes so
+// page-controlled metadata cannot manipulate the terminal or forge extra lines
+// in plain-text output.
+func sanitiseTerminalText(s string) string {
+	stripped := ansi.Strip(s)
+	var b strings.Builder
+	b.Grow(len(stripped))
+	for i := 0; i < len(stripped); {
+		r, size := utf8.DecodeRuneInString(stripped[i:])
+		i += size
+		if (r == utf8.RuneError && size == 1) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // engineAdapter wraps a ChromiumEngine to satisfy viewer.Engine. The viewer
@@ -242,23 +332,39 @@ func mouseButton(b viewer.MouseButton) engine.MouseButton {
 	}
 }
 
-// Validate is kong's post-parse hook, so extra URL arguments, conflicting
-// launch flags, and invalid URLs fail at parse time before Run or terminal
-// setup.
-func (c *CLI) Validate() error {
-	if err := validateExtraURLs(*c); err != nil {
+// AfterApply is kong's post-apply hook, so conflicting launch flags fail at
+// parse time when opening a page while allowing the targets subcommand to run
+// even when NYALA_REMOTE_DEBUGGING_URL is set in the environment and rejecting
+// --private on targets.
+func (c *CLI) AfterApply(ctx *kong.Context) error {
+	if ctx.Command() == "targets" {
+		return validateTargetsMode(*c)
+	}
+	return validateLaunchMode(*c)
+}
+
+// Validate is kong's post-parse hook for opening a page, so extra URL arguments
+// and invalid URLs fail at parse time before Run or terminal setup.
+func (o *OpenCmd) Validate() error {
+	if err := validateExtraURLs(*o); err != nil {
 		return err
 	}
-	if err := validateLaunchMode(*c); err != nil {
-		return err
-	}
-	_, err := normaliseURL(c.URL)
+	_, err := normaliseURL(o.URL)
 	return err
 }
 
-func validateExtraURLs(cli CLI) error {
-	if len(cli.ExtraURLs) > 0 {
-		return fmt.Errorf("expected a single URL, got %d", 1+len(cli.ExtraURLs))
+func validateExtraURLs(open OpenCmd) error {
+	if len(open.ExtraURLs) > 0 {
+		return fmt.Errorf("expected a single URL, got %d", 1+len(open.ExtraURLs))
+	}
+	return nil
+}
+
+// validateTargetsMode rejects --private on the targets subcommand because
+// disposable profiles are excluded from persistent-profile target discovery.
+func validateTargetsMode(cli CLI) error {
+	if cli.Private {
+		return errors.New("targets cannot be combined with --private: disposable profiles are excluded")
 	}
 	return nil
 }

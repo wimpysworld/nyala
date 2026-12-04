@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -17,7 +18,7 @@ var version = "dev"
 
 func main() {
 	var cli app.CLI
-	kong.Parse(
+	ctx := kong.Parse(
 		&cli,
 		kong.Name("nyala"),
 		kong.Description("A browser for the terminal."),
@@ -25,13 +26,16 @@ func main() {
 		kong.Vars{"version": version},
 	)
 
-	if err := run(cli); err != nil {
+	if err := run(ctx, cli); err != nil {
 		fmt.Fprintln(os.Stderr, "nyala:", err)
 		os.Exit(1)
 	}
 }
 
-func run(cli app.CLI) error {
+func run(ctx *kong.Context, cli app.CLI) error {
+	if ctx.Command() == "targets" {
+		return app.RunTargets(context.Background(), cli, os.Stdout)
+	}
 	tty, closeTTY, err := viewer.OpenTTY(os.Stdin)
 	if err != nil {
 		return err

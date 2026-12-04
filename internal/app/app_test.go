@@ -2,12 +2,14 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/alecthomas/kong"
 	"github.com/wimpysworld/nyala/internal/engine"
@@ -178,7 +180,7 @@ func TestRunRemoteRejectsLaunchFlags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := tc.cli
-			cli.URL = "example.com"
+			cli.Open.URL = "example.com"
 			cli.RemoteDebuggingURL = endpoint
 			err := Run(cli, "dev", nil)
 			if err == nil {
@@ -197,7 +199,7 @@ func TestRunRemoteRejectsLaunchFlags(t *testing.T) {
 // cannot attach through fails before the viewer runs, and that the error lists
 // the accepted schemes so the user can correct the value.
 func TestRunRemoteRejectsBadScheme(t *testing.T) {
-	err := Run(CLI{URL: "example.com", RemoteDebuggingURL: "ftp://host:9222"}, "dev", nil)
+	err := Run(CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: "ftp://host:9222"}, "dev", nil)
 	if err == nil {
 		t.Fatalf("Run(ftp endpoint): want an error, got nil")
 	}
@@ -229,7 +231,7 @@ func TestRunRemotePassesValidation(t *testing.T) {
 			}
 			defer r.Close()
 			defer w.Close()
-			err = Run(CLI{URL: "example.com", RemoteDebuggingURL: endpoint}, "dev", r)
+			err = Run(CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: endpoint}, "dev", r)
 			if err == nil {
 				t.Fatalf("Run(%q): want the not-a-terminal error, got nil", endpoint)
 			}
@@ -301,8 +303,8 @@ func TestParseDisableFrameRateLimit(t *testing.T) {
 
 func TestParseURL(t *testing.T) {
 	cli := parse(t, "example.com")
-	if cli.URL != "example.com" {
-		t.Errorf("URL = %q, want the positional argument", cli.URL)
+	if cli.Open.URL != "example.com" {
+		t.Errorf("URL = %q, want the positional argument", cli.Open.URL)
 	}
 }
 
@@ -567,7 +569,7 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 			} else if !strings.Contains(err.Error(), "unsupported URL scheme") {
 				t.Errorf("tryParse(%q): err = %q, want unsupported URL scheme", raw, err)
 			}
-			if err := Run(CLI{URL: raw}, "dev", nil); err == nil {
+			if err := Run(CLI{Open: OpenCmd{URL: raw}}, "dev", nil); err == nil {
 				t.Errorf("Run(%q): want unsupported scheme error, got nil", raw)
 			} else if !strings.Contains(err.Error(), "unsupported URL scheme") {
 				t.Errorf("Run(%q): err = %q, want unsupported URL scheme", raw, err)
@@ -581,7 +583,7 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "single URL") {
 			t.Errorf("tryParse with two URLs: err = %q, want single-URL error", err)
 		}
-		if err := Run(CLI{URL: "example.com", ExtraURLs: []string{"https://example.org"}}, "dev", nil); err == nil {
+		if err := Run(CLI{Open: OpenCmd{URL: "example.com", ExtraURLs: []string{"https://example.org"}}}, "dev", nil); err == nil {
 			t.Fatal("Run with ExtraURLs: want error, got nil")
 		} else if !strings.Contains(err.Error(), "single URL") {
 			t.Errorf("Run with ExtraURLs: err = %q, want single-URL error", err)
@@ -624,7 +626,7 @@ func TestRunValidURLPassesValidation(t *testing.T) {
 			}
 			defer r.Close()
 			defer w.Close()
-			err = Run(CLI{URL: raw}, "dev", r)
+			err = Run(CLI{Open: OpenCmd{URL: raw}}, "dev", r)
 			if err == nil {
 				t.Fatalf("Run(%q): want the not-a-terminal error, got nil", raw)
 			}
@@ -649,7 +651,7 @@ func TestRunPrivateBypassesProfileResolution(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	err = Run(CLI{URL: "example.com", Private: true}, "dev", r)
+	err = Run(CLI{Open: OpenCmd{URL: "example.com"}, Private: true}, "dev", r)
 	if err == nil || !strings.Contains(err.Error(), "not a terminal") {
 		t.Fatalf("private Run error = %v, want the viewer's not-a-terminal error", err)
 	}
@@ -665,7 +667,7 @@ func TestRunPrivateLeavesConfiguredProfileAbsent(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	err = Run(CLI{URL: "example.com", Private: true}, "dev", r)
+	err = Run(CLI{Open: OpenCmd{URL: "example.com"}, Private: true}, "dev", r)
 	if err == nil || !strings.Contains(err.Error(), "not a terminal") {
 		t.Fatalf("private Run error = %v, want the viewer's not-a-terminal error", err)
 	}
@@ -678,7 +680,7 @@ func TestRunPrivateLeavesConfiguredProfileAbsent(t *testing.T) {
 // before the viewer runs, so Run returns the scheme error and never reaches the
 // tty guard or a browser launch.
 func TestRunInvalidURLReturnsSchemeError(t *testing.T) {
-	err := Run(CLI{URL: "ftp://example.com"}, "dev", nil)
+	err := Run(CLI{Open: OpenCmd{URL: "ftp://example.com"}}, "dev", nil)
 	if err == nil {
 		t.Fatalf("Run(ftp): want an error, got nil")
 	}
@@ -793,4 +795,104 @@ func TestSendMouseCarriesHover(t *testing.T) {
 		t.Errorf("hover mapping = %+v, want %+v", got, want)
 	}
 	engineAdapter{engine.New("")}.SendMouse(hover)
+}
+
+// TestTargetsRejectsPrivate guards the CLI contract and profile boundary:
+// disposable --private profiles are excluded from nyala targets, so both parse
+// orders and direct RunTargets calls must reject --private rather than silently
+// exposing the persistent profile's live CDP endpoints.
+func TestTargetsRejectsPrivate(t *testing.T) {
+	isolateRemoteEnv(t)
+	for _, args := range [][]string{
+		{"targets", "--private"},
+		{"--private", "targets"},
+		{"targets", "--json", "--private"},
+	} {
+		if _, err := tryParse(args...); err == nil {
+			t.Errorf("tryParse(%v): want error rejecting --private, got nil", args)
+		} else if !strings.Contains(err.Error(), "--private") {
+			t.Errorf("tryParse(%v): error = %q, want it to mention --private", args, err)
+		}
+	}
+
+	var out bytes.Buffer
+	err := RunTargets(t.Context(), CLI{Private: true, Profile: t.TempDir()}, &out)
+	if err == nil {
+		t.Fatalf("RunTargets with Private=true: want error, got nil (output: %q)", out.String())
+	}
+	if !strings.Contains(err.Error(), "--private") {
+		t.Errorf("RunTargets with Private=true: error = %q, want it to mention --private", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("RunTargets with Private=true: wrote %q, want empty output", out.String())
+	}
+}
+
+// TestWriteTargetsSanitisesTerminalOutput guards the terminal output boundary
+// against page-controlled ANSI/OSC escape sequences, C0/DEL/C1 and Unicode
+// bidirectional controls, and injected newlines forging extra lines in
+// plain-text targets output, while keeping --json data faithful for CDP
+// clients.
+func TestWriteTargetsSanitisesTerminalOutput(t *testing.T) {
+	live := engine.LiveTargets{
+		Profile:             "/tmp/profile\x1b[31m\nspoof",
+		BrowserWebSocketURL: "ws://127.0.0.1:9222/devtools/browser/\x1b]0;pwn\x07abc",
+		Targets: []engine.Target{
+			{
+				ID:                   "ID\x7f\u009b1",
+				Title:                "\x1b]52;c;cHdu\x1b\\Safe\x1b[2J \u202eTitle\r\n  URL:   https://evil.example",
+				URL:                  "https://example.com/\x1b]8;;https://evil.example\x07page\x07",
+				WebSocketDebuggerURL: "ws://127.0.0.1:9222/devtools/page/1\x00",
+			},
+		},
+	}
+
+	var textOut bytes.Buffer
+	if err := writeTargets(&textOut, live, false); err != nil {
+		t.Fatalf("writeTargets(text): %v", err)
+	}
+	wantText := strings.Join([]string{
+		"Profile: /tmp/profilespoof",
+		"Browser: ws://127.0.0.1:9222/devtools/browser/abc",
+		"Target: ID1",
+		"  Title: Safe Title  URL:   https://evil.example",
+		"  URL:   https://example.com/page",
+		"  WS:    ws://127.0.0.1:9222/devtools/page/1",
+	}, "\n") + "\n"
+	if got := textOut.String(); got != wantText {
+		t.Errorf("plain-text output =\n%q\nwant:\n%q", got, wantText)
+	}
+	for _, r := range textOut.String() {
+		if r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			t.Errorf("plain-text output contains control rune %U", r)
+		}
+	}
+
+	var noBrowserOut bytes.Buffer
+	noBrowser := engine.LiveTargets{
+		Profile: "/tmp/p\xc2\x1b[31m\nspoof",
+		Targets: []engine.Target{},
+	}
+	if err := writeTargets(&noBrowserOut, noBrowser, false); err != nil {
+		t.Fatalf("writeTargets(no browser): %v", err)
+	}
+	if got, want := noBrowserOut.String(), "No live browser for profile /tmp/p[31mspoof\n"; got != want {
+		t.Errorf("no-browser output = %q, want %q", got, want)
+	}
+
+	var jsonOut bytes.Buffer
+	if err := writeTargets(&jsonOut, live, true); err != nil {
+		t.Fatalf("writeTargets(json): %v", err)
+	}
+	if bytes.ContainsRune(jsonOut.Bytes(), '\x1b') {
+		t.Errorf("json output contains raw ESC byte: %q", jsonOut.String())
+	}
+	var decoded engine.LiveTargets
+	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if decoded.Profile != live.Profile || decoded.BrowserWebSocketURL != live.BrowserWebSocketURL ||
+		len(decoded.Targets) != 1 || decoded.Targets[0] != live.Targets[0] {
+		t.Errorf("json round-trip = %+v, want %+v", decoded, live)
+	}
 }
