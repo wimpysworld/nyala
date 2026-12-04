@@ -161,8 +161,7 @@ func TestRedirectedStdinWithControllingTTY(t *testing.T) {
 	if !strings.Contains(ttyBuf.String(), "nyala fps:") {
 		t.Errorf("controlling TTY output missing fps summary: %q", ttyBuf.String())
 	}
-	if afterTermios.Lflag != beforeTermios.Lflag || afterTermios.Iflag != beforeTermios.Iflag {
-		t.Errorf("termios not restored: got Lflag=%#x Iflag=%#x, want Lflag=%#x Iflag=%#x",
-			afterTermios.Lflag, afterTermios.Iflag, beforeTermios.Lflag, beforeTermios.Iflag)
+	if *afterTermios != *beforeTermios {
+		t.Errorf("termios not restored: got %+v, want %+v", *afterTermios, *beforeTermios)
 	}
 }
