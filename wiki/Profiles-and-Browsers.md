@@ -60,4 +60,4 @@ nyala targets --json
 > [!WARNING]
 > `chromedp` launches Chromium with `--password-store=basic` and `--use-mock-keychain`. Saved passwords are stored in the plain `Login Data` file inside the profile, not in the desktop keychain. Protect the profile directory as sensitive data.
 >
-> A live managed Chromium also exposes Chrome DevTools Protocol (CDP) on loopback `127.0.0.1`. Local CDP access grants full control of that profile's browser session, including every open tab, cookie, and saved login, to the current OS user. Never forward or expose the debugging port beyond `127.0.0.1`.
+> A live managed Chromium also exposes Chrome DevTools Protocol (CDP) on loopback `127.0.0.1`. Any local user or process that can reach `127.0.0.1` gains full control of that profile's browser session, including every open tab, cookie, and saved login. Never forward or expose the debugging port beyond `127.0.0.1`.

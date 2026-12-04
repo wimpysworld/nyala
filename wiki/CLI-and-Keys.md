@@ -72,7 +72,7 @@ When a managed browser is live, `nyala targets` queries `http://127.0.0.1:<port>
 | `targets` | Array of open `page` targets (always `[]` when empty). Each entry carries `id`, `title`, `url`, and `webSocketDebuggerUrl`. |
 
 > [!CAUTION]
-> Managed Chromium binds its debugging port to loopback `127.0.0.1` only. Local CDP access grants full control of that profile's browser session, including every open tab, cookie, and saved login, to the current OS user. Never forward or expose the port beyond `127.0.0.1`, and treat the profile directory and its live endpoints as sensitive.
+> Managed Chromium binds its debugging port to loopback `127.0.0.1` only. Any local user or process that can reach `127.0.0.1` gains full control of that profile's browser session, including every open tab, cookie, and saved login. Never forward or expose the port beyond `127.0.0.1`, and treat the profile directory and its live endpoints as sensitive.
 
 ## Keys
 
