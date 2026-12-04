@@ -202,8 +202,9 @@ func writeTargets(out io.Writer, result engine.LiveTargets, asJSON bool) error {
 }
 
 // sanitiseTerminalText strips ANSI escape sequences, C0/DEL/C1 control runes,
-// and invalid UTF-8 bytes so page-controlled metadata cannot manipulate the
-// terminal or forge extra lines in plain-text output.
+// Unicode bidirectional control runes, and invalid UTF-8 bytes so
+// page-controlled metadata cannot manipulate the terminal or forge extra lines
+// in plain-text output.
 func sanitiseTerminalText(s string) string {
 	stripped := ansi.Strip(s)
 	var b strings.Builder
@@ -211,7 +212,7 @@ func sanitiseTerminalText(s string) string {
 	for i := 0; i < len(stripped); {
 		r, size := utf8.DecodeRuneInString(stripped[i:])
 		i += size
-		if (r == utf8.RuneError && size == 1) || unicode.IsControl(r) {
+		if (r == utf8.RuneError && size == 1) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			continue
 		}
 		b.WriteRune(r)

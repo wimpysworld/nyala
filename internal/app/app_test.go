@@ -829,9 +829,10 @@ func TestTargetsRejectsPrivate(t *testing.T) {
 }
 
 // TestWriteTargetsSanitisesTerminalOutput guards the terminal output boundary
-// against page-controlled ANSI/OSC escape sequences, C0/DEL/C1 controls, and
-// injected newlines forging extra lines in plain-text targets output, while
-// keeping --json data faithful for CDP clients.
+// against page-controlled ANSI/OSC escape sequences, C0/DEL/C1 and Unicode
+// bidirectional controls, and injected newlines forging extra lines in
+// plain-text targets output, while keeping --json data faithful for CDP
+// clients.
 func TestWriteTargetsSanitisesTerminalOutput(t *testing.T) {
 	live := engine.LiveTargets{
 		Profile:             "/tmp/profile\x1b[31m\nspoof",
@@ -839,7 +840,7 @@ func TestWriteTargetsSanitisesTerminalOutput(t *testing.T) {
 		Targets: []engine.Target{
 			{
 				ID:                   "ID\x7f\u009b1",
-				Title:                "\x1b]52;c;cHdu\x1b\\Safe\x1b[2J Title\r\n  URL:   https://evil.example",
+				Title:                "\x1b]52;c;cHdu\x1b\\Safe\x1b[2J \u202eTitle\r\n  URL:   https://evil.example",
 				URL:                  "https://example.com/\x1b]8;;https://evil.example\x07page\x07",
 				WebSocketDebuggerURL: "ws://127.0.0.1:9222/devtools/page/1\x00",
 			},
@@ -862,7 +863,7 @@ func TestWriteTargetsSanitisesTerminalOutput(t *testing.T) {
 		t.Errorf("plain-text output =\n%q\nwant:\n%q", got, wantText)
 	}
 	for _, r := range textOut.String() {
-		if r != '\n' && unicode.IsControl(r) {
+		if r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
 			t.Errorf("plain-text output contains control rune %U", r)
 		}
 	}
