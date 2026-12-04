@@ -51,7 +51,7 @@ reductions. That asymmetry is stated in every table that mixes them.
 | Casty | Chrome Headless Shell over CDP. A quarter-resolution JPEG q30 screencast detects change, then a separate full-resolution screenshot supplies output. | Kitty | A serial capture guard drops screencast events while capture is active. Output is lossless PNG on kitty, Ghostty, and WezTerm, because the terminal detection that would select JPEG fails there. | Source audit at [v1.2.2](https://github.com/sanohiro/casty/blob/v1.2.2/lib/browser.js). Observed bound only; no FPS instrumentation exists. |
 | Brow6el | CEF windowless rendering supplies full-resolution BGRA pixels and dirty rectangles. | Sixel, Kitty | Kitty sends full-frame lossless RGB in double-buffered image IDs. Sixel defaults to full-frame monolithic output; tiling exists but is off by default. | Source audit at [`771c650`](https://codeberg.org/janantos/brow6el/src/commit/771c650e49136de9dd2c4a686d521191bc2e7edd/src/kitty_renderer.cpp). |
 | Browsh | Firefox WebExtension `drawWindow` capture sends visible RGB data as JSON over WebSocket. Go combines vertical pixel pairs into half-block cells. | Unicode half-block cells | Text is blanked before capture and every glyph is redrawn as a real terminal character, keeping graphics and text separate. | Source audit at [`499ef38`](https://github.com/browsh-org/browsh/blob/499ef386d45cd1e2b5457dd04887c017f77b7e27/webext/src/dom/graphics_builder.js). |
-| terminal-browser | Patched Electron 45.5.0 (11 custom patches). macOS reads BGRA from GPU `IOSurface` shared textures; Linux reads BGRA from patched software SHM frames or `NativeImage.toBitmap()`. Popups stream CDP PNG screencasts. | Kitty graphics only (SHM `t=s`, file `t=f`/`t=t`, zlib inline `t=d`, tmux Unicode placeholders, and a direct Herdr socket stream) | A Rust compositor blits BGRA to lossless 32-bit RGBA alongside React-driven chrome. Ghostty >= 1.2, kitty, and Rex use z-order dirty-rectangle patches, 256 px tiles, and `ScrollTree` cached strips repositioned with `a=p`. Other terminals and tmux send full frames. | Source audit at [`60696b7`](https://github.com/zenbu-labs/terminal-browser/blob/60696b7d3322959b1e634794f90f3280d7400d33/pixel/engine/crates/pixel-kitty/src/present/mod.rs). No reproducible benchmark numbers are published. |
+| terminal-browser | Patched Electron 45.5.0 (11 custom patches). macOS reads BGRA from GPU `IOSurface` shared textures; Linux reads BGRA from patched software SHM frames or `NativeImage.toBitmap()`. Popups stream CDP PNG screencasts. | Kitty graphics only (SHM `t=s`, file `t=f`/`t=t`, zlib inline `t=d`, tmux Unicode placeholders, and a direct Herdr socket stream) | A Rust compositor blits BGRA to lossless 32-bit RGBA alongside React-driven chrome. Inside `Patched`, Ghostty >= 1.2 and kitty emit up to 32 z-ordered dirty-rectangle patches per frame (96-ID pool), 256 px tiles, and 128 px `ScrollTree` cached strips repositioned with `a=p`. Rex runs tiled mode inside `Patched` with scaled tiles (256 px base) and scaled `ScrollTree` strips (128 px base), without dirty-rectangle patches. Other terminals and tmux send full frames. | Source audit at [`60696b7`](https://github.com/zenbu-labs/terminal-browser/blob/60696b7d3322959b1e634794f90f3280d7400d33/pixel/engine/crates/pixel-kitty/src/present/mod.rs). No reproducible benchmark numbers are published. |
 
 ## Measured results
 
@@ -111,8 +111,9 @@ padding (13 px horizontal, 4 px bottom). That geometry is illustrative.
 
 Three projects encode pixels more faithfully than Nyala. Brow6el's Kitty path is
 lossless uncompressed 24-bit RGB, and terminal-browser's Kitty path transmits lossless
-32-bit RGBA (`f=32`) with dirty-rectangle patches and scroll-strip reuse on Ghostty,
-kitty, and Rex, where Nyala's shared-memory Kitty captures JPEG q90. Casty outputs
+32-bit RGBA (`f=32`), where Nyala's shared-memory Kitty captures JPEG q90.
+Terminal-browser also reuses cached scroll strips, pairing them with dirty-rectangle
+patches on Ghostty >= 1.2 and kitty and with scaled tiles on Rex. Casty outputs
 lossless PNG on kitty, Ghostty, and WezTerm, though only because its terminal detection
 fails, as its section records. None of the three reduces resolution by default.
 
@@ -359,14 +360,21 @@ At [`60696b7`](https://github.com/zenbu-labs/terminal-browser/tree/60696b7d33229
   whereas Linux sets `useSharedTexture: false` and reads software SHM or
   `NativeImage.toBitmap()` (`offscreen.ts:12-16`, `paint.ts:40-97`). Popups fall back to
   CDP PNG screencasts (`popup.ts:107-119`).
-- **Lossless 32-bit RGBA with dirty-rect patches and scroll-strip reuse.** The Rust
-  compositor swizzles BGRA to RGBA (`pixel-raster/src/canvas.rs:1076-1120`) and sends
-  lossless `f=32` frames wrapped in DEC 2026 (`present/mod.rs:351-368`). On Ghostty >=
-  1.2, kitty, and Rex, `Patched` presenter stacks up to 96 z-ordered dirty-rectangle
-  patches (200 MiB budget, flattening after 400 ms idle), 256 px tiles, and 128 px
-  `ScrollTree` cached strips uploaded unplaced (`a=t`) and repositioned with `a=p`
-  (`transmit_strategy.rs:6-20`, `tiles.rs:12-15`, `webview.rs:209-350`). Other terminals
-  and tmux receive full frames.
+- **Lossless 32-bit RGBA with dirty-rect patches, tiles, and scroll-strip reuse.** The
+  Rust compositor swizzles BGRA to RGBA (`pixel-raster/src/canvas.rs:1076-1120`) and
+  sends lossless `f=32` frames wrapped in DEC 2026 (`present/mod.rs:351-368`).
+  `Presenter::Patched` runs on Ghostty >= 1.2, kitty, and Rex (`present/mod.rs:66-72,
+  185-189`). On Ghostty >= 1.2 and kitty, `Patched` emits up to 32 z-ordered
+  dirty-rectangle patches per frame from a 96-ID pool, with a 200 MiB terminal budget
+  and idle flattening after 400 ms once 64 or more patches accumulate
+  (`transmit_strategy.rs:7-8, 20, 68`, `patched.rs:28-29`). It pairs those patches with
+  256 px tiles for non-opaque chrome and 128 px `ScrollTree` cached strips uploaded
+  unplaced (`a=t`) and repositioned with `a=p` (`tiles.rs:12-15`, `layer.rs:9`,
+  `webview.rs:209-350`). On Rex, `Patched` selects tiled mode (`prefers_tiles()`),
+  clearing opaque patch regions so Rex updates through scaled tiles (256 px base,
+  growing with window size) and scaled `ScrollTree` strips (128 px base) instead of
+  dirty-rectangle patches (`present/mod.rs:85-91, 144-165`, `patched.rs:65-66`). Other
+  terminals and tmux receive full frames.
 - **Rasterised React chrome and macOS-only smooth-scroll helper.** Outer UI chrome
   (tabs, toolbar, command palette, modals, docked DevTools) runs through a React 18
   reconciler onto the shared Rust canvas (`taffy`, `tiny-skia`, `fontdue`). The
