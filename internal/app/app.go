@@ -11,6 +11,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -150,9 +151,12 @@ func Run(cli CLI, version string, tty *os.File) error {
 
 // RunTargets inspects the managed Chromium profile resolved from cli and writes
 // live browser and page target endpoints to out as indented JSON or readable
-// plain text. It does not require a controlling terminal and never launches a
-// browser or creates profile files.
+// plain text. It rejects --private, does not require a controlling terminal,
+// and never launches a browser or creates profile files.
 func RunTargets(ctx context.Context, cli CLI, out io.Writer) error {
+	if err := validateTargetsMode(cli); err != nil {
+		return err
+	}
 	result, err := engine.ListTargets(ctx, cli.Profile, cli.Browser)
 	if err != nil {
 		return err
@@ -297,10 +301,11 @@ func mouseButton(b viewer.MouseButton) engine.MouseButton {
 
 // AfterApply is kong's post-apply hook, so conflicting launch flags fail at
 // parse time when opening a page while allowing the targets subcommand to run
-// even when NYALA_REMOTE_DEBUGGING_URL is set in the environment.
+// even when NYALA_REMOTE_DEBUGGING_URL is set in the environment and rejecting
+// --private on targets.
 func (c *CLI) AfterApply(ctx *kong.Context) error {
 	if ctx.Command() == "targets" {
-		return nil
+		return validateTargetsMode(*c)
 	}
 	return validateLaunchMode(*c)
 }
@@ -318,6 +323,15 @@ func (o *OpenCmd) Validate() error {
 func validateExtraURLs(open OpenCmd) error {
 	if len(open.ExtraURLs) > 0 {
 		return fmt.Errorf("expected a single URL, got %d", 1+len(open.ExtraURLs))
+	}
+	return nil
+}
+
+// validateTargetsMode rejects --private on the targets subcommand because
+// disposable profiles are excluded from persistent-profile target discovery.
+func validateTargetsMode(cli CLI) error {
+	if cli.Private {
+		return errors.New("targets cannot be combined with --private: disposable profiles are excluded")
 	}
 	return nil
 }

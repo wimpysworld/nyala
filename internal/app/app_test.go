@@ -794,3 +794,34 @@ func TestSendMouseCarriesHover(t *testing.T) {
 	}
 	engineAdapter{engine.New("")}.SendMouse(hover)
 }
+
+// TestTargetsRejectsPrivate guards the CLI contract and profile boundary:
+// disposable --private profiles are excluded from nyala targets, so both parse
+// orders and direct RunTargets calls must reject --private rather than silently
+// exposing the persistent profile's live CDP endpoints.
+func TestTargetsRejectsPrivate(t *testing.T) {
+	isolateRemoteEnv(t)
+	for _, args := range [][]string{
+		{"targets", "--private"},
+		{"--private", "targets"},
+		{"targets", "--json", "--private"},
+	} {
+		if _, err := tryParse(args...); err == nil {
+			t.Errorf("tryParse(%v): want error rejecting --private, got nil", args)
+		} else if !strings.Contains(err.Error(), "--private") {
+			t.Errorf("tryParse(%v): error = %q, want it to mention --private", args, err)
+		}
+	}
+
+	var out bytes.Buffer
+	err := RunTargets(t.Context(), CLI{Private: true, Profile: t.TempDir()}, &out)
+	if err == nil {
+		t.Fatalf("RunTargets with Private=true: want error, got nil (output: %q)", out.String())
+	}
+	if !strings.Contains(err.Error(), "--private") {
+		t.Errorf("RunTargets with Private=true: error = %q, want it to mention --private", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("RunTargets with Private=true: wrote %q, want empty output", out.String())
+	}
+}
