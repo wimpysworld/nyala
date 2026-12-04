@@ -74,11 +74,17 @@ func runFakeSSHDaemon() int {
 
 	writeHelperFile(readyFile, "ready")
 
-	conn, err := ctlLn.Accept()
-	if err == nil {
+	for {
+		conn, err := ctlLn.Accept()
+		if err != nil {
+			break
+		}
 		buf := make([]byte, 16)
-		_, _ = conn.Read(buf)
+		n, _ := conn.Read(buf)
 		_ = conn.Close()
+		if strings.HasPrefix(string(buf[:n]), "exit") {
+			break
+		}
 	}
 	if socksLn != nil {
 		_ = socksLn.Close()
@@ -132,7 +138,11 @@ func runFakeSSHCommand() int {
 		}
 	}
 
+	behavior := os.Getenv("NYALA_TEST_SSH_BEHAVIOR")
 	if ctlCmd == "exit" {
+		if behavior == "hang-cancel-exit-fail" {
+			return 22
+		}
 		dialer := &net.Dialer{Timeout: 2 * time.Second}
 		conn, err := dialer.DialContext(context.Background(), "unix", ctlPath)
 		if err != nil {
@@ -145,12 +155,11 @@ func runFakeSSHCommand() int {
 		return 0
 	}
 
-	behavior := os.Getenv("NYALA_TEST_SSH_BEHAVIOR")
 	switch behavior {
 	case "fail-after-socket":
 		writeHelperFile(ctlPath, "stale-socket")
 		return 1
-	case "hang-cancel":
+	case "hang-cancel", "hang-cancel-exit-fail":
 		if hasFork && ctlPath != "" {
 			return spawnFakeDaemon(socksAddr, ctlPath, true)
 		}
@@ -477,5 +486,68 @@ func TestTunnelContextCancellationTearsDownProcessAndControlDir(t *testing.T) {
 		if _, statErr := os.Lstat(controlDir); !errors.Is(statErr, os.ErrNotExist) {
 			t.Errorf("controlDir %q leaked after context cancellation: stat err = %v", controlDir, statErr)
 		}
+	}
+}
+
+// TestTunnelStartupCleanupFailurePreservesErrorAndLiveSocket verifies that when
+// rollback -O exit fails while the Unix ControlMaster is still listening, Start
+// reports the cleanup error alongside the startup error and retains the live
+// control socket instead of deleting the only handle to the running master.
+func TestTunnelStartupCleanupFailurePreservesErrorAndLiveSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix ControlMaster only")
+	}
+
+	fix := installFakeSSH(t, "hang-cancel-exit-fail")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(fix.readyFile); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+
+	tunnel, err := Start(ctx, "devbox", nil)
+	if err == nil {
+		_ = tunnel.Close()
+		t.Fatal("Start with cancelled context and failing -O exit = nil, want error")
+	}
+
+	calls := readArgvLog(t, fix.argvLog)
+	if len(calls) < 2 {
+		t.Fatalf("ssh invocations = %d, want start + exit rollback", len(calls))
+	}
+	controlPath := flagValue(calls[0], "-S")
+	if controlPath == "" {
+		t.Fatalf("start argv %v missing -S control path", calls[0])
+	}
+	controlDir := filepath.Dir(controlPath)
+	t.Cleanup(func() {
+		dialer := &net.Dialer{Timeout: 2 * time.Second}
+		if conn, dialErr := dialer.DialContext(context.Background(), "unix", controlPath); dialErr == nil {
+			_, _ = conn.Write([]byte("exit\n"))
+			_ = conn.Close()
+			waitForFile(t, fix.exitedFile, 2*time.Second)
+		}
+		_ = os.RemoveAll(controlDir)
+	})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Start error = %v, want context.Canceled", err)
+	}
+	if !strings.Contains(err.Error(), "stop ssh tunnel to devbox") {
+		t.Errorf("Start error = %q, want rollback -O exit failure included", err)
+	}
+	if _, statErr := os.Lstat(controlPath); statErr != nil {
+		t.Errorf("live controlPath %q was removed despite failed -O exit: %v", controlPath, statErr)
+	}
+	if _, statErr := os.Stat(fix.exitedFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("daemon exited unexpectedly before manual shutdown: stat err = %v", statErr)
 	}
 }

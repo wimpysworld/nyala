@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -36,14 +37,20 @@ func startPlatform(ctx context.Context, target, socksAddr string, tty *os.File) 
 				exitErr = fmt.Errorf("stop ssh tunnel to %s: %w (%s)", target, err, string(out))
 			}
 		}
+		if exitErr != nil && controlSocketAlive(controlPath) {
+			return fmt.Errorf("%w (control socket %s retained)", exitErr, controlPath)
+		}
 		removeErr := os.RemoveAll(controlDir)
 		return errors.Join(exitErr, removeErr)
 	}
 
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		_ = os.RemoveAll(controlDir)
-		return nil, fmt.Errorf("open %s: %w", os.DevNull, err)
+		openErr := fmt.Errorf("open %s: %w", os.DevNull, err)
+		if removeErr := os.RemoveAll(controlDir); removeErr != nil {
+			return nil, errors.Join(openErr, removeErr)
+		}
+		return nil, openErr
 	}
 	defer devNull.Close()
 
@@ -66,19 +73,25 @@ func startPlatform(ctx context.Context, target, socksAddr string, tty *os.File) 
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		_ = cleanup()
+		startErr := fmt.Errorf("start ssh tunnel to %s: %w", target, err)
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("start ssh tunnel to %s: %w", target, ctxErr)
+			startErr = fmt.Errorf("start ssh tunnel to %s: %w", target, ctxErr)
 		}
-		return nil, fmt.Errorf("start ssh tunnel to %s: %w", target, err)
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			return nil, errors.Join(startErr, cleanupErr)
+		}
+		return nil, startErr
 	}
 
 	readyCtx, cancelReady := context.WithTimeout(ctx, readyTimeout)
 	err = waitForSOCKS(readyCtx, socksAddr)
 	cancelReady()
 	if err != nil {
-		_ = cleanup()
-		return nil, fmt.Errorf("wait for ssh SOCKS5 proxy on %s: %w", socksAddr, err)
+		waitErr := fmt.Errorf("wait for ssh SOCKS5 proxy on %s: %w", socksAddr, err)
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			return nil, errors.Join(waitErr, cleanupErr)
+		}
+		return nil, waitErr
 	}
 
 	return &Tunnel{
@@ -107,4 +120,18 @@ func createControlDir() (dir, sock string, err error) {
 		return "", "", fmt.Errorf("chmod ssh control directory: %w", err)
 	}
 	return dir, sock, nil
+}
+
+// controlSocketAlive probes controlPath to tell a still-listening ControlMaster
+// apart from a stale or absent socket file after -O exit fails.
+func controlSocketAlive(controlPath string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), socksDialTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", controlPath)
+	if err != nil {
+		return errors.Is(err, context.DeadlineExceeded)
+	}
+	_ = conn.Close()
+	return true
 }
