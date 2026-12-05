@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto"
+	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 
@@ -279,5 +281,42 @@ func TestTabStateAndPerTabMetadataIsolation(t *testing.T) {
 	}
 	if got := e.FindState(); got.Query != "beta" || got.Total != 7 || got.Current != 2 {
 		t.Fatalf("tab B FindState = %+v, want Query=beta Total=7 Current=2", got)
+	}
+}
+
+func TestStartTabCaptureBoundsDOMReadyWait(t *testing.T) {
+	saved := tabOpTimeout
+	tabOpTimeout = 25 * time.Millisecond
+	t.Cleanup(func() { tabOpTimeout = saved })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var starts atomic.Int32
+	notActiveErr := &cdproto.Error{Code: -32000, Message: "Not attached to an active page"}
+	e := New("")
+	e.ctx = ctx
+	e.rawQ = newRawFrameQueue(1)
+	e.applySizingOp = func(context.Context, browser.WindowID, int, int, float64) error { return nil }
+	e.startScreencastOp = func(context.Context, int, int, screencastFmt) error {
+		starts.Add(1)
+		return notActiveErr
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.startTabCapture(ctx, ctx, newSessionLifecycle())
+	}()
+
+	select {
+	case err := <-done:
+		if !pageNotActive(err) {
+			t.Fatalf("startTabCapture err = %v, want Not attached to an active page", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("startTabCapture blocked indefinitely waiting for DOMContentLoaded")
+	}
+	if got := starts.Load(); got != 2 {
+		t.Fatalf("startScreencast calls = %d, want 2", got)
 	}
 }

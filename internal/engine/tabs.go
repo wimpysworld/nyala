@@ -41,10 +41,11 @@ const (
 	// tabScreencastStopTimeout bounds Page.stopScreencast when switching away
 	// from an active tab so a slow or closing target cannot wedge switching.
 	tabScreencastStopTimeout = 500 * time.Millisecond
-	// tabOpTimeout bounds browser-level CDP commands during tab creation,
-	// activation, and explicit target close.
-	tabOpTimeout = 5 * time.Second
 )
+
+// tabOpTimeout bounds browser-level CDP commands during tab creation,
+// activation, capture readiness wait, and explicit target close.
+var tabOpTimeout = 5 * time.Second
 
 // tabEntry holds per-tab CDP context and page state for one owned page target.
 // All mutable fields are guarded by ChromiumEngine.mu.
@@ -675,7 +676,7 @@ func (e *ChromiumEngine) activateTabOnWorker(next *tabEntry, navigateURL string)
 
 	var startErr error
 	if navigateURL != "" && navigateURL != "about:blank" {
-		navCtx, stopGuard := navGuard(next.ctx, crashed, closing)
+		navCtx, stopGuard := navGuard(streamCtx, crashed, closing)
 		if err := e.navigateToCommit(navCtx, next.lifecycle, navigateURL); err != nil {
 			startErr = err
 		} else {
@@ -686,7 +687,7 @@ func (e *ChromiumEngine) activateTabOnWorker(next *tabEntry, navigateURL string)
 			e.applyLoadEventForTab(next, loadEventNavError)
 		}
 	} else {
-		navCtx, stopGuard := navGuard(next.ctx, crashed, closing)
+		navCtx, stopGuard := navGuard(streamCtx, crashed, closing)
 		startErr = e.startTabCapture(next.ctx, navCtx, next.lifecycle)
 		stopGuard()
 	}
@@ -701,8 +702,8 @@ func (e *ChromiumEngine) activateTabOnWorker(next *tabEntry, navigateURL string)
 }
 
 // startTabCapture reconciles sizing and starts the incoming tab's screencast
-// under screencastCtl, retrying once after DOMContentLoaded when Chromium
-// briefly reports "Not attached to an active page".
+// under screencastCtl, retrying once after DOMContentLoaded (bounded by
+// tabOpTimeout) when Chromium briefly reports "Not attached to an active page".
 func (e *ChromiumEngine) startTabCapture(ctx, waitCtx context.Context, lifecycle *sessionLifecycle) error {
 	start := func() error {
 		e.screencastCtl.Lock()
@@ -714,10 +715,15 @@ func (e *ChromiumEngine) startTabCapture(ctx, waitCtx context.Context, lifecycle
 		return err
 	}
 	if lifecycle != nil {
+		timer := time.NewTimer(tabOpTimeout)
+		defer timer.Stop()
 		select {
 		case <-lifecycle.domReady:
 		case <-waitCtx.Done():
 			return waitCtx.Err()
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
 		}
 	}
 	return start()
