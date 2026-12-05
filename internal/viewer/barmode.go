@@ -608,16 +608,17 @@ func (s *streamSession) onBarRow(row int) bool {
 // the last repaint: the nav buttons reuse the SendNav actions, the indicator
 // cycles the backend like Alt+R (or like Alt+Shift+R on a right press), the
 // colour badge cycles colour like Alt+C (or like Alt+Shift+C on a right press),
-// the URL region opens the editor, and ☰ opens the menu. A press on a button
-// holds it bold until the release, which handleMouse clears wherever it lands.
-// Motion and wheel events on the bar are dropped: the bar row sits outside the
-// engine grid and holds no draggable control.
+// the tab badge cycles tabs forwards (or backwards on a right press), the URL
+// region opens the editor, and ☰ opens the menu. A press on a button holds it
+// bold until the release, which handleMouse clears wherever it lands. Motion
+// and wheel events on the bar are dropped: the bar row sits outside the engine
+// grid and holds no draggable control.
 //
-// The indicator and colour badge read the button for their reverse actions.
-// Every other segment activates on any button, because no other bar control has
-// a secondary action to reveal. Nothing on the bar row reaches CDP either way,
-// so a right press here raises no page context-menu event, unlike a right press
-// on the page.
+// The indicator, colour badge, and tab badge read the button for their reverse
+// actions. Every other segment activates on any button, because no other bar
+// control has a secondary action to reveal. Nothing on the bar row reaches CDP
+// either way, so a right press here raises no page context-menu event, unlike a
+// right press on the page.
 func (s *streamSession) handleBarMouse(ev MouseEvent) {
 	if ev.Action != MouseActionPress {
 		return
