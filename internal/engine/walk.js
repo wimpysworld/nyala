@@ -37,12 +37,22 @@ else{t=pc(p[0]);r=pc(p[1]);bo=pc(p[2]);l=pc(p[3]);}
 return (l+r>=100)||(t+bo>=100);
 }
 
+function elOpacity(el){
+var o=parseFloat(gcs(el).opacity);
+return isNaN(o)?1:Math.max(0,Math.min(1,o));
+}
+
+function effOpacity(el){
+var op=1;for(var a=el;a;a=a.parentElement)op*=elOpacity(a);
+return op;
+}
+
 function hiddenStyle(el){
 var s=gcs(el);
 if(s.visibility==='hidden'||s.visibility==='collapse')return true;
 var pos=s.position;
 if((pos==='absolute'||pos==='fixed')&&(clipPathHidden(s.clipPath)||collapsed(s.clip)||(s.overflow==='hidden'&&parseFloat(s.width)<=1&&parseFloat(s.height)<=1)))return true;
-var op=1;for(var a=el;a;a=a.parentElement){var ao=parseFloat(gcs(a).opacity);if(!isNaN(ao))op*=ao;}
+var op=effOpacity(el);
 if(op<config.opacityThreshold)return true;
 return false;
 }
@@ -55,25 +65,39 @@ var a=p.length>3?Math.round(Math.max(0,Math.min(1,parseFloat(p[3])))*255):255;
 return{r:parseInt(p[0])||0,g:parseInt(p[1])||0,b:parseInt(p[2])||0,a:a};
 }
 
-function bgOf(el,stop){
-function parse(c){
+function parseBg(c){
 var m=/rgba?\(([^)]+)\)/.exec(c);if(!m)return null;
 var p=m[1].split(/[ ,\/]+/).filter(function(x){return x.length;});
 var a=p.length>3?Math.max(0,Math.min(1,parseFloat(p[3]))):1;
 return{r:parseInt(p[0])||0,g:parseInt(p[1])||0,b:parseInt(p[2])||0,a:a};
 }
+
+function bgOf(el){
 var or=0,og=0,ob=0,cov=0;
-for(var a=el;a&&a!==stop;a=a.parentElement){
-var s=parse(gcs(a).backgroundColor);
+for(var a=el;a;a=a.parentElement){
+var s=parseBg(gcs(a).backgroundColor);
 if(!s||s.a<=0)continue;var w=s.a*(1-cov);
 or+=s.r*w;og+=s.g*w;ob+=s.b*w;cov+=w;if(cov>=0.999)break;
 }
-if(cov<0.999&&!stop){
-var ds=parse(gcs(document.documentElement).backgroundColor)||parse(document.body?gcs(document.body).backgroundColor:'');
+if(cov<0.999){
+var ds=parseBg(gcs(document.documentElement).backgroundColor)||parseBg(document.body?gcs(document.body).backgroundColor:'');
 if(ds&&ds.a>0){var w=ds.a*(1-cov);or+=ds.r*w;og+=ds.g*w;ob+=ds.b*w;cov+=w;}
 }
 if(cov<=0)return{r:0,g:0,b:0,a:0};
 return{r:Math.round(or/cov),g:Math.round(og/cov),b:Math.round(ob/cov),a:Math.round(Math.min(1,cov)*255)};
+}
+
+// coverAlpha composites background alpha and CSS group opacity below stop,
+// without breaking early on cov>=0.999 so a translucent ancestor below stop
+// still scales down an opaque descendant.
+function coverAlpha(el,stop){
+var cov=0;
+for(var a=el;a&&a!==stop;a=a.parentElement){
+var s=parseBg(gcs(a).backgroundColor);
+if(s&&s.a>0)cov+=s.a*(1-cov);
+cov*=elOpacity(a);
+}
+return Math.round(Math.min(1,cov)*255);
 }
 
 var FIXED_CAP=32;
@@ -153,12 +177,14 @@ var s=gcs(el);
 var z=parseInt(s.zIndex,10);if(!isNaN(z)&&z<0)return;
 var rc=el.getBoundingClientRect();
 if(rc.width<=0||rc.height<=0)return;
-// The parent stops the composite, so only the element's own background counts.
-// Compositing past it would reach the opaque body nearly every page carries and
-// read a transparent bar as a cover, which culls text the reader can see. A
-// transparent wrapper around an opaque bar reads non-opaque instead: the cull
-// then misses a real cover for one refresh window, the safe polarity.
-fixed.push({l:rc.left,t:rc.top,r:rc.right,b:rc.bottom,o:bgOf(el,el.parentElement).a>=255});
+// Only the element's own background counts, scaled by its effective opacity up
+// the ancestor chain. Compositing ancestor backgrounds would reach the opaque
+// body nearly every page carries and read a transparent bar as a cover, which
+// culls text the reader can see. A transparent wrapper around an opaque bar
+// reads non-opaque instead: the cull then misses a real cover for one refresh
+// window, the safe polarity.
+var sb=parseBg(gcs(el).backgroundColor);
+fixed.push({l:rc.left,t:rc.top,r:rc.right,b:rc.bottom,o:!!sb&&Math.round(sb.a*effOpacity(el)*255)>=config.opaqueCoverAlpha});
 }
 
 function lca(a,b){
@@ -169,7 +195,7 @@ return null;
 function coveredAt(el,x,y){
 var top=document.elementFromPoint(x,y);if(!top)return null;
 if(top===el||el.contains(top)||top.contains(el))return false;
-return bgOf(top,lca(top,el)).a>=255;
+return coverAlpha(top,lca(top,el))>=config.opaqueCoverAlpha;
 }
 
 // Sampling the line box's start, centre, and end keeps a partly covered run

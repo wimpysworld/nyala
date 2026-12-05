@@ -40,6 +40,7 @@ type textWalkConfig struct {
 	CellWidth          float64 `json:"cellWidth"`
 	CellHeight         float64 `json:"cellHeight"`
 	OpacityThreshold   float64 `json:"opacityThreshold"`
+	OpaqueCoverAlpha   int     `json:"opaqueCoverAlpha"`
 	GenerationProperty string  `json:"generationProperty"`
 }
 
@@ -85,7 +86,8 @@ type walkRun struct {
 
 // walkFixedBox is one viewport-anchored position: fixed box the in-page walk
 // reports, its edges on-screen CSS pixels and Opaque true when the element's own
-// background reaches alpha 255. Ancestor backgrounds are excluded on purpose, so
+// background reaches opaqueCoverAlpha (224, about 88% opacity). Ancestor
+// backgrounds are excluded on purpose, so
 // the opaque body nearly every page carries can never make a transparent bar read
 // as a cover. Such a box holds its screen rect while the page scrolls, so the
 // compose-time scroll shift re-tests occlusion against it on a shifted frame.
@@ -137,9 +139,9 @@ type walkResult struct {
 // or vertical/ruby text) falls back to a per-code-unit measurement of the node.
 // Before it pushes a line it hit-tests the line box at its start, centre, and
 // end (an opaque-aware occlusion test) and culls the run only when every sample
-// that hit an element is covered by an opaque background, so text behind a
-// cookie banner, sticky header, or modal no longer leaks through the
-// first-writer-wins overlay while a partly covered line keeps all its text.
+// that hit an element is covered by a background reaching opaqueCoverAlpha, so
+// text behind a cookie banner, sticky header, or modal no longer leaks through
+// the first-writer-wins overlay while a partly covered line keeps all its text.
 // Each run also carries a
 // front-to-back stacking rank the page derives from the stacking-context
 // ancestry of the run's element and flattens to a dense integer over the run
@@ -160,6 +162,7 @@ func buildTextWalkScript(cellW, cellH float64) string {
 		CellWidth:          cellW,
 		CellHeight:         cellH,
 		OpacityThreshold:   hiddenOpacityEps,
+		OpaqueCoverAlpha:   opaqueCoverAlpha,
 		GenerationProperty: layoutGenProperty,
 	})
 }
