@@ -489,10 +489,10 @@ func TestDecodeWorkerRejectsInvalidActiveDirectKittyBeforeDecode(t *testing.T) {
 			return seqImage(1), nil
 		},
 	}
-	if direct, err := e.directKittyPayload("not-a-png"); !direct {
+	if direct, err := e.directPayload("not-a-png"); !direct {
 		t.Fatal("active direct Kitty transport was not selected")
 	} else if !errors.Is(err, renderkitty.ErrInvalidPNGData) {
-		t.Fatalf("directKittyPayload() error = %v, want ErrInvalidPNGData", err)
+		t.Fatalf("directPayload() error = %v, want ErrInvalidPNGData", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -770,35 +770,35 @@ func TestDirectKittyPayloadSelection(t *testing.T) {
 	e := &ChromiumEngine{backend: backendKitty}
 	for name, data := range cases {
 		t.Run("direct invalid/"+name, func(t *testing.T) {
-			direct, err := e.directKittyPayload(data)
+			direct, err := e.directPayload(data)
 			if !direct {
 				t.Fatal("active direct Kitty transport was not selected")
 			}
 			if !errors.Is(err, renderkitty.ErrInvalidPNGData) {
-				t.Fatalf("directKittyPayload() error = %v, want ErrInvalidPNGData", err)
+				t.Fatalf("directPayload() error = %v, want ErrInvalidPNGData", err)
 			}
 		})
 	}
 	t.Run("pixel backend", func(t *testing.T) {
 		e.SetBackend(backendSixel)
-		direct, err := e.directKittyPayload(valid)
+		direct, err := e.directPayload(valid)
 		if direct || err != nil {
-			t.Fatalf("directKittyPayload() = (%t, %v), want (false, nil)", direct, err)
+			t.Fatalf("directPayload() = (%t, %v), want (false, nil)", direct, err)
 		}
 	})
 	t.Run("Kitty plane", func(t *testing.T) {
 		e.SetBackend(backendKitty)
 		e.SetKittyDecode(true)
-		direct, err := e.directKittyPayload(valid)
+		direct, err := e.directPayload(valid)
 		if direct || err != nil {
-			t.Fatalf("directKittyPayload() = (%t, %v), want (false, nil)", direct, err)
+			t.Fatalf("directPayload() = (%t, %v), want (false, nil)", direct, err)
 		}
 	})
 	t.Run("direct valid", func(t *testing.T) {
 		e.SetKittyDecode(false)
-		direct, err := e.directKittyPayload(valid)
+		direct, err := e.directPayload(valid)
 		if !direct || err != nil {
-			t.Fatalf("directKittyPayload() = (%t, %v), want (true, nil)", direct, err)
+			t.Fatalf("directPayload() = (%t, %v), want (true, nil)", direct, err)
 		}
 	})
 }

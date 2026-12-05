@@ -18,6 +18,7 @@ import (
 	emmb64 "github.com/emmansun/base64"
 
 	"github.com/wimpysworld/nyala/internal/render"
+	renderiterm2 "github.com/wimpysworld/nyala/internal/render/iterm2"
 	renderkitty "github.com/wimpysworld/nyala/internal/render/kitty"
 )
 
@@ -105,22 +106,37 @@ type decodedFrame struct {
 // corrupt, so the worker drops it without counting a decode failure.
 var errStaleScreencastFormat = errors.New("engine: stale screencast frame after a format change")
 
-// directKittyPayload separates the active direct transport from payload validity.
-// The worker uses this distinction to reject corrupt direct PNG data before any
-// override or live pixel decoder can accept it. A JPEG payload on this path is
-// the expected stale frame across a screencast format change, so it returns
-// errStaleScreencastFormat and the worker drops it silently. Every other invalid
-// payload still returns a wrapped renderkitty.ErrInvalidPNGData failure.
-func (e *ChromiumEngine) directKittyPayload(data string) (bool, error) {
+// directPayload separates an active direct-payload transport (direct Kitty or
+// iTerm2) from payload validity. The worker uses this distinction to reject
+// corrupt direct payloads before any override or live pixel decoder can accept
+// them. An opposite-format frame is the expected stale frame across a
+// screencast format change, so it returns errStaleScreencastFormat and the
+// worker drops it silently. Every other invalid payload returns a wrapped
+// validation failure.
+func (e *ChromiumEngine) directPayload(data string) (bool, error) {
 	e.mu.Lock()
-	direct := e.backend.UsesDirectPayload() && !e.kittyDecode
+	backend := e.backend
+	direct := backend.UsesDirectPayload() && (backend != render.BackendKitty || !e.kittyDecode)
+	format := e.captureFormatLocked()
 	e.mu.Unlock()
 	if !direct {
 		return false, nil
 	}
+	if format == render.CaptureJPEG {
+		if !renderiterm2.ValidDirectJPEGData(data) {
+			if staleScreencastPNG(data) {
+				return true, errStaleScreencastFormat
+			}
+			return true, fmt.Errorf("engine: direct iTerm2 JPEG validation: %w", renderiterm2.ErrInvalidImageData)
+		}
+		return true, nil
+	}
 	if !renderkitty.ValidDirectPNGData(data) {
 		if staleScreencastJPEG(data) {
 			return true, errStaleScreencastFormat
+		}
+		if backend == render.BackendITerm2 {
+			return true, fmt.Errorf("engine: direct iTerm2 PNG validation: %w", renderkitty.ErrInvalidPNGData)
 		}
 		return true, fmt.Errorf("engine: direct Kitty PNG validation: %w", renderkitty.ErrInvalidPNGData)
 	}
@@ -128,10 +144,10 @@ func (e *ChromiumEngine) directKittyPayload(data string) (bool, error) {
 }
 
 // staleScreencastJPEG reports whether a base64 screencast payload decodes to the
-// JPEG start-of-image marker. The engine requests PNG for the direct transport,
-// so a JPEG there can only come from the previous screencast settings. It decodes
-// the first base64 quantum alone, and runs only after the PNG validation already
-// failed, so a healthy direct frame pays nothing for the check.
+// JPEG start-of-image marker. When the engine requests PNG for the direct
+// transport, a JPEG there can only come from the previous screencast settings.
+// It decodes the first base64 quantum alone, and runs only after PNG validation
+// already failed, so a healthy direct frame pays nothing for the check.
 func staleScreencastJPEG(data string) bool {
 	const quantum = 4 // one base64 group: four characters carry three bytes
 	if len(data) < quantum {
@@ -148,6 +164,27 @@ func staleScreencastJPEG(data string) bool {
 	return bytes.HasPrefix(head[:n], jpegSOI)
 }
 
+// staleScreencastPNG reports whether a base64 screencast payload decodes to the
+// PNG file signature. When the engine requests JPEG for the direct transport
+// (default iTerm2), a PNG there can only come from the previous screencast
+// settings. It decodes the leading base64 quanta alone, and runs only after
+// JPEG validation already failed, so a healthy direct frame pays nothing for
+// the check.
+func staleScreencastPNG(data string) bool {
+	const quanta = 12 // three base64 groups: twelve characters carry nine bytes
+	if len(data) < quanta {
+		return false
+	}
+	// Read-only zero-copy view of the leading groups: the decoder only reads src.
+	src := unsafe.Slice(unsafe.StringData(data), quanta)
+	var head [9]byte
+	n, err := emmb64.StdEncoding.Decode(head[:], src)
+	if err != nil {
+		return false
+	}
+	return bytes.HasPrefix(head[:n], pngSignature)
+}
+
 // SetKittyDecode selects the kitty-shm decode mode. When on, frames that would
 // travel as direct Kitty PNG payloads instead decode into RGBA planes
 // (render.Frame.Img plus a Release hook) so the viewer can copy raw pixels
@@ -162,12 +199,12 @@ func (e *ChromiumEngine) SetKittyDecode(on bool) {
 }
 
 // kittyPlaneMode reports whether the worker decodes payloads into RGBA planes
-// for the kitty-shm transport: the active backend takes direct payloads and
-// the viewer selected shm decode. It reads both values under one lock.
+// for the kitty-shm transport: the active backend is Kitty and the viewer
+// selected shm decode. It reads both values under one lock.
 func (e *ChromiumEngine) kittyPlaneMode() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.kittyDecode && e.backend.UsesDirectPayload()
+	return e.kittyDecode && e.backend == render.BackendKitty
 }
 
 // framePlane is one pooled RGBA plane. Its release closure is built once per
@@ -322,7 +359,7 @@ func (e *ChromiumEngine) runDecodeWorker(ctx context.Context, q *rawFrameQueue, 
 				pending.img = img
 				pending.release = release
 			} else {
-				direct, derr := e.directKittyPayload(raw.data)
+				direct, derr := e.directPayload(raw.data)
 				if derr != nil {
 					// A stale frame from a screencast format change is expected,
 					// so drop it without a decode drop and without replacing the
