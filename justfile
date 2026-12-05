@@ -167,6 +167,10 @@ diagnostics:
         "$@" -v 2>&1 | tee "$log" | grep -Ev '^=== (RUN|PAUSE|CONT)'
         rc=${PIPESTATUS[0]}
         skipped="$(grep -E '^[[:space:]]*--- SKIP: ' "$log" | sed -E 's/^[[:space:]]*--- SKIP: ([^ ]+).*/\1/' || true)"
+        if grep -Eq '\[(no tests to run|no test files)\]$' "$log"; then
+            printf '%s: no tests ran; the build tag or the test selector is wrong.\n' "$name" >&2
+            rc=1
+        fi
         rm -f -- "$log"
         if [ -n "$skipped" ]; then
             printf '%s: these tests skipped, which is not a pass:\n%s\n' "$name" "$skipped" >&2
