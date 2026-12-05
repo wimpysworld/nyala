@@ -147,35 +147,51 @@ func (h *MuxHandoff) openTargetHerdr(ctx context.Context, nyalaArgs []string) er
 		return fmt.Errorf("viewer: herdr tab create: %w", err)
 	}
 
-	var resp struct {
+	var envelope struct {
 		Result struct {
-			Tab struct {
-				TabID string `json:"tab_id"`
-			} `json:"tab"`
-			RootPane struct {
-				PaneID string `json:"pane_id"`
-			} `json:"root_pane"`
+			Tab      json.RawMessage `json:"tab"`
+			RootPane json.RawMessage `json:"root_pane"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(out, &resp); err != nil {
+	if err := json.Unmarshal(out, &envelope); err != nil {
 		return fmt.Errorf("viewer: decode herdr tab create JSON: %w", err)
 	}
-	paneID := strings.TrimSpace(resp.Result.RootPane.PaneID)
-	tabID := strings.TrimSpace(resp.Result.Tab.TabID)
-	if paneID == "" {
-		if tabID != "" {
+
+	var tab struct {
+		TabID string `json:"tab_id"`
+	}
+	if len(envelope.Result.Tab) > 0 {
+		if err := json.Unmarshal(envelope.Result.Tab, &tab); err != nil {
+			return fmt.Errorf("viewer: decode herdr tab create JSON: %w", err)
+		}
+	}
+	tabID := strings.TrimSpace(tab.TabID)
+
+	cleanup := true
+	defer func() {
+		if cleanup && tabID != "" {
 			h.closeHerdrTab(tabID)
 		}
+	}()
+
+	var rootPane struct {
+		PaneID string `json:"pane_id"`
+	}
+	if len(envelope.Result.RootPane) > 0 {
+		if err := json.Unmarshal(envelope.Result.RootPane, &rootPane); err != nil {
+			return fmt.Errorf("viewer: decode herdr tab create JSON: %w", err)
+		}
+	}
+	paneID := strings.TrimSpace(rootPane.PaneID)
+	if paneID == "" {
 		return fmt.Errorf("viewer: herdr tab create response missing root pane ID")
 	}
 
 	cmdLine := "exec " + posixQuoteArgs(nyalaArgs)
 	if _, err := h.run(ctx, "herdr", "pane", "run", paneID, cmdLine); err != nil {
-		if tabID != "" {
-			h.closeHerdrTab(tabID)
-		}
 		return fmt.Errorf("viewer: herdr pane run: %w", err)
 	}
+	cleanup = false
 	return nil
 }
 

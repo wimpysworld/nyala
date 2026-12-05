@@ -202,15 +202,17 @@ func TestMuxHandoffArgvAndFallback(t *testing.T) {
 
 	t.Run("fallback_missing_cli_nonzero_exit_and_bad_json", func(t *testing.T) {
 		cases := []struct {
-			name string
-			mux  multiplexerKind
-			out  []byte
-			err  error
+			name       string
+			mux        multiplexerKind
+			out        []byte
+			err        error
+			wantClosed string
 		}{
-			{"missing_binary", muxTmux, nil, exec.ErrNotFound},
-			{"nonzero_exit", muxZellij, nil, errors.New("exit status 1")},
-			{"herdr_invalid_json", muxHerdr, []byte("not-json"), nil},
-			{"herdr_missing_pane_id", muxHerdr, []byte(`{"result":{"tab":{"tab_id":"w1:t3"},"root_pane":{}}}`), nil},
+			{"missing_binary", muxTmux, nil, exec.ErrNotFound, ""},
+			{"nonzero_exit", muxZellij, nil, errors.New("exit status 1"), ""},
+			{"herdr_invalid_json", muxHerdr, []byte("not-json"), nil, ""},
+			{"herdr_missing_pane_id", muxHerdr, []byte(`{"result":{"tab":{"tab_id":"w1:t3"},"root_pane":{}}}`), nil, "w1:t3"},
+			{"herdr_malformed_root_pane_closes_tab", muxHerdr, []byte(`{"result":{"root_pane":123,"tab":{"tab_id":"w1:t4"}}}`), nil, "w1:t4"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -229,8 +231,8 @@ func TestMuxHandoffArgvAndFallback(t *testing.T) {
 				if err := h.OpenTarget("TARGET_ERR"); err == nil {
 					t.Fatalf("%s: OpenTarget returned nil, want error", tc.name)
 				}
-				if tc.name == "herdr_missing_pane_id" && closedTab != "w1:t3" {
-					t.Errorf("herdr_missing_pane_id did not close leaked tab w1:t3 (closed=%q)", closedTab)
+				if closedTab != tc.wantClosed {
+					t.Errorf("%s: closed tab = %q, want %q", tc.name, closedTab, tc.wantClosed)
 				}
 			})
 		}
