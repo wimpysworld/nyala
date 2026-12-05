@@ -1171,12 +1171,20 @@ func TestBarTabClicksMenuAndSwitchReset(t *testing.T) {
 	}
 
 	// Alt+D detaches only when canDetach is true and at least two tabs exist.
+	twoTabs := TabState{Active: 0, Count: 2, Tabs: []TabInfo{{ID: "t1"}, {ID: "t2"}}}
+	eng.state = twoTabs
+	eng.canDetach = false
+	s.handleKey(keyEvent{act: actionDetachTab})
+	if eng.detaches != 0 {
+		t.Fatalf("Alt+D with canDetach=false called DetachTab %d times, want 0", eng.detaches)
+	}
 	eng.canDetach = true
+	eng.state = TabState{Active: 0, Count: 1, Tabs: []TabInfo{{ID: "t2"}}}
 	s.handleKey(keyEvent{act: actionDetachTab})
 	if eng.detaches != 0 {
 		t.Fatalf("Alt+D with 1 tab called DetachTab %d times, want 0", eng.detaches)
 	}
-	eng.state = TabState{Active: 0, Count: 2, Tabs: []TabInfo{{ID: "t1"}, {ID: "t2"}}}
+	eng.state = twoTabs
 	s.handleKey(keyEvent{act: actionDetachTab})
 	if eng.detaches != 1 {
 		t.Fatalf("Alt+D with 2 tabs called DetachTab %d times, want 1", eng.detaches)
