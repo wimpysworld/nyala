@@ -740,14 +740,17 @@ func (e *ChromiumEngine) SetBackend(backend render.Backend) {
 // the engine holds. Any other key routes to DispatchKeyEvent for a focused
 // element to receive; typed text takes SendText instead.
 func (e *ChromiumEngine) SendKey(k Key) {
-	ctx := e.inputCtx()
+	e.mu.Lock()
+	tab := e.activeTabLocked()
+	ctx := e.ctx
+	e.mu.Unlock()
 	if ctx == nil {
 		return
 	}
 	if params := keyStrokeParams(k.Code, k.Mod); params != nil {
 		tasks := keyStrokeTasks(params)
 		if strokeScrolls(k.Code) {
-			e.dispatchScrollingStroke(ctx, tasks)
+			e.dispatchScrollingStroke(ctx, tab, tasks)
 			return
 		}
 		e.dispatchInput(ctx, tasks)
