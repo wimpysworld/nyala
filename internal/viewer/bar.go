@@ -402,12 +402,13 @@ func barFiller(text string) barAtom {
 // renderBar lays out and renders one bar row for a cols-wide terminal. It
 // returns the row content, exactly cols cells wide with no escapes, and the
 // segment layout it drew. The chrome is
-// ← │ → │ ⟳ │ ⌂ │ <transport> <url> [│ fps] │ <indicator> │ <colour> │ ☰: the menu
-// anchors to the right corner. The render glyph and four-cell colour badge
-// always sit immediately to its left. The optional fps text sits before the
-// fixed status group. The URL region absorbs the remaining width and truncates
-// with an ellipsis. A terminal too narrow for the chrome degrades to a URL-only
-// row. A live signal replaces the URL text and uses the same width.
+// ← │ → │ ⟳ │ ⌂ │ <transport> <url> [│ fps] [│ tabs] │ <indicator> │ <colour> │ ☰:
+// the menu anchors to the right corner. The render glyph and four-cell colour
+// badge always sit immediately to its left. The optional fps text and tabs
+// indicator sit before the fixed status group. The URL region absorbs the
+// remaining width and truncates with an ellipsis. A terminal too narrow for the
+// chrome degrades to a URL-only row. A live signal replaces the URL text and
+// uses the same width.
 func renderBar(cols int, c barContent) (string, barLayout) {
 	if cols <= 0 {
 		return "", barLayout{cols: cols}
