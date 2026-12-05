@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,4 +44,43 @@ func TestPurgeSessionState(t *testing.T) {
 			t.Fatalf("purgeSessionState(\"\") = %v, want nil", err)
 		}
 	})
+}
+
+func TestOpenExistingProfileGuard(t *testing.T) {
+	cases := []struct {
+		name    string
+		makeDir bool
+	}{
+		{name: "absent profile directory", makeDir: false},
+		{name: "absent lock file", makeDir: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			profileDir := t.TempDir()
+			if !tc.makeDir {
+				profileDir = filepath.Join(profileDir, "absent")
+			}
+			e := New("")
+			if err := e.SetProfileDir(profileDir); err != nil {
+				t.Fatalf("SetProfileDir(%q): %v", profileDir, err)
+			}
+			t.Cleanup(func() { _ = e.releaseProfileGuard() })
+
+			if err := e.openExistingProfileGuard(); err == nil {
+				t.Fatal("openExistingProfileGuard() = nil, want error")
+			}
+			if e.profileGuard != nil {
+				t.Fatal("profileGuard is non-nil after failed open")
+			}
+			if !tc.makeDir {
+				if _, err := os.Stat(profileDir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("profile dir Stat error = %v, want path absent", err)
+				}
+			}
+			lockPath := filepath.Join(profileDir, profileLockName)
+			if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("lock file Stat error = %v, want path absent", err)
+			}
+		})
+	}
 }
