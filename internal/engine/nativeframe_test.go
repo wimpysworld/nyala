@@ -300,7 +300,7 @@ func BenchmarkDirectPNGKitty(b *testing.B) {
 	e := &ChromiumEngine{backend: backendKitty}
 	b.Run("direct", func(b *testing.B) {
 		enc := &renderkitty.LiveEncoder{}
-		if direct, err := e.directKittyPayload(data); err != nil {
+		if direct, err := e.directPayload(data); err != nil {
 			b.Fatal(err)
 		} else if !direct {
 			b.Fatal("valid PNG rejected by direct Kitty selector")
@@ -311,7 +311,7 @@ func BenchmarkDirectPNGKitty(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
-			if direct, err := e.directKittyPayload(data); err != nil {
+			if direct, err := e.directPayload(data); err != nil {
 				b.Fatal(err)
 			} else if !direct {
 				b.Fatal("valid PNG rejected by direct Kitty selector")

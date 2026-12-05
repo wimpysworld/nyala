@@ -199,11 +199,12 @@ type FrameDiagnostics struct {
 // Frame is one viewport image plus its text overlay. Img keeps the decoder's
 // native image layout, so a JPEG can cross the engine/render seam as YCbCr and a
 // PNG can keep the layout its decoder produced. EncodedPNG holds an owned CDP
-// base64 PNG payload on the live Kitty path; that path leaves Img nil and
-// sends the payload to Kitty unchanged. Other paths leave EncodedPNG empty.
+// base64 PNG or JPEG payload on a direct-payload live path (Kitty or iTerm2);
+// those paths leave Img nil and send the payload unchanged. Other paths leave
+// EncodedPNG empty.
 type Frame struct {
-	Img         image.Image       // decoder-native viewport pixels, nil for direct Kitty PNG
-	EncodedPNG  string            // owned base64 PNG payload for direct live Kitty transmission
+	Img         image.Image       // decoder-native viewport pixels, nil for direct-payload frames
+	EncodedPNG  string            // owned base64 PNG or JPEG payload for direct live transmission
 	Text        []GlyphRun        // text overlay runs, empty when the page has none
 	Diagnostics *FrameDiagnostics // diagnostic data, nil on the production path
 
@@ -218,12 +219,12 @@ type Frame struct {
 
 	// AfterFCP reports that this frame arrived after the main frame's first
 	// contentful paint lifecycle event. The viewer uses it as the backend-neutral
-	// FPS warm-up gate, including for text-free pages and direct Kitty payloads.
+	// FPS warm-up gate, including for text-free pages and direct-payload frames.
 	AfterFCP bool
 }
 
 // HasImage reports whether the frame carries decoded pixels or a direct encoded
-// PNG payload. The latter is a usable live Kitty frame even though Img is nil.
+// payload. The latter is a usable live frame even though Img is nil.
 func (f Frame) HasImage() bool {
 	return f.Img != nil || f.EncodedPNG != ""
 }

@@ -29,7 +29,7 @@ func msSince(start time.Time) float64 {
 // already acknowledged on receipt, before decode.
 type pendingFrame struct {
 	img      image.Image                   // decoded bitmap in its decoder-native layout
-	png      string                        // owned base64 PNG for direct live Kitty transmission
+	png      string                        // owned base64 PNG or JPEG for direct live transmission
 	release  func()                        // returns the pooled kitty-shm PNG plane img wraps; nil elsewhere, including GC-owned JPEG planes
 	meta     *page.ScreencastFrameMetadata // scroll offset and page scale for the sync
 	afterFCP bool                          // received after main-frame first contentful paint
@@ -312,15 +312,31 @@ func (e *ChromiumEngine) startInitialScreencast(ctx context.Context) error {
 	return e.transitionScreencastLocked(ctx, screencastTransition{resize: true, skipUnchangedSize: true})
 }
 
+// captureFormatLocked returns the effective browser screencast encoding for the
+// active backend and transport overrides, read under the caller's e.mu hold.
+func (e *ChromiumEngine) captureFormatLocked() render.CaptureFormat {
+	switch e.backend {
+	case render.BackendKitty:
+		if e.kittyDecode {
+			return render.CaptureJPEG
+		}
+		return render.CapturePNG
+	case render.BackendITerm2:
+		if e.iterm2Format == render.CapturePNG {
+			return render.CapturePNG
+		}
+		return render.CaptureJPEG
+	default:
+		return e.backend.CaptureFormat()
+	}
+}
+
 // initialScreencastFormatLocked selects the wire format for the next
-// StartScreencast, read under the caller's e.mu hold. JPEG q90 serves the
-// backends that decode every frame: Block and Sixel by their capture format,
-// and Kitty in shm mode, where the plane decode converts either format and
-// JPEG halves the payload and decodes about four times faster than PNG on
-// real content. PNG serves direct Kitty, whose pass-through needs the PNG
-// bytes.
+// StartScreencast, read under the caller's e.mu hold. JPEG q90 serves Block,
+// Sixel, Kitty in shm mode, and iTerm2 by default; PNG serves direct Kitty and
+// iTerm2 when configured for PNG fallback.
 func (e *ChromiumEngine) initialScreencastFormatLocked() screencastFmt {
-	if e.backend.CaptureFormat() == render.CaptureJPEG || (e.kittyDecode && e.backend.UsesDirectPayload()) {
+	if e.captureFormatLocked() == render.CaptureJPEG {
 		return screencastFmt{format: page.ScreencastFormatJpeg, quality: blockScreencastQuality}
 	}
 	return screencastFmt{format: page.ScreencastFormatPng}

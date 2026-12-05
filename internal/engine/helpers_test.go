@@ -11,9 +11,10 @@ import (
 type backend = render.Backend
 
 const (
-	backendBlock = render.BackendBlock
-	backendSixel = render.BackendSixel
-	backendKitty = render.BackendKitty
+	backendBlock  = render.BackendBlock
+	backendSixel  = render.BackendSixel
+	backendKitty  = render.BackendKitty
+	backendITerm2 = render.BackendITerm2
 )
 
 // decodeScreencastNative decodes one base64 screencast payload without forcing
