@@ -2,7 +2,10 @@ package viewer
 
 import (
 	"bytes"
+	"math"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -11,6 +14,16 @@ import (
 	"github.com/wimpysworld/nyala/internal/cellraster"
 )
 
+// reportCellSize holds a parsed OSC 1337 ReportCellSize reply: cell width and
+// height (which macOS Retina terminals may report in CSS points) and an
+// optional positive display backing scale (0 when the terminal omitted the
+// third field).
+type reportCellSize struct {
+	W     float64
+	H     float64
+	Scale float64
+}
+
 // probeResult is the outcome of the startup terminal handshake: which graphics
 // backends the terminal supports and the real terminal cell pixel size.
 type probeResult struct {
@@ -18,8 +31,14 @@ type probeResult struct {
 	Kitty    bool   // the terminal answered the kitty direct graphics query with OK
 	KittySHM bool   // the terminal answered the kitty shm transport query with OK for its image id
 	KittyKbd bool   // the terminal answered the kitty keyboard-protocol flags query
+	ITerm2   bool   // the terminal answered OSC 1337 ReportCellSize or matched the direct env allow-list
 	TermID   string // XTVERSION reply text, e.g. "kitty 0.40.1"; empty when the terminal ignores the query
 	cellPx          // resolved cell pixel size
+
+	// reportCell records the parsed OSC 1337 ReportCellSize reply when
+	// reportCellOK is true.
+	reportCell   reportCellSize
+	reportCellOK bool
 
 	// BackgroundDark records that the OSC 11 reply named a dark terminal
 	// background. It is meaningful only when BackgroundOK is true.
@@ -106,6 +125,16 @@ const osc4ProbeIndex = "16"
 // XParseColor specification.
 const paletteQuery = osc4Prefix + osc4ProbeIndex + ";?\x1b\\"
 
+// osc1337ReportCellSizeQuery asks an iTerm2-compatible terminal for its cell
+// dimensions and optional display backing scale. It rides ahead of the DA1
+// fence in the full direct-terminal handshake only, never in reducedQueryBytes.
+const osc1337ReportCellSizeQuery = "\x1b]1337;ReportCellSize\x07"
+
+// osc1337ReportCellSizePrefix introduces the OSC 1337 ReportCellSize reply:
+// "OSC 1337 ; ReportCellSize = <height> ; <width> [; <scale>]" ended by BEL
+// or ST. It carries no "\x1b[?", so it cannot trip the DA1 fence early.
+const osc1337ReportCellSizePrefix = "\x1b]1337;ReportCellSize="
+
 // pointerShapeQuery builds the OSC 22 capability query: "?" then the
 // comma-separated pointer-shape names, ended by ST. The terminal answers with
 // one flag per queried name, paired by position.
@@ -136,10 +165,11 @@ const probePollTimeout = 120 * time.Millisecond
 // shared-memory object holding a 1x1 f=24 pixel, the three cell-size queries,
 // the XTVERSION identity query, the kitty keyboard-protocol flags query, the
 // OSC 11 background-colour query, the OSC 22 pointer-shape capability query,
-// the OSC 4 palette query, the DEC 2031 colour-scheme query (CSI ?996n), then
-// the DA1 fence. The kitty queries store nothing (a=q); DA1 is last so its
-// reply marks the end of the batch. Terminals that ignore a query stay silent,
-// and the DA1 fence still bounds the read.
+// the OSC 4 palette query, the DEC 2031 colour-scheme query (CSI ?996n), the
+// OSC 1337 ReportCellSize query, then the DA1 fence. The kitty queries store
+// nothing (a=q); DA1 is last so its reply marks the end of the batch.
+// Terminals that ignore a query stay silent, and the DA1 fence still bounds
+// the read.
 //
 // The OSC 11 query rides here rather than mid-session because the handshake
 // runs before the key reader goroutine exists, so its reply is parsed off the
@@ -170,6 +200,11 @@ func queryBytes(shmName string) []byte {
 	// non-supporting terminals stay silent with no added startup delay. Its
 	// reply starts with "\x1b[?" and ends in 'n', which findDA1Params skips.
 	b.WriteString(ansi.RequestLightDarkReport)
+	// The OSC 1337 ReportCellSize query rides ahead of the DA1 fence so
+	// iTerm2-compatible terminals report cell size and optional backing scale
+	// while non-supporting terminals stay silent. Its reply carries no "\x1b[?",
+	// so it cannot end the read early.
+	b.WriteString(osc1337ReportCellSizeQuery)
 	b.WriteString(ansi.RequestPrimaryDeviceAttributes)
 	return b.Bytes()
 }
@@ -274,6 +309,11 @@ func probeTerminal(tty *os.File, cols, rows int) probeResult {
 	res.PointerShapes, res.PointerShapeOK = parsePointerShapes(buf)
 	res.PaletteQueryOK = parsePaletteQuery(buf)
 	res.ColourScheme = parseColourScheme(buf)
+	if report, ok := parseITerm2ReportCellSize(buf); ok {
+		res.reportCell = report
+		res.reportCellOK = true
+		res.ITerm2 = true
+	}
 	if px, ok := parseCellPixels(buf, cols, rows); ok {
 		res.cellPx = px
 		res.cellPxOK = true
@@ -610,6 +650,97 @@ func parsePaletteQuery(buf []byte) bool {
 	}
 	_, _, _, ok := parseXColour(spec[:end])
 	return ok
+}
+
+// parseITerm2ReportCellSize parses an OSC 1337 ReportCellSize reply from buf:
+// "\x1b]1337;ReportCellSize=<height>;<width>[;<scale>]" terminated by BEL
+// ("\x07") or ST ("\x1b\\"). Height comes first and width second; the optional
+// third field is the display backing scale. Unterminated replies, wrong field
+// counts, and non-positive, NaN, or infinite numbers return ok=false.
+func parseITerm2ReportCellSize(buf []byte) (reportCellSize, bool) {
+	i := bytes.Index(buf, []byte(osc1337ReportCellSizePrefix))
+	if i < 0 {
+		return reportCellSize{}, false
+	}
+	body := buf[i+len(osc1337ReportCellSizePrefix):]
+	end := bytes.IndexAny(body, "\x07\x1b")
+	if end < 0 {
+		return reportCellSize{}, false
+	}
+	if body[end] == '\x1b' && (end+1 >= len(body) || body[end+1] != '\\') {
+		return reportCellSize{}, false
+	}
+	fields := bytes.Split(body[:end], []byte(";"))
+	if len(fields) != 2 && len(fields) != 3 {
+		return reportCellSize{}, false
+	}
+	h, hok := parsePositiveFloat(fields[0])
+	w, wok := parsePositiveFloat(fields[1])
+	if !hok || !wok {
+		return reportCellSize{}, false
+	}
+	var scale float64
+	if len(fields) == 3 {
+		var sok bool
+		scale, sok = parsePositiveFloat(fields[2])
+		if !sok {
+			return reportCellSize{}, false
+		}
+	}
+	return reportCellSize{W: w, H: h, Scale: scale}, true
+}
+
+// parsePositiveFloat parses a finite positive decimal float from b.
+func parsePositiveFloat(b []byte) (float64, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(string(b), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+// iterm2EnvFallback reports whether the direct-terminal environment matches
+// the allow-list of terminals known to implement iTerm2 inline images without
+// answering OSC 1337 ReportCellSize: TERM_PROGRAM in WarpTerminal, iTerm.app,
+// WezTerm, mintty, or vscode; LC_TERMINAL containing iTerm2; or non-empty
+// KONSOLE_VERSION. Multiplexer paths must never call this fallback.
+func iterm2EnvFallback(environ []string) bool {
+	var termProgram, lcTerminal, konsoleVersion string
+	for _, kv := range environ {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch name {
+		case "TERM_PROGRAM":
+			termProgram = value
+		case "LC_TERMINAL":
+			lcTerminal = value
+		case "KONSOLE_VERSION":
+			konsoleVersion = value
+		}
+	}
+	switch termProgram {
+	case "WarpTerminal", "iTerm.app", "WezTerm", "mintty", "vscode":
+		return true
+	}
+	if strings.Contains(lcTerminal, "iTerm2") {
+		return true
+	}
+	return konsoleVersion != ""
+}
+
+// resolveITerm2Support reports whether the direct-terminal session supports
+// iTerm2 inline images. A positive OSC 1337 ReportCellSize probe wins; when
+// absent, the environment allow-list fallback applies.
+func resolveITerm2Support(probeOK bool, environ []string) bool {
+	if probeOK {
+		return true
+	}
+	return iterm2EnvFallback(environ)
 }
 
 // parseXColour parses an XParseColor specification into red, green, and blue

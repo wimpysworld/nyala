@@ -1,7 +1,7 @@
 // Package viewer is the interactive raw-terminal frame viewer for Nyala.
 //
 // The viewer draws each frame an Engine pushes to the terminal. It cycles the
-// render backend (block, sixel, kitty) on Alt+R, the block glyph scheme on
+// render backend (kitty, iterm2, sixel, block) on Alt+R, the block glyph scheme on
 // Alt+B, and the block colour depth on Alt+C; the --blocks and --color flags
 // set the starting scheme and depth.
 //
@@ -101,6 +101,12 @@ type State struct {
 	// resize never re-derives the pair from the winsize and the diagnostic
 	// geometry stays pinned for the whole run.
 	cellPxForced bool
+
+	// cellPxWinScale maps resize-time winsize cell pairs onto backing pixels,
+	// resolved once by configureBackends via reconcileCellPixels. Zero or 1
+	// leaves winsize unscaled, a positive scale multiplies both axes, and a
+	// negative value ignores winsize updates after an irreconcilable mismatch.
+	cellPxWinScale float64
 
 	// diff is the Block cell differ. The interactive stream session and Block
 	// diagnostics set it before composition so renderBlock emits only the cells
@@ -395,7 +401,7 @@ func NewState(cols, rows int) State {
 		colourCap:     ColourTrue,
 		Cols:          cols,
 		Rows:          rows,
-		Enabled:       []Backend{BackendKitty, BackendSixel, BackendBlock},
+		Enabled:       []Backend{BackendKitty, BackendITerm2, BackendSixel, BackendBlock},
 		cellPx:        cellPx{W: cellraster.CellPxW, H: cellraster.CellPxH},
 		paletteWrites: &paletteWriteRecord{},
 	}

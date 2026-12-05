@@ -4,6 +4,7 @@ package viewer
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/wimpysworld/nyala/internal/render"
 	"github.com/wimpysworld/nyala/internal/render/block"
 )
 
@@ -233,6 +235,60 @@ func TestConfigureBackendsHerdr(t *testing.T) {
 			got, err := io.ReadAll(terminal)
 			if err != nil || string(got) != query {
 				t.Fatalf("handshake = %q, err = %v, want %q", got, err, query)
+			}
+		})
+	}
+}
+
+type iterm2FormatEngine struct {
+	fakeEngine
+	setCalls           int
+	got                render.CaptureFormat
+	setBeforeConfigure bool
+	formatAtConfigure  render.CaptureFormat
+	configureErr       error
+}
+
+func (e *iterm2FormatEngine) SetITerm2CaptureFormat(format render.CaptureFormat) {
+	e.setCalls++
+	e.got = format
+}
+
+func (e *iterm2FormatEngine) ConfigureCapture(Backend, int, int, int, int, bool) error {
+	e.setBeforeConfigure = e.setCalls > 0
+	e.formatAtConfigure = e.got
+	return e.configureErr
+}
+
+// TestStreamForwardsITerm2Format catches broken --iterm2-format parsing or a
+// dropped iterm2FormatSetter assertion in Stream before initial capture setup.
+func TestStreamForwardsITerm2Format(t *testing.T) {
+	clearMuxEnv(t)
+	t.Setenv("STY", "1234.pts-0.host")
+	t.Setenv("NYALA_FPS_TIMING", "")
+
+	stopErr := errors.New("stop after configure")
+	cases := []struct {
+		name    string
+		flag    string
+		initial render.CaptureFormat
+		want    render.CaptureFormat
+	}{
+		{"jpeg", "jpeg", render.CapturePNG, render.CaptureJPEG},
+		{"png", "png", render.CaptureJPEG, render.CapturePNG},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &iterm2FormatEngine{got: tc.initial, configureErr: stopErr}
+			err := Stream(eng, "https://example.com", newSetupViewerTTY(t), "auto", "block", "auto", "auto", tc.flag, "dev")
+			if !errors.Is(err, stopErr) {
+				t.Fatalf("Stream error = %v, want %v", err, stopErr)
+			}
+			if !eng.setBeforeConfigure || eng.setCalls != 1 {
+				t.Fatalf("SetITerm2CaptureFormat calls = %d (before ConfigureCapture = %v), want 1 before ConfigureCapture", eng.setCalls, eng.setBeforeConfigure)
+			}
+			if eng.formatAtConfigure != tc.want {
+				t.Fatalf("format at ConfigureCapture = %d, want %d", eng.formatAtConfigure, tc.want)
 			}
 		})
 	}

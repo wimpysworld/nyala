@@ -61,15 +61,20 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 	case muxHerdr:
 		res := probeTerminalReduced(tty, cols, rows, true)
 		st.probe = res
-		if !overrideOK && !winOK {
-			st.cellPx = res.cellPx
+		reconciledOK := false
+		if !overrideOK {
+			if px, scale, ok := reconcileCellPixels(winPx, winOK, reportCellSize{}, false, res.cellPx, res.cellPxOK); ok {
+				st.cellPx = px
+				st.cellPxWinScale = scale
+				reconciledOK = true
+			}
 		}
 		st.setTerminalCompatibility(res.TermID, environ)
 		st.configureColour(colourFlag, environ, detected, isTTY)
 		st.barSGR = resolveBarStyle(false, false)
 		// Herdr owns image placement and may not share Nyala's memory namespace.
 		st.kittyTransport = KittyTransportDirect
-		realGeometry := overrideOK || winOK || res.cellPxOK
+		realGeometry := overrideOK || reconciledOK
 		if res.Kitty && realGeometry && KittyTransport(transportFlag) != KittyTransportSHM {
 			st.SetEnabled([]Backend{BackendKitty, BackendBlock})
 		} else {
@@ -79,8 +84,13 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 	case muxTmux, muxZellij:
 		res := probeTerminalReduced(tty, cols, rows, false)
 		st.probe = res
-		if !overrideOK && !winOK {
-			st.cellPx = res.cellPx
+		reconciledOK := false
+		if !overrideOK {
+			if px, scale, ok := reconcileCellPixels(winPx, winOK, reportCellSize{}, false, res.cellPx, res.cellPxOK); ok {
+				st.cellPx = px
+				st.cellPxWinScale = scale
+				reconciledOK = true
+			}
 		}
 		st.setTerminalCompatibility(res.TermID, environ)
 		if mux == muxTmux {
@@ -101,7 +111,7 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 		// with no identity and no probe result: an explicit override still
 		// wins and auto falls back to direct.
 		st.kittyTransport = resolveKittyTransport(transportFlag, "", false, runtime.GOOS)
-		realGeometry := overrideOK || winOK || res.cellPxOK
+		realGeometry := overrideOK || reconciledOK
 		var session tmuxSession
 		var verified bool
 		if mux == muxTmux && realGeometry {
@@ -128,9 +138,13 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 	}
 
 	res := probeTerminal(tty, cols, rows)
+	res.ITerm2 = resolveITerm2Support(res.ITerm2, environ)
 	st.probe = res
-	if !overrideOK && !winOK {
-		st.cellPx = res.cellPx
+	if !overrideOK {
+		if px, scale, ok := reconcileCellPixels(winPx, winOK, res.reportCell, res.reportCellOK, res.cellPx, res.cellPxOK); ok {
+			st.cellPx = px
+			st.cellPxWinScale = scale
+		}
 	}
 	// The keyboard protocol rides the full handshake only. A multiplexer would
 	// have to translate the reports back for its own key handling, and the
@@ -160,12 +174,16 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 }
 
 // enabledBackends returns the detected backend cycle after terminal
-// compatibility gates. Block remains the floor and Rio 0.4.x silently omits
-// its advertised but non-rendering Sixel capability.
+// compatibility gates: Kitty, iTerm2, Sixel, then Block. Block remains the
+// floor and Rio 0.4.x silently omits its advertised but non-rendering Sixel
+// capability.
 func enabledBackends(res probeResult, compat terminalCompatibility) []Backend {
 	enabled := []Backend{}
 	if res.Kitty {
 		enabled = append(enabled, BackendKitty)
+	}
+	if res.ITerm2 {
+		enabled = append(enabled, BackendITerm2)
 	}
 	if res.Sixel && compat.sixelAllowed() {
 		enabled = append(enabled, BackendSixel)

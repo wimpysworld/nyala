@@ -643,3 +643,99 @@ func TestDA1IgnoresPrecedingPrivateCSI(t *testing.T) {
 		}
 	}
 }
+
+// TestITerm2ReportCellSizeQueryRidesTheHandshake catches a missing or misordered
+// OSC 1337 ReportCellSize probe, an accidental OSC 1337 Capabilities probe, or
+// leakage of OSC 1337 into the reduced multiplexer handshake.
+func TestITerm2ReportCellSizeQueryRidesTheHandshake(t *testing.T) {
+	full := string(queryBytes(""))
+	at := strings.Index(full, osc1337ReportCellSizeQuery)
+	if at < 0 {
+		t.Fatalf("full handshake %q omits OSC 1337 ReportCellSize query %q", full, osc1337ReportCellSizeQuery)
+	}
+	da1 := strings.Index(full, ansi.RequestPrimaryDeviceAttributes)
+	if da1 < 0 {
+		t.Fatalf("full handshake %q has no DA1 fence", full)
+	}
+	if at > da1 {
+		t.Fatal("OSC 1337 ReportCellSize query trails the DA1 fence, so its reply could arrive after the read ends")
+	}
+	if strings.Contains(full, "1337;Capabilities") {
+		t.Fatalf("full handshake %q must never probe OSC 1337 Capabilities", full)
+	}
+	if reduced := string(reducedQueryBytes()); strings.Contains(reduced, "\x1b]1337;") {
+		t.Fatalf("reduced handshake %q carries an OSC 1337 query", reduced)
+	}
+}
+
+// TestParseITerm2ReportCellSize catches broken OSC 1337 ReportCellSize reply
+// parsing: height-first ordering, BEL and ST terminators, integer and floating
+// dimensions, optional backing scale, and rejection of unterminated or invalid
+// replies.
+func TestParseITerm2ReportCellSize(t *testing.T) {
+	cases := []struct {
+		name   string
+		buf    string
+		want   reportCellSize
+		wantOK bool
+	}{
+		{"BEL two fields height first", "\x1b]1337;ReportCellSize=18;9\x07\x1b[?62;4c", reportCellSize{W: 9, H: 18}, true},
+		{"ST two float fields", "\x1b]1337;ReportCellSize=18.50;9.25\x1b\\\x1b[?62;4c", reportCellSize{W: 9.25, H: 18.5}, true},
+		{"ST three fields with Retina scale", "\x1b]1337;ReportCellSize=18.00;9.00;2.00\x1b\\\x1b[?62;4c", reportCellSize{W: 9, H: 18, Scale: 2}, true},
+		{"BEL three fields unit scale", "\x1b]1337;ReportCellSize=16;8;1.0\x07", reportCellSize{W: 8, H: 16, Scale: 1}, true},
+		{"unterminated reply", "\x1b]1337;ReportCellSize=18;9", reportCellSize{}, false},
+		{"truncated ST before DA1", "\x1b]1337;ReportCellSize=18;9\x1b[?62;4c", reportCellSize{}, false},
+		{"single field rejected", "\x1b]1337;ReportCellSize=18\x07", reportCellSize{}, false},
+		{"four fields rejected", "\x1b]1337;ReportCellSize=18;9;2;1\x07", reportCellSize{}, false},
+		{"zero height rejected", "\x1b]1337;ReportCellSize=0;9\x07", reportCellSize{}, false},
+		{"negative width rejected", "\x1b]1337;ReportCellSize=18;-9\x07", reportCellSize{}, false},
+		{"zero scale rejected", "\x1b]1337;ReportCellSize=18;9;0\x07", reportCellSize{}, false},
+		{"NaN scale rejected", "\x1b]1337;ReportCellSize=18;9;NaN\x07", reportCellSize{}, false},
+		{"Inf width rejected", "\x1b]1337;ReportCellSize=18;Inf\x07", reportCellSize{}, false},
+		{"non-numeric rejected", "\x1b]1337;ReportCellSize=abc;9\x07", reportCellSize{}, false},
+		{"silent terminal", "\x1b[?62;4c", reportCellSize{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := parseITerm2ReportCellSize([]byte(c.buf))
+			if ok != c.wantOK {
+				t.Fatalf("parseITerm2ReportCellSize(%q) ok = %v, want %v", c.buf, ok, c.wantOK)
+			}
+			if ok && got != c.want {
+				t.Fatalf("parseITerm2ReportCellSize(%q) = %+v, want %+v", c.buf, got, c.want)
+			}
+		})
+	}
+}
+
+// TestResolveITerm2Support catches probe-vs-environment precedence bugs and
+// missing or over-broad entries in the direct-terminal environment allow-list.
+func TestResolveITerm2Support(t *testing.T) {
+	cases := []struct {
+		name    string
+		probeOK bool
+		env     []string
+		want    bool
+	}{
+		{"probe wins over empty env", true, nil, true},
+		{"probe wins over unknown terminal", true, []string{"TERM_PROGRAM=ghostty"}, true},
+		{"WarpTerminal env fallback", false, []string{"TERM_PROGRAM=WarpTerminal"}, true},
+		{"iTerm.app env fallback", false, []string{"TERM_PROGRAM=iTerm.app"}, true},
+		{"WezTerm env fallback", false, []string{"TERM_PROGRAM=WezTerm"}, true},
+		{"mintty env fallback", false, []string{"TERM_PROGRAM=mintty"}, true},
+		{"vscode env fallback", false, []string{"TERM_PROGRAM=vscode"}, true},
+		{"LC_TERMINAL contains iTerm2", false, []string{"LC_TERMINAL=iTerm2"}, true},
+		{"LC_TERMINAL prefixed iTerm2", false, []string{"LC_TERMINAL=my-iTerm2-ssh"}, true},
+		{"KONSOLE_VERSION non-empty", false, []string{"KONSOLE_VERSION=241203"}, true},
+		{"KONSOLE_VERSION empty rejected", false, []string{"KONSOLE_VERSION="}, false},
+		{"unlisted TERM_PROGRAM rejected", false, []string{"TERM_PROGRAM=Apple_Terminal"}, false},
+		{"empty env without probe", false, nil, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := resolveITerm2Support(c.probeOK, c.env); got != c.want {
+				t.Fatalf("resolveITerm2Support(%v, %v) = %v, want %v", c.probeOK, c.env, got, c.want)
+			}
+		})
+	}
+}

@@ -25,6 +25,8 @@ func TestValidateForcedBackend(t *testing.T) {
 		{"block passes without block capability", ModeBlock, []Backend{BackendKitty, BackendSixel}, false, ""},
 		{"kitty passes when detected", ModeKitty, []Backend{BackendKitty, BackendBlock}, false, ""},
 		{"kitty fails when not detected", ModeKitty, []Backend{BackendBlock}, true, "kitty"},
+		{"iterm2 passes when detected", ModeITerm2, []Backend{BackendITerm2, BackendBlock}, false, ""},
+		{"iterm2 fails when not detected", ModeITerm2, []Backend{BackendBlock}, true, "iterm2"},
 		{"sixel passes when detected", ModeSixel, []Backend{BackendSixel, BackendBlock}, false, ""},
 		{"sixel fails when not detected", ModeSixel, []Backend{BackendBlock}, true, "sixel"},
 		{"unknown mode fails", "bogus", []Backend{BackendBlock}, true, "bogus"},

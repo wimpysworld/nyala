@@ -126,6 +126,7 @@ func TestBackendGlyph(t *testing.T) {
 		{"block quadrant", BackendBlock, block.SchemeQuadrant, "⬒"},
 		{"block sextant", BackendBlock, block.SchemeSextant, "⬢"},
 		{"sixel", BackendSixel, block.SchemeQuadrant, "🅢"},
+		{"iterm2", BackendITerm2, block.SchemeQuadrant, "🅸"},
 		{"kitty", BackendKitty, block.SchemeSextant, "🅺"},
 	}
 	for _, tc := range cases {
@@ -147,6 +148,7 @@ func TestColourBadge(t *testing.T) {
 		want    string
 	}{
 		{"Kitty", BackendKitty, ColourXTermGrey, true, false, "RGB "},
+		{"iTerm2", BackendITerm2, ColourXTermGrey, true, false, "RGB "},
 		{"Sixel", BackendSixel, ColourXTerm256, true, false, "256a"},
 		{"Block true colour", BackendBlock, ColourTrue, true, false, "RGB "},
 		{"Block 240 static policy", BackendBlock, ColourXTerm256, true, true, "240s"},
@@ -257,6 +259,7 @@ func TestRenderBarStatusGroupWidthIsStable(t *testing.T) {
 		badge string
 	}{
 		{"🅺", "RGB "},
+		{"🅸", "RGB "},
 		{"🅢", "256a"},
 		{"⬢", "240s"},
 		{"⬒", "24g "},

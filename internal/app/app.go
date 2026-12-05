@@ -41,10 +41,11 @@ type CLI struct {
 	// Color is the viewer colour mode.
 	Color ColorFlag `help:"Viewer colour mode: auto, truecolor, 256, or grey." default:"auto" enum:"auto,truecolor,256,grey"`
 
-	// Backend selects the starting renderer: auto, block, kitty, or sixel. auto
-	// detects the terminal's best supported backend; a named backend fails fast
-	// when the terminal cannot run it. Alt+R cycles all supported backends.
-	Backend string `help:"Renderer backend: auto, block, kitty, or sixel." default:"auto" enum:"auto,block,kitty,sixel"`
+	// Backend selects the starting renderer: auto, block, kitty, iterm2, or
+	// sixel. auto detects the terminal's best supported backend; a named backend
+	// fails fast when the terminal cannot run it. Alt+R cycles all supported
+	// backends.
+	Backend string `help:"Renderer backend: auto, block, kitty, iterm2, or sixel." default:"auto" enum:"auto,block,kitty,iterm2,sixel"`
 
 	// Blocks selects the block glyph mode: auto, sextant, or quadrant. On the
 	// interactive path auto and sextant render sextant when the terminal
@@ -92,6 +93,11 @@ type CLI struct {
 	// resolves it from the startup probe and the allow and deny lists, direct
 	// forces the in-band PNG path, and shm forces the shared-memory fast path.
 	KittyTransport string `help:"Kitty graphics transport: auto, direct, or shm." name:"kitty-transport" default:"auto" enum:"auto,direct,shm"`
+
+	// ITerm2Format selects the browser screencast format for the iTerm2
+	// backend: jpeg streams JPEG q90 passthrough, and png streams lossless PNG
+	// passthrough.
+	ITerm2Format string `help:"iTerm2 image format: jpeg or png." name:"iterm2-format" default:"jpeg" enum:"jpeg,png"`
 
 	// Targets lists live CDP endpoints for the resolved persistent profile.
 	Targets TargetsCmd `cmd:"" help:"List live CDP targets for the resolved profile."`
@@ -256,7 +262,7 @@ func Run(cli CLI, version string, tty *os.File) error {
 	}
 	chromium.SetDisableFrameRateLimit(cli.DisableFrameRateLimit)
 	eng := engineAdapter{ChromiumEngine: chromium, onClose: onClose, muxHandoff: muxHandoff}
-	return viewer.StreamWithFatalSignals(eng, targetURL, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version, fatal)
+	return viewer.StreamWithFatalSignals(eng, targetURL, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, cli.ITerm2Format, version, fatal)
 }
 
 // propagatedMuxFlags builds the explicit, non-default CLI flags forwarded to
@@ -280,6 +286,9 @@ func propagatedMuxFlags(cli CLI) []string {
 	}
 	if cli.KittyTransport != "" && cli.KittyTransport != "auto" {
 		flags = append(flags, "--kitty-transport", cli.KittyTransport)
+	}
+	if cli.ITerm2Format != "" && cli.ITerm2Format != "jpeg" {
+		flags = append(flags, "--iterm2-format", cli.ITerm2Format)
 	}
 	if cli.MuxTabs {
 		flags = append(flags, "--mux-tabs")

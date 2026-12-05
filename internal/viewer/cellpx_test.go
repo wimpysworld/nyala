@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"math"
 	"testing"
 
 	"github.com/wimpysworld/nyala/internal/cellraster"
@@ -154,5 +155,197 @@ func TestWinsizeCellPixelsNonTTY(t *testing.T) {
 	tty := newTempTTY(t)
 	if _, ok := winsizeCellPixels(tty.Fd(), 80, 24); ok {
 		t.Fatalf("winsizeCellPixels on a non-tty returned ok=true, want false")
+	}
+}
+
+// TestReconcileCellPixels catches ~2x viewport sizing errors when TIOCGWINSZ
+// and handshake cell-size replies disagree on CSS points versus backing pixels
+// on macOS Retina terminals, while preserving fractional-cell rounding on Linux
+// terminals.
+func TestReconcileCellPixels(t *testing.T) {
+	cases := []struct {
+		name      string
+		winPx     cellPx
+		winOK     bool
+		report    reportCellSize
+		reportOK  bool
+		csiPx     cellPx
+		csiOK     bool
+		wantPx    cellPx
+		wantScale float64
+		wantOK    bool
+	}{
+		{
+			name:      "ReportCellSize Retina 2x promotes point winsize",
+			winPx:     cellPx{W: 9, H: 18},
+			winOK:     true,
+			report:    reportCellSize{W: 9, H: 18, Scale: 2},
+			reportOK:  true,
+			wantPx:    cellPx{W: 18, H: 36},
+			wantScale: 2,
+			wantOK:    true,
+		},
+		{
+			name:      "ReportCellSize Retina 2x keeps matching backing-pixel winsize",
+			winPx:     cellPx{W: 18, H: 36},
+			winOK:     true,
+			report:    reportCellSize{W: 9, H: 18, Scale: 2},
+			reportOK:  true,
+			wantPx:    cellPx{W: 18, H: 36},
+			wantScale: 1,
+			wantOK:    true,
+		},
+		{
+			name:      "ReportCellSize 1x keeps matching winsize",
+			winPx:     cellPx{W: 9, H: 18},
+			winOK:     true,
+			report:    reportCellSize{W: 9, H: 18, Scale: 1},
+			reportOK:  true,
+			wantPx:    cellPx{W: 9, H: 18},
+			wantScale: 1,
+			wantOK:    true,
+		},
+		{
+			name:      "ReportCellSize Retina 2x disables contradicting winsize",
+			winPx:     cellPx{W: 12, H: 48},
+			winOK:     true,
+			report:    reportCellSize{W: 9, H: 18, Scale: 2},
+			reportOK:  true,
+			wantPx:    cellPx{W: 18, H: 36},
+			wantScale: -1,
+			wantOK:    true,
+		},
+		{
+			name:      "missing winsize uses ReportCellSize scale over point CSI 16t",
+			winOK:     false,
+			report:    reportCellSize{W: 9, H: 18, Scale: 2},
+			reportOK:  true,
+			csiPx:     cellPx{W: 9, H: 18},
+			csiOK:     true,
+			wantPx:    cellPx{W: 18, H: 36},
+			wantScale: 1,
+			wantOK:    true,
+		},
+		{
+			name:      "2-field point ReportCellSize and pixel CSI 16t promote point winsize",
+			winPx:     cellPx{W: 9, H: 18},
+			winOK:     true,
+			report:    reportCellSize{W: 9, H: 18},
+			reportOK:  true,
+			csiPx:     cellPx{W: 18, H: 36},
+			csiOK:     true,
+			wantPx:    cellPx{W: 18, H: 36},
+			wantScale: 2,
+			wantOK:    true,
+		},
+		{
+			name:      "pixel winsize wins over point 2-field ReportCellSize",
+			winPx:     cellPx{W: 18, H: 36},
+			winOK:     true,
+			report:    reportCellSize{W: 9, H: 18},
+			reportOK:  true,
+			wantPx:    cellPx{W: 18, H: 36},
+			wantScale: 1,
+			wantOK:    true,
+		},
+		{
+			name:      "pixel CSI 16t promotes point winsize without ReportCellSize",
+			winPx:     cellPx{W: 8, H: 16},
+			winOK:     true,
+			csiPx:     cellPx{W: 16, H: 32},
+			csiOK:     true,
+			wantPx:    cellPx{W: 16, H: 32},
+			wantScale: 2,
+			wantOK:    true,
+		},
+		{
+			name:      "pixel winsize kept over point CSI 16t without ReportCellSize",
+			winPx:     cellPx{W: 16, H: 32},
+			winOK:     true,
+			csiPx:     cellPx{W: 8, H: 16},
+			csiOK:     true,
+			wantPx:    cellPx{W: 16, H: 32},
+			wantScale: 1,
+			wantOK:    true,
+		},
+		{
+			name:      "Linux fractional-cell rounding keeps winsize without scale mismatch",
+			winPx:     cellPx{W: 9, H: 17},
+			winOK:     true,
+			csiPx:     cellPx{W: 8, H: 16},
+			csiOK:     true,
+			wantPx:    cellPx{W: 9, H: 17},
+			wantScale: 1,
+			wantOK:    true,
+		},
+		{
+			name:      "non-uniform contradiction falls back to probe and disables winsize",
+			winPx:     cellPx{W: 8, H: 16},
+			winOK:     true,
+			csiPx:     cellPx{W: 16, H: 16},
+			csiOK:     true,
+			wantPx:    cellPx{W: 16, H: 16},
+			wantScale: -1,
+			wantOK:    true,
+		},
+		{
+			name:   "all sources absent",
+			wantOK: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			px, scale, ok := reconcileCellPixels(c.winPx, c.winOK, c.report, c.reportOK, c.csiPx, c.csiOK)
+			if ok != c.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, c.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if px != c.wantPx {
+				t.Fatalf("px = %+v, want %+v", px, c.wantPx)
+			}
+			if math.Abs(scale-c.wantScale) > 1e-9 {
+				t.Fatalf("winScale = %v, want %v", scale, c.wantScale)
+			}
+		})
+	}
+}
+
+// TestScaleWinsizeCellPx catches resize-time regression back to CSS points on
+// Retina displays or acceptance of untrusted/out-of-bounds scaled winsize pairs.
+func TestScaleWinsizeCellPx(t *testing.T) {
+	cases := []struct {
+		name      string
+		derived   cellPx
+		derivedOK bool
+		winScale  float64
+		wantPx    cellPx
+		wantOK    bool
+	}{
+		{"zero scale passes through", cellPx{W: 9, H: 18}, true, 0, cellPx{W: 9, H: 18}, true},
+		{"unit scale passes through", cellPx{W: 9, H: 18}, true, 1, cellPx{W: 9, H: 18}, true},
+		{"Retina 2x scales zoomed resize", cellPx{W: 10, H: 20}, true, 2, cellPx{W: 20, H: 40}, true},
+		{"scaled pair out of bounds rejected", cellPx{W: 20, H: 40}, true, 2, cellPx{}, false},
+		{"negative scale ignores winsize", cellPx{W: 10, H: 20}, true, -1, cellPx{}, false},
+		{"failed derivation stays false", cellPx{}, false, 2, cellPx{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := scaleWinsizeCellPx(c.derived, c.derivedOK, c.winScale)
+			if ok != c.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, c.wantOK)
+			}
+			if ok && got != c.wantPx {
+				t.Fatalf("px = %+v, want %+v", got, c.wantPx)
+			}
+		})
+	}
+
+	// Verify resize integration preserves 2x scaling when the font size changes.
+	scaled, scaledOK := scaleWinsizeCellPx(cellPx{W: 10, H: 20}, true, 2)
+	next, changed := resizeCellPx(false, cellPx{W: 18, H: 36}, scaled, scaledOK)
+	if !changed || next != (cellPx{W: 20, H: 40}) {
+		t.Fatalf("resizeCellPx = (%+v, %v), want ({20 40}, true)", next, changed)
 	}
 }
