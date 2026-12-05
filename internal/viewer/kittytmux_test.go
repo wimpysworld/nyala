@@ -273,7 +273,8 @@ func TestTmuxKittyPIDScopedIDsAndCleanup(t *testing.T) {
 	st.kittyTmuxPaint = pA
 
 	var out bytes.Buffer
-	tty := &tmuxKittyTTY{tty: &out, deletes: pA.deletes}
+	fw := &partialFailWriter{w: &out}
+	tty := &tmuxKittyTTY{tty: fw, deletes: pA.deletes}
 	ctl := &control{pending: make(chan captureConfig, 1)}
 	s := &streamSession{st: &st, tty: tty, ctl: ctl}
 
@@ -299,7 +300,7 @@ func TestTmuxKittyPIDScopedIDsAndCleanup(t *testing.T) {
 	s.cycleBackend(false)
 	assertOnlyOwnDeletes(t, out.String()[switchStart:], 2)
 
-	// Switch back, paint one frame, then simulate a mid-stream error/exit teardown.
+	// Switch back and paint one frame so the resize reset has live IDs to clear.
 	s.cycleBackend(false)
 	if _, err := s.assemble(&buf, frame); err != nil {
 		t.Fatal(err)
@@ -318,16 +319,36 @@ func TestTmuxKittyPIDScopedIDsAndCleanup(t *testing.T) {
 	}
 	assertOnlyOwnDeletes(t, out.String()[resizeStart:], 2)
 
-	// Paint again so mid-stream error teardown must delete pidA's IDs on finish.
+	// A partial frame write that fails mid-stream must still mark Kitty painted
+	// so teardown deletes pidA's IDs on finish.
 	if _, err := s.assemble(&buf, frame); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeTerminal(tty, buf.Bytes(), s.assembledTmuxKitty); err != nil {
-		t.Fatal(err)
+	midStreamErr := errors.New("mid-stream write failed")
+	fw.failNext = 16
+	fw.err = midStreamErr
+	if n, err := writeTerminal(tty, buf.Bytes(), s.assembledTmuxKitty); n == 0 || !errors.Is(err, midStreamErr) {
+		t.Fatalf("mid-stream write = (%d, %v), want partial write with %v", n, err, midStreamErr)
 	}
 	exitStart := out.Len()
 	tty.finish("restore")
 	assertOnlyOwnDeletes(t, out.String()[exitStart:], 2)
+}
+
+type partialFailWriter struct {
+	w        io.Writer
+	failNext int
+	err      error
+}
+
+func (f *partialFailWriter) Write(p []byte) (int, error) {
+	if f.failNext > 0 {
+		n := min(f.failNext, len(p))
+		f.failNext = 0
+		written, _ := f.w.Write(p[:n])
+		return written, f.err
+	}
+	return f.w.Write(p)
 }
 
 type syncBuffer struct {
