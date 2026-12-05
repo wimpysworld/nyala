@@ -132,6 +132,20 @@ get:function(){return pagePrevented;}
 }
 var cd=e&&e.clipboardData;
 if(cd){
+// Capture plain text written by earlier window capture listeners before
+// clearing the event DataTransfer so Chromium does not write it to the host clipboard.
+try{
+if(typeof cd.getData==='function'){
+var existing=cd.getData('text/plain');
+if(typeof existing==='string'&&existing!==''){
+setDataCalled=true;
+recordText(existing);
+}
+}
+}catch(err){}
+try{
+if(typeof cd.clearData==='function')cd.clearData();
+}catch(err){}
 try{
 Object.defineProperty(cd,'setData',{
 configurable:true,

@@ -209,6 +209,7 @@ func TestLiveSelectionCopyCustomEditors(t *testing.T) {
 <div id="async-text" tabindex="0">async writeText editor</div>
 <div id="async-item" tabindex="0">async write ClipboardItem editor</div>
 <div id="refuse" tabindex="0">copy blocked editor</div>
+<div id="early-capture" tabindex="0">early capture editor</div>
 <input id="sentinel" value="SENTINEL">
 <div id="stop-prop" tabindex="0">stop-prop-payload</div>
 <input id="paste-probe">
@@ -252,6 +253,13 @@ document.getElementById('async-item').addEventListener('copy', function(e) {
 document.getElementById('refuse').addEventListener('copy', function(e) {
 	e.preventDefault();
 });
+
+window.addEventListener('copy', function(e) {
+	if (document.activeElement && document.activeElement.id === 'early-capture') {
+		e.clipboardData.setData('text/plain', 'early-capture-payload');
+		e.preventDefault();
+	}
+}, true);
 
 window.stopPropDefaultPrevented = null;
 document.getElementById('stop-prop').addEventListener('copy', function(e) {
@@ -346,6 +354,29 @@ window.__selectShadow = function() {
 		}
 		if got := evalString(t, ctx, "document.getElementById('paste-probe').value"); got != "SENTINEL" {
 			t.Fatalf("host clipboard after stopPropagation copy = %q, want %q", got, "SENTINEL")
+		}
+	})
+
+	t.Run("earlier window capture listener setData", func(t *testing.T) {
+		evalVoid(t, ctx, "(() => { const s=document.getElementById('sentinel'); s.focus(); s.select(); })()")
+		if err := chromedp.Run(ctx, chromedp.ActionFunc(dispatchCopyCommand)); err != nil {
+			t.Fatalf("seed sentinel clipboard: %v", err)
+		}
+		evalVoid(t, ctx, "window.getSelection().removeAllRanges(); document.getElementById('early-capture').focus()")
+		if res := e.Selection(); res != (SelectionResult{Text: "early-capture-payload"}) {
+			t.Fatalf("Selection() = %+v, want Text=%q", res, "early-capture-payload")
+		}
+		evalVoid(t, ctx, "(() => { const p=document.getElementById('paste-probe'); p.value=''; p.focus(); })()")
+		if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+			if err := input.DispatchKeyEvent(input.KeyRawDown).WithCommands([]string{"Paste"}).Do(c); err != nil {
+				return err
+			}
+			return input.DispatchKeyEvent(input.KeyUp).Do(c)
+		})); err != nil {
+			t.Fatalf("paste sentinel clipboard: %v", err)
+		}
+		if got := evalString(t, ctx, "document.getElementById('paste-probe').value"); got != "SENTINEL" {
+			t.Fatalf("host clipboard after earlier window capture copy = %q, want %q", got, "SENTINEL")
 		}
 	})
 
