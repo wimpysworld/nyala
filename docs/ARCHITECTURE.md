@@ -573,11 +573,11 @@ opacity, multiplied up the ancestor chain, falls below `hiddenOpacityEps`
 (0.05), and any per-line rect under a quarter cell high. The occlusion cull
 hit-tests each run's line box at its start, centre, and end with
 `document.elementFromPoint`, and drops the run only when every sample that hit
-an element is covered by a different element whose background reaches
-`opaqueCoverAlpha` (224, about 88% opacity), so
+an element is covered by a different element whose effective cover alpha
+(background alpha composited with CSS `opacity` below the lowest common
+ancestor) reaches `opaqueCoverAlpha` (224, about 88% opacity), so
 a partly covered line keeps all its text. A sample outside the viewport returns
-no element and counts as no evidence rather than as uncovered. The cull
-composites backgrounds only below the lowest common ancestor. An occluding
+no element and counts as no evidence rather than as uncovered. An occluding
 `pointer-events: none` element bleeds through, the safe polarity for a text
 browser: showing text under a decorative overlay beats hiding text that is
 visible.
@@ -594,9 +594,9 @@ of text.
 The second is what those elements cover, which the walk reports as
 viewport-anchored boxes beside the runs. A box is a `position: fixed` ancestor of
 text the walk kept, carrying its screen rect from `getBoundingClientRect` and a
-flag set when its own background reaches `opaqueCoverAlpha` (224, about 88%
-opacity). The composite stops at the
-element's parent on purpose: walking further would reach the opaque `body`
+flag set when its own background alpha, scaled by effective CSS `opacity` up
+the ancestor chain, reaches `opaqueCoverAlpha` (224, about 88% opacity). Ancestor
+backgrounds are excluded on purpose: walking further would reach the opaque `body`
 nearly every page carries and read a transparent bar as a cover, culling text
 the reader can see. A transparent wrapper around an opaque bar therefore reads
 non-opaque, so the coverage cull misses a real cover for one refresh window

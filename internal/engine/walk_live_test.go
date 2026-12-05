@@ -545,18 +545,25 @@ func TestLiveTransparentFixedBoxIsNotOpaque(t *testing.T) {
 }
 
 // nearOpaqueBannerTestPage models PeerTube's rgba(0, 0, 0, 0.9) position:fixed
-// banner (alpha 230) over flow text, plus an rgba(0, 0, 0, 0.3) translucent scrim
-// control (alpha 77). In the banner, "Friendly Reminder:" ends at col 18 and
-// "the sharing system" starts at col 19; "Blender Open Movies" at col 3 puts its
-// 'v' at col 18 so an unculled run bleeds into the trimmed inter-node space.
-// "36:57" at col 57 overlaps the banner's "OK" button at col 60 so an unculled run
-// collides as "36:5OK". The scrim at top 96 carries its own label on row 6 and
-// covers "scrimcontrol" on row 7; its alpha sits below the near-opaque threshold,
-// so "scrimcontrol" must survive and the scrim box must stay non-opaque.
+// banner (alpha 230) over flow text, an rgba(0, 0, 0, 0.3) translucent scrim
+// control (alpha 77), and a solid rgb(0, 0, 0) position:fixed banner inside an
+// opacity: 0.3 ancestor (effective alpha 77). In the near-opaque banner,
+// "Friendly Reminder:" ends at col 18 and "the sharing system" starts at col 19;
+// "Blender Open Movies" at col 3 puts its 'v' at col 18 so an unculled run bleeds
+// into the trimmed inter-node space. "36:57" at col 57 overlaps the banner's "OK"
+// button at col 60 so an unculled run collides as "36:5OK". The scrim at top 96
+// covers "scrimcontrol" on row 7, and the opacity-dimmed banner at top 176 covers
+// "underdimmed" on row 12; both sit below the near-opaque threshold once CSS
+// opacity is applied, so both underlying runs must survive and both boxes must
+// stay non-opaque.
 const nearOpaqueBannerTestPage = "data:text/html," +
 	"<html><body style='margin:0'>" +
 	"<div style='position:absolute;top:112px;left:16px'>scrimcontrol</div>" +
 	"<div style='position:fixed;top:96px;left:0;width:480px;height:48px;background:rgba(0,0,0,0.3);color:rgb(255,255,255);z-index:10'>scrimlabel</div>" +
+	"<div style='position:absolute;top:192px;left:16px'>underdimmed</div>" +
+	"<div style='position:relative;opacity:0.3;z-index:15'>" +
+	"<div style='position:fixed;top:176px;left:0;width:480px;height:48px;background:rgb(0,0,0);color:rgb(255,255,255)'>dimmedlabel</div>" +
+	"</div>" +
 	"<div style='position:absolute;top:320px;left:24px'>Blender Open Movies</div>" +
 	"<div style='position:absolute;top:320px;left:456px'>36:57</div>" +
 	"<div style='position:fixed;top:320px;left:0;width:960px;height:64px;background:rgba(0,0,0,0.9);color:rgb(255,255,255);z-index:20'>" +
@@ -567,7 +574,8 @@ const nearOpaqueBannerTestPage = "data:text/html," +
 // TestLiveNearOpaqueBannerCullsUnderlyingText verifies that a near-opaque
 // position:fixed banner (rgba(0, 0, 0, 0.9), alpha 230) culls underlying text runs
 // in coveredAt and reports Opaque: true in collectFixed for compose-time scroll
-// shifts, while a translucent rgba(0, 0, 0, 0.3) scrim remains non-occluding.
+// shifts, while both a translucent rgba(0, 0, 0, 0.3) scrim and a solid banner
+// dimmed by ancestor CSS opacity: 0.3 remain non-occluding.
 //
 // The live tag keeps it off `just test` and CI; run it with `just live`.
 func TestLiveNearOpaqueBannerCullsUnderlyingText(t *testing.T) {
@@ -586,14 +594,14 @@ func TestLiveNearOpaqueBannerCullsUnderlyingText(t *testing.T) {
 	if strings.Contains(all, "36:57") {
 		t.Errorf("duration badge behind near-opaque banner leaked into runs:\n%s", all)
 	}
-	for _, want := range []string{"Friendly Reminder:", "the sharing system", "OK", "scrimcontrol"} {
+	for _, want := range []string{"Friendly Reminder:", "the sharing system", "OK", "scrimcontrol", "underdimmed"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("expected visible text %q was dropped; runs:\n%s", want, all)
 		}
 	}
 
-	if len(res.Fixed) != 2 {
-		t.Fatalf("fixed boxes = %d, want the scrim and the banner: %+v", len(res.Fixed), res.Fixed)
+	if len(res.Fixed) != 3 {
+		t.Fatalf("fixed boxes = %d, want the scrim, dimmed banner, and near-opaque banner: %+v", len(res.Fixed), res.Fixed)
 	}
 	const tolerance = 0.5
 	boxAtTop := func(top float64) walkFixedBox {
@@ -606,9 +614,12 @@ func TestLiveNearOpaqueBannerCullsUnderlyingText(t *testing.T) {
 		t.Fatalf("no fixed box with top %.0f: %+v", top, res.Fixed)
 		return walkFixedBox{}
 	}
-	scrim, banner := boxAtTop(96), boxAtTop(320)
+	scrim, dimmed, banner := boxAtTop(96), boxAtTop(176), boxAtTop(320)
 	if scrim.Opaque {
 		t.Error("translucent rgba(0,0,0,0.3) scrim reported opaque, want false")
+	}
+	if dimmed.Opaque {
+		t.Error("solid banner inside opacity:0.3 ancestor reported opaque, want false")
 	}
 	if !banner.Opaque {
 		t.Error("near-opaque rgba(0,0,0,0.9) banner reported non-opaque, want true")
@@ -618,6 +629,9 @@ func TestLiveNearOpaqueBannerCullsUnderlyingText(t *testing.T) {
 	flow := []render.GlyphRun{{Col: 3, Row: 22, Text: "flowtext", X: 24, Y: 352, W: 64, H: 16}}
 	if culled := shiftRunsToBitmapScroll(flow, res.Fixed, 16, 0, cellCSSH, rows); len(culled) != 0 {
 		t.Errorf("flow runs shifted under near-opaque banner = %d, want 0", len(culled))
+	}
+	if underDimmed := shiftRunsToBitmapScroll(flow, res.Fixed, 160, 0, cellCSSH, rows); len(underDimmed) != 1 {
+		t.Errorf("flow runs shifted under opacity-dimmed banner = %d, want 1", len(underDimmed))
 	}
 	if underScrim := shiftRunsToBitmapScroll(flow, res.Fixed, 240, 0, cellCSSH, rows); len(underScrim) != 1 {
 		t.Errorf("flow runs shifted under translucent scrim = %d, want 1", len(underScrim))
