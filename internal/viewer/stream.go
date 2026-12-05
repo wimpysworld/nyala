@@ -2289,13 +2289,12 @@ func (s *streamSession) handleTabChange(fromEvent bool) bool {
 		return false
 	}
 	if ts.Count != s.lastTabCount || ts.Active != s.lastActiveTabIdx {
+		prevCount := s.lastTabCount
 		s.lastTabCount = ts.Count
 		s.lastActiveTabIdx = ts.Active
-		if s.barMode == barModeMenu {
-			hasTabs, tabCount := s.tabMenuState()
-			if n := len(barCommands(s.fpsBadgeShown(), hasTabs, tabCount)); n > 0 && s.menuSel >= n {
-				s.menuSel = n - 1
-			}
+		if s.barMode == barModeMenu && (prevCount == 0 || (prevCount > 1) != (ts.Count > 1)) {
+			// Reset rather than clamp so losing multi-tab commands never retargets menuSel to Quit.
+			s.menuSel = 0
 		}
 		s.repaintBar()
 	}
