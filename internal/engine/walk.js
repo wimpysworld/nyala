@@ -158,7 +158,7 @@ if(rc.width<=0||rc.height<=0)return;
 // read a transparent bar as a cover, which culls text the reader can see. A
 // transparent wrapper around an opaque bar reads non-opaque instead: the cull
 // then misses a real cover for one refresh window, the safe polarity.
-fixed.push({l:rc.left,t:rc.top,r:rc.right,b:rc.bottom,o:bgOf(el,el.parentElement).a>=255});
+fixed.push({l:rc.left,t:rc.top,r:rc.right,b:rc.bottom,o:bgOf(el,el.parentElement).a>=config.opaqueCoverAlpha});
 }
 
 function lca(a,b){
@@ -169,7 +169,7 @@ return null;
 function coveredAt(el,x,y){
 var top=document.elementFromPoint(x,y);if(!top)return null;
 if(top===el||el.contains(top)||top.contains(el))return false;
-return bgOf(top,lca(top,el)).a>=255;
+return bgOf(top,lca(top,el)).a>=config.opaqueCoverAlpha;
 }
 
 // Sampling the line box's start, centre, and end keeps a partly covered run

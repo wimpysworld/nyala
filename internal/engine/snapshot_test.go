@@ -356,7 +356,7 @@ func TestBuildTextWalkScriptContents(t *testing.T) {
 		{"occlusion null sample is no evidence", "if(cov===null)continue;"},
 		{"occlusion keeps a run with any uncovered sample", "if(!cov)return false;"},
 		{"occlusion LCA helper", "function lca(a,b){"},
-		{"LCA-bounded background composite", "return bgOf(top,lca(top,el)).a>=255;"},
+		{"LCA-bounded background composite", "return bgOf(top,lca(top,el)).a>=config.opaqueCoverAlpha;"},
 		{"bounded composite loop stop", "for(var a=el;a&&a!==stop;a=a.parentElement){"},
 		{"bounded composite skips document fallback", "if(cov<0.999&&!stop){"},
 		{"1px overflow-hidden drop", "s.overflow==='hidden'&&parseFloat(s.width)<=1&&parseFloat(s.height)<=1"},
@@ -370,7 +370,7 @@ func TestBuildTextWalkScriptContents(t *testing.T) {
 		{"fixed ancestor counted once", "if(anchorCache.has(a)){anchored=anchorCache.get(a);break;}"},
 		{"fixed-box negative z-index skip", "if(!isNaN(z)&&z<0)return;"},
 		{"fixed-box degenerate rect skip", "if(rc.width<=0||rc.height<=0)return;"},
-		{"fixed-box opaque flag stops at the parent", "o:bgOf(el,el.parentElement).a>=255"},
+		{"fixed-box opaque flag stops at the parent", "o:bgOf(el,el.parentElement).a>=config.opaqueCoverAlpha"},
 		{"fixed boxes ride the json envelope", "fixed:fixed}"},
 		{"three-state stacking participation", "var STACK_NONE=0,STACK_PSEUDO=1,STACK_REAL=2;"},
 		{"positioned at z-index auto is a pseudo level", "return positioned?STACK_PSEUDO:STACK_NONE;"},
@@ -427,6 +427,7 @@ func TestBuildTextWalkScriptEncodesConfiguration(t *testing.T) {
 		CellWidth:          8.125,
 		CellHeight:         16.25,
 		OpacityThreshold:   0.05,
+		OpaqueCoverAlpha:   opaqueCoverAlpha,
 		GenerationProperty: `x");globalThis.injected=true;//<`,
 	}
 	script := buildTextWalkScriptFromConfig(config)
