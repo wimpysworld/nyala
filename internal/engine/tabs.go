@@ -319,6 +319,27 @@ func (e *ChromiumEngine) TabState() TabState {
 	return state
 }
 
+// TabSummary returns the active tab's target ID, its zero-based index (-1 when
+// no tabs exist), and the number of owned tabs. It takes only the state lock,
+// allocates nothing, and never waits on Chromium.
+func (e *ChromiumEngine) TabSummary() (activeID string, activeIndex, count int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	count = len(e.tabs)
+	if count == 0 {
+		return "", -1, 0
+	}
+	activeIndex = -1
+	for i, tab := range e.tabs {
+		if tab.id == e.activeTabID {
+			activeIndex = i
+			activeID = string(tab.id)
+			break
+		}
+	}
+	return activeID, activeIndex, count
+}
+
 // TabEvents returns a notification channel poked whenever owned tabs are
 // created, adopted, switched, closed, destroyed, or update their metadata.
 func (e *ChromiumEngine) TabEvents() <-chan struct{} {

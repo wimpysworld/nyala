@@ -139,29 +139,6 @@ type FindState struct {
 	Failed  bool
 }
 
-// TabInfo describes one browser tab owned by the engine, mirroring the
-// engine's snapshot so the viewer never imports the engine package.
-type TabInfo struct {
-	// ID is the target identifier for this tab.
-	ID string
-	// Title is the last recorded page title, empty when unset.
-	Title string
-	// URL is the last committed main-frame URL, falling back to the launch URL.
-	URL string
-}
-
-// TabState is a snapshot of the tabs owned by the engine and which tab is
-// active. Active is the zero-based index of the active tab, or -1 when no tabs
-// exist.
-type TabState struct {
-	// Active is the zero-based index of the active tab, or -1 when no tabs exist.
-	Active int
-	// Count is the number of owned tabs.
-	Count int
-	// Tabs lists the owned tabs in stable display order.
-	Tabs []TabInfo
-}
-
 // NavAction identifies one page navigation request the viewer forwards over
 // the Engine seam. The viewer holds no URL state: the engine recorded the
 // launch URL at Navigate and owns the navigation path.
@@ -913,10 +890,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 	var tabEvents <-chan struct{}
 	if tc, ok := s.tabController(); ok {
 		tabEvents = tc.TabEvents()
-		ts := tc.TabState()
-		s.lastActiveTabID = activeTabID(ts)
-		s.lastActiveTabIdx = ts.Active
-		s.lastTabCount = ts.Count
+		s.lastActiveTabID, s.lastActiveTabIdx, s.lastTabCount = tc.TabSummary()
 	}
 	s.resetWritePressure()
 	// Heartbeat the bar's fps segment so an idle page decays it to a live 0
@@ -2231,7 +2205,8 @@ func (s *streamSession) tabMenuState() (hasTabs bool, tabCount int) {
 	if !ok {
 		return false, 0
 	}
-	return true, tc.TabState().Count
+	_, _, count := tc.TabSummary()
+	return true, count
 }
 
 // tabIndicator returns the single-row bottom-bar tab badge ([active/count])
@@ -2242,28 +2217,21 @@ func (s *streamSession) tabIndicator() string {
 	if !ok {
 		return ""
 	}
-	ts := tc.TabState()
-	if ts.Count <= 1 {
+	_, active, count := tc.TabSummary()
+	if count <= 1 {
 		return ""
 	}
-	active := ts.Active + 1
-	if active < 1 {
-		active = 1
+	pos := active + 1
+	if pos < 1 {
+		pos = 1
 	}
-	if active > ts.Count {
-		active = ts.Count
+	if pos > count {
+		pos = count
 	}
-	return fmt.Sprintf("[%d/%d]", active, ts.Count)
+	return fmt.Sprintf("[%d/%d]", pos, count)
 }
 
-func activeTabID(ts TabState) string {
-	if ts.Active < 0 || ts.Active >= len(ts.Tabs) {
-		return ""
-	}
-	return ts.Tabs[ts.Active].ID
-}
-
-// handleTabChange reconciles the viewer with the engine's current tab snapshot.
+// handleTabChange reconciles the viewer with the engine's current tab summary.
 // When the active tab changed, it resets per-tab terminal and backend state and
 // returns true so the loop can drop any stale pending frame. When called from
 // tabEvents with an unchanged active tab, it refreshes the bar when count or
@@ -2273,26 +2241,25 @@ func (s *streamSession) handleTabChange(fromEvent bool) bool {
 	if !ok {
 		return false
 	}
-	ts := tc.TabState()
-	if ts.Count == 0 {
+	activeID, activeIdx, count := tc.TabSummary()
+	if count == 0 {
 		return false
 	}
-	activeID := activeTabID(ts)
 	if activeID != "" && activeID != s.lastActiveTabID {
 		s.lastActiveTabID = activeID
-		s.lastActiveTabIdx = ts.Active
-		s.lastTabCount = ts.Count
+		s.lastActiveTabIdx = activeIdx
+		s.lastTabCount = count
 		s.applyTabSwitch()
 		return true
 	}
 	if !fromEvent {
 		return false
 	}
-	if ts.Count != s.lastTabCount || ts.Active != s.lastActiveTabIdx {
+	if count != s.lastTabCount || activeIdx != s.lastActiveTabIdx {
 		prevCount := s.lastTabCount
-		s.lastTabCount = ts.Count
-		s.lastActiveTabIdx = ts.Active
-		if s.barMode == barModeMenu && (prevCount == 0 || (prevCount > 1) != (ts.Count > 1)) {
+		s.lastTabCount = count
+		s.lastActiveTabIdx = activeIdx
+		if s.barMode == barModeMenu && (prevCount == 0 || (prevCount > 1) != (count > 1)) {
 			// Reset rather than clamp so losing multi-tab commands never retargets menuSel to Quit.
 			s.menuSel = 0
 		}
@@ -2361,7 +2328,7 @@ func (s *streamSession) closeTab() bool {
 	if !ok {
 		return false
 	}
-	if tc.TabState().Count <= 1 {
+	if _, _, count := tc.TabSummary(); count <= 1 {
 		return true
 	}
 	if s.keySender != nil {
@@ -2375,7 +2342,10 @@ func (s *streamSession) closeTab() bool {
 // switchTab moves active focus by delta tabs through the serialised input worker.
 func (s *streamSession) switchTab(delta int) {
 	tc, ok := s.tabController()
-	if !ok || delta == 0 || tc.TabState().Count <= 1 {
+	if !ok || delta == 0 {
+		return
+	}
+	if _, _, count := tc.TabSummary(); count <= 1 {
 		return
 	}
 	if s.keySender != nil {
@@ -2895,8 +2865,9 @@ type webGLReporter interface {
 // type-asserts the Engine against it, so the Engine seam and all fakes stay
 // unchanged.
 type tabController interface {
-	// TabState returns a snapshot of the owned tabs and which one is active.
-	TabState() TabState
+	// TabSummary returns the active tab's ID, its zero-based index (-1 when no
+	// tabs exist), and the number of owned tabs without copying tab metadata.
+	TabSummary() (activeID string, activeIndex, count int)
 	// TabEvents returns a notification channel signalled on tab changes.
 	TabEvents() <-chan struct{}
 	// NewTab opens a new owned tab navigated to url and switches to it.

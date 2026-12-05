@@ -1030,6 +1030,26 @@ func TestCurrentURLStripsControls(t *testing.T) {
 	}
 }
 
+// TabInfo describes one browser tab in multi-tab viewer tests.
+type TabInfo struct {
+	// ID is the target identifier for this tab.
+	ID string
+	// Title is the last recorded page title, empty when unset.
+	Title string
+	// URL is the last committed main-frame URL, falling back to the launch URL.
+	URL string
+}
+
+// TabState holds a multi-tab test fixture snapshot for tabTestEngine.
+type TabState struct {
+	// Active is the zero-based index of the active tab, or -1 when no tabs exist.
+	Active int
+	// Count is the number of owned tabs.
+	Count int
+	// Tabs lists the owned tabs in stable display order.
+	Tabs []TabInfo
+}
+
 type tabTestEngine struct {
 	streamTestEngine
 	state    TabState
@@ -1039,7 +1059,12 @@ type tabTestEngine struct {
 	switches []int
 }
 
-func (e *tabTestEngine) TabState() TabState         { return e.state }
+func (e *tabTestEngine) TabSummary() (activeID string, activeIndex, count int) {
+	if e.state.Active >= 0 && e.state.Active < len(e.state.Tabs) {
+		activeID = e.state.Tabs[e.state.Active].ID
+	}
+	return activeID, e.state.Active, e.state.Count
+}
 func (e *tabTestEngine) TabEvents() <-chan struct{} { return e.events }
 func (e *tabTestEngine) NewTab(string) error        { e.newTabs++; return nil }
 func (e *tabTestEngine) CloseTab() error            { e.closes++; return nil }
