@@ -1,0 +1,131 @@
+package iterm2interop
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"testing"
+)
+
+func testPNG(t *testing.T) (*image.RGBA, []byte, string) {
+	t.Helper()
+	src := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	src.SetRGBA(0, 0, color.RGBA{R: 255, A: 255})
+	src.SetRGBA(1, 0, color.RGBA{G: 255, A: 255})
+	src.SetRGBA(0, 1, color.RGBA{B: 255, A: 255})
+	src.SetRGBA(1, 1, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatalf("encode test PNG: %v", err)
+	}
+	raw := buf.Bytes()
+	return src, raw, base64.StdEncoding.EncodeToString(raw)
+}
+
+func TestDecodeValidation(t *testing.T) {
+	src, pngRaw, pngB64 := testPNG(t)
+
+	t.Run("valid ST terminator", func(t *testing.T) {
+		stream := []byte("\x1b]0;ignored title\x1b\\\x1b]1337;File=inline=1;width=auto;height=16px:" + pngB64 + "\x1b\\")
+		term, err := Decode(stream)
+		if err != nil {
+			t.Fatalf("Decode(valid ST) error = %v", err)
+		}
+		if len(term.Placements) != 1 || term.Visible != &term.Placements[0] {
+			t.Fatalf("placements = %d, visible = %v, want 1 visible placement", len(term.Placements), term.Visible != nil)
+		}
+		p := term.Placements[0]
+		if p.Terminator != "\x1b\\" {
+			t.Errorf("Terminator = %q, want %q", p.Terminator, "\x1b\\")
+		}
+		if p.Format != "png" || !p.Inline || !p.PreserveAspectRatio || p.DeclaredSize != -1 {
+			t.Errorf("metadata = (format=%q inline=%v preserve=%v size=%d), want (format=\"png\" inline=true preserve=true size=-1)",
+				p.Format, p.Inline, p.PreserveAspectRatio, p.DeclaredSize)
+		}
+		if p.Row != 1 || p.Col != 1 || p.Cols != 0 || p.Rows != 0 {
+			t.Errorf("geometry = (row=%d col=%d cols=%d rows=%d), want (1 1 0 0)",
+				p.Row, p.Col, p.Cols, p.Rows)
+		}
+		if p.Width != 2 || p.Height != 2 || !bytes.Equal(p.Payload, pngRaw) || !bytes.Equal(p.Image.Pix, src.Pix) {
+			t.Errorf("decoded image mismatch: got %dx%d (%d raw bytes)", p.Width, p.Height, len(p.Payload))
+		}
+	})
+
+	rejectCases := []struct {
+		name   string
+		stream string
+	}{
+		{
+			name:   "missing inline=1",
+			stream: "\x1b]1337;File=width=10:" + pngB64 + "\x07",
+		},
+		{
+			name:   "inline=0",
+			stream: "\x1b]1337;File=inline=0:" + pngB64 + "\x07",
+		},
+		{
+			name:   "mismatched size",
+			stream: fmt.Sprintf("\x1b]1337;File=inline=1;size=%d:%s\x07", len(pngRaw)+1, pngB64),
+		},
+		{
+			name:   "duplicate parameter key",
+			stream: "\x1b]1337;File=inline=1;inline=1:" + pngB64 + "\x07",
+		},
+		{
+			name:   "empty parameter field",
+			stream: "\x1b]1337;File=inline=1;:" + pngB64 + "\x07",
+		},
+		{
+			name:   "non-strict base64 padding bits",
+			stream: "\x1b]1337;File=inline=1:QR==\x07",
+		},
+		{
+			name:   "base64 with embedded newline",
+			stream: "\x1b]1337;File=inline=1:" + pngB64[:4] + "\n" + pngB64[4:] + "\x07",
+		},
+		{
+			name:   "corrupt base64",
+			stream: "\x1b]1337;File=inline=1:not*base64!\x07",
+		},
+		{
+			name:   "empty payload",
+			stream: "\x1b]1337;File=inline=1;size=0:\x07",
+		},
+		{
+			name:   "unsupported image format",
+			stream: "\x1b]1337;File=inline=1:" + base64.StdEncoding.EncodeToString([]byte("GIF89a")) + "\x07",
+		},
+		{
+			name:   "corrupt PNG payload",
+			stream: "\x1b]1337;File=inline=1:" + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\ncorrupt")) + "\x07",
+		},
+		{
+			name:   "bare ESC inside OSC",
+			stream: "\x1b]1337;File=inline=1:\x1b[0m" + pngB64 + "\x07",
+		},
+		{
+			name:   "unterminated OSC",
+			stream: "\x1b]1337;File=inline=1:" + pngB64,
+		},
+		{
+			name:   "unterminated CSI",
+			stream: "\x1b[25;1",
+		},
+		{
+			name:   "standalone ESC",
+			stream: "\x1bX",
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Decode([]byte(tc.stream)); err == nil {
+				t.Fatalf("Decode(%s) succeeded, want error", tc.name)
+			}
+		})
+	}
+}

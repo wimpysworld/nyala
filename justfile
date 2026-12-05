@@ -155,11 +155,31 @@ diagnostics:
     set -uo pipefail
     fail=0
     run_leg() { printf '\n== %s ==\n' "$1"; shift; "$@" || fail=1; }
+    run_skip_aware_leg() {
+        local name log rc skipped
+        name="$1"
+        shift
+        printf '\n== %s ==\n' "$name"
+        if ! log="$(mktemp)"; then
+            fail=1
+            return 0
+        fi
+        "$@" -v 2>&1 | tee "$log" | grep -Ev '^=== (RUN|PAUSE|CONT)'
+        rc=${PIPESTATUS[0]}
+        skipped="$(grep -E '^[[:space:]]*--- SKIP: ' "$log" | sed -E 's/^[[:space:]]*--- SKIP: ([^ ]+).*/\1/' || true)"
+        rm -f -- "$log"
+        if [ -n "$skipped" ]; then
+            printf '%s: these tests skipped, which is not a pass:\n%s\n' "$name" "$skipped" >&2
+            rc=1
+        fi
+        [ "$rc" -eq 0 ] || fail=1
+    }
     sixel_found=0
     if command -v sixel2png >/dev/null 2>&1; then sixel_found=1; fi
     run_leg 'browser-free quality' go test -count=1 -tags diagnostics ./internal/harness/
     run_leg 'Block protocol interop' go test -count=1 -tags blockinterop ./internal/viewer/ -run '^TestBlockTerminalRoundTrip'
     run_leg 'Kitty protocol interop' go test -count=1 -tags kittyinterop ./internal/viewer/ -run '^TestKittyTerminalRoundTrip$'
+    run_skip_aware_leg 'iTerm2 protocol interop' go test -count=1 -tags iterm2interop ./internal/viewer/ -run '^TestITerm2TerminalRoundTrip$'
     if [ "$sixel_found" -eq 1 ]; then
         run_leg 'Sixel protocol interop' go test -count=1 -tags sixelinterop ./internal/render/sixel/ -run '^TestLibsixelRoundTrip$'
     else
@@ -188,6 +208,10 @@ block-interop:
 # Run the synthetic Kitty terminal protocol gate
 kitty-interop:
     @go test -count=1 -tags kittyinterop ./internal/viewer/ -run '^TestKittyTerminalRoundTrip$'
+
+# Run the synthetic iTerm2 terminal protocol gate
+iterm2-interop:
+    @go test -count=1 -tags iterm2interop ./internal/viewer/ -run '^TestITerm2TerminalRoundTrip$'
 
 # Run the synthetic Sixel terminal protocol gate
 sixel-interop:
