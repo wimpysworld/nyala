@@ -57,16 +57,16 @@ func historyTarget(current int64, urls []string, delta int) (int, bool) {
 
 // SendNav forwards one navigation request to the page through the same bounded
 // dispatch seam as keys and mouse events, so a wedged browser drops the
-// request instead of parking the caller. NavHome re-navigates to the engine's
-// held launch URL (recorded once by Navigate and never rewritten, so it is the
-// page Nyala was launched with) through the same raw Page.navigate path
-// startSession uses, and resets the held scroll offset because the new
-// document starts at the top. Reload and the history steps keep the held
-// offset: Chromium restores the scroll position for those itself, and the
+// request instead of parking the caller. NavHome navigates to the active tab's
+// launchURL when it is set and not "about:blank", and otherwise falls back to
+// the session launch URL recorded once by Navigate. It uses the same raw
+// Page.navigate path as startSession and resets the held scroll offset because
+// the new document starts at the top. Reload and the history steps keep the
+// held offset: Chromium restores the scroll position for those itself, and the
 // held offset only feeds crash recovery, which tolerates the same edge
 // clamping a scroll at a document boundary already causes. A dispatch failure
-// records the error load state through recordNavDispatchError, so the viewer
-// shows the failure instead of an indicator stuck at indeterminate.
+// records the error load state through recordNavDispatchErrorForTab, so the
+// viewer shows the failure instead of an indicator stuck at indeterminate.
 func (e *ChromiumEngine) SendNav(a NavAction) {
 	e.mu.Lock()
 	tab := e.activeTabLocked()
@@ -102,9 +102,10 @@ func (e *ChromiumEngine) SendNav(a NavAction) {
 // entry, through the same raw Page.navigate path and bounded dispatch timeout
 // NavHome uses, so a wedged browser drops the request instead of parking the
 // caller. It resets the held scroll offset because the new document starts at
-// the top. It never rewrites the held launch URL: NavHome permanently returns
-// to the page Nyala was launched with. A dispatch failure records the error
-// load state through recordNavDispatchError.
+// the top. It never rewrites the active tab's launchURL or the session launch
+// URL, so NavHome still returns to the tab's launchURL when set and not
+// "about:blank", or falls back to the session launch URL. A dispatch failure
+// records the error load state through recordNavDispatchErrorForTab.
 func (e *ChromiumEngine) OpenURL(url string) {
 	e.mu.Lock()
 	tab := e.activeTabLocked()
