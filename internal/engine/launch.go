@@ -826,6 +826,10 @@ func (e *ChromiumEngine) injectFontStylesheet(ctx context.Context) error {
 	e.mu.Lock()
 	e.fontForcingID = id
 	e.forcedCellW, e.forcedCellH = cellW, cellH
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.fontForcingID = id
+		tab.forcedCellW, tab.forcedCellH = cellW, cellH
+	}
 	e.mu.Unlock()
 	return nil
 }
@@ -915,10 +919,20 @@ func (e *ChromiumEngine) launchShared(cfg allocatorConfig) (context.Context, con
 					targetCancel()
 					closeSocket()
 				}
-				closeTarget := func(context.Context) error { return chromedp.Cancel(targetCtx) }
+				closeTarget := func(context.Context) error {
+					if targetCtx.Err() != nil {
+						return nil
+					}
+					return chromedp.Cancel(targetCtx)
+				}
 				terminate := func(ctx context.Context, pid int) error {
 					return terminateOwnedBrowser(ctx, pid, cfg.profileDir)
 				}
+				e.mu.Lock()
+				e.browserCtx = holder
+				e.browserCancel = closeSocket
+				e.initialTabCancel = targetCancel
+				e.mu.Unlock()
 				return targetCtx, cancel, sharedCloseOp(guard, closeTarget, terminate, closeSocket), nil
 			}
 			closeSocket()
@@ -1141,7 +1155,17 @@ func (e *ChromiumEngine) launchRemote(url string) (context.Context, context.Canc
 		targetCancel()
 		closeSocket()
 	}
-	closeTarget := func(context.Context) error { return chromedp.Cancel(targetCtx) }
+	closeTarget := func(context.Context) error {
+		if targetCtx.Err() != nil {
+			return nil
+		}
+		return chromedp.Cancel(targetCtx)
+	}
+	e.mu.Lock()
+	e.browserCtx = holder
+	e.browserCancel = closeSocket
+	e.initialTabCancel = targetCancel
+	e.mu.Unlock()
 	return targetCtx, cancel, remoteCloseOp(closeTarget, closeSocket), nil
 }
 
@@ -1196,10 +1220,11 @@ func (e *ChromiumEngine) launch(flag string) error {
 		return proxyErr
 	}
 	var (
-		ctx          context.Context
-		cancel       context.CancelFunc
-		closeBrowser func(context.Context) error
-		err          error
+		ctx           context.Context
+		cancel        context.CancelFunc
+		closeBrowser  func(context.Context) error
+		isPrivateRoot bool
+		err           error
 	)
 	// wrap names the remote endpoint on every session setup error after the
 	// attach, so a raw CDP failure never hides which browser refused it.
@@ -1233,6 +1258,7 @@ func (e *ChromiumEngine) launch(flag string) error {
 		}
 		if profileDir == "" {
 			ctx, cancel, closeBrowser = launchPrivate(cfg)
+			isPrivateRoot = true
 		} else if ctx, cancel, closeBrowser, err = e.launchShared(cfg); err != nil {
 			return wrap(err)
 		}
@@ -1241,6 +1267,15 @@ func (e *ChromiumEngine) launch(flag string) error {
 	e.ctx = ctx
 	e.closeBrowserOp = closeBrowser
 	e.cancel = cancel
+	if isPrivateRoot {
+		e.browserCtx = ctx
+		e.browserCancel = cancel
+		e.initialTabCancel = nil
+	}
+	browserCtx := e.browserCtx
+	targetCancel := e.initialTabCancel
+	e.initialTabCancel = nil
+	launchURL := e.url
 	e.mu.Unlock()
 	// Fetch the window id once per session so SetContentsSize can size the captured
 	// surface here and on every restart. GetWindowForTarget runs through chromedp.Run
@@ -1254,8 +1289,24 @@ func (e *ChromiumEngine) launch(flag string) error {
 		e.teardownSession()
 		return wrap(err)
 	}
+	var tabID target.ID
+	if tc := chromedp.FromContext(ctx); tc != nil && tc.Target != nil {
+		tabID = tc.Target.TargetID
+	}
+	if bc := chromedp.FromContext(browserCtx); bc != nil && bc.Browser != nil {
+		if err := target.SetDiscoverTargets(true).Do(cdp.WithExecutor(browserCtx, bc.Browser)); err != nil {
+			e.teardownSession()
+			return wrap(err)
+		}
+	}
+	tab0 := newTabEntry(ctx, tabID, "", targetCancel, isPrivateRoot, launchURL)
+	tab0.windowID = windowID
 	e.mu.Lock()
 	e.windowID = windowID
+	e.lifecycle = tab0.lifecycle
+	e.tabs = []*tabEntry{tab0}
+	e.tabByID = map[target.ID]*tabEntry{tabID: tab0}
+	e.activeTabID = tabID
 	e.mu.Unlock()
 	if err := enableLifecycle(ctx); err != nil {
 		e.teardownSession()
@@ -1282,6 +1333,7 @@ func (e *ChromiumEngine) launch(flag string) error {
 	}
 	e.mu.Lock()
 	e.sizedSurfaceW, e.sizedSurfaceH, e.sizedScale = surfW, surfH, z
+	tab0.sizedSurfaceW, tab0.sizedSurfaceH, tab0.sizedScale = surfW, surfH, z
 	e.mu.Unlock()
 	if err := enableProxyAuth(ctx, proxy); err != nil {
 		e.teardownSession()

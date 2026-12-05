@@ -57,22 +57,29 @@ func historyTarget(current int64, urls []string, delta int) (int, bool) {
 
 // SendNav forwards one navigation request to the page through the same bounded
 // dispatch seam as keys and mouse events, so a wedged browser drops the
-// request instead of parking the caller. NavHome re-navigates to the engine's
-// held launch URL (recorded once by Navigate and never rewritten, so it is the
-// page Nyala was launched with) through the same raw Page.navigate path
-// startSession uses, and resets the held scroll offset because the new
-// document starts at the top. Reload and the history steps keep the held
-// offset: Chromium restores the scroll position for those itself, and the
+// request instead of parking the caller. NavHome navigates to the active tab's
+// launchURL when it is set and not "about:blank", and otherwise falls back to
+// the session launch URL recorded once by Navigate. It uses the same raw
+// Page.navigate path as startSession and resets the held scroll offset because
+// the new document starts at the top. Reload and the history steps keep the
+// held offset: Chromium restores the scroll position for those itself, and the
 // held offset only feeds crash recovery, which tolerates the same edge
 // clamping a scroll at a document boundary already causes. A dispatch failure
-// records the error load state through recordNavDispatchError, so the viewer
-// shows the failure instead of an indicator stuck at indeterminate.
+// records the error load state through recordNavDispatchErrorForTab, so the
+// viewer shows the failure instead of an indicator stuck at indeterminate.
 func (e *ChromiumEngine) SendNav(a NavAction) {
 	e.mu.Lock()
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	url := e.url
+	if tab != nil && tab.launchURL != "" && tab.launchURL != "about:blank" {
+		url = tab.launchURL
+	}
 	if a == NavHome {
 		e.scrollX, e.scrollY, e.scrollYTarget = 0, 0, 0
+		if tab != nil {
+			tab.scrollX, tab.scrollY, tab.scrollYTarget = 0, 0, 0
+		}
 	}
 	e.mu.Unlock()
 	if ctx == nil {
@@ -82,12 +89,12 @@ func (e *ChromiumEngine) SendNav(a NavAction) {
 		runCtx, cancel := context.WithTimeout(ctx, inputDispatchTimeout)
 		defer cancel()
 		if _, _, _, err := e.runNavigate(runCtx, url); err != nil {
-			e.recordNavDispatchError()
+			e.recordNavDispatchErrorForTab(tab)
 		}
 		return
 	}
 	if err := e.runInput(ctx, navDispatchAction(a)); err != nil {
-		e.recordNavDispatchError()
+		e.recordNavDispatchErrorForTab(tab)
 	}
 }
 
@@ -95,13 +102,18 @@ func (e *ChromiumEngine) SendNav(a NavAction) {
 // entry, through the same raw Page.navigate path and bounded dispatch timeout
 // NavHome uses, so a wedged browser drops the request instead of parking the
 // caller. It resets the held scroll offset because the new document starts at
-// the top. It never rewrites the held launch URL: NavHome permanently returns
-// to the page Nyala was launched with. A dispatch failure records the error
-// load state through recordNavDispatchError.
+// the top. It never rewrites the active tab's launchURL or the session launch
+// URL, so NavHome still returns to the tab's launchURL when set and not
+// "about:blank", or falls back to the session launch URL. A dispatch failure
+// records the error load state through recordNavDispatchErrorForTab.
 func (e *ChromiumEngine) OpenURL(url string) {
 	e.mu.Lock()
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	e.scrollX, e.scrollY, e.scrollYTarget = 0, 0, 0
+	if tab != nil {
+		tab.scrollX, tab.scrollY, tab.scrollYTarget = 0, 0, 0
+	}
 	e.mu.Unlock()
 	if ctx == nil {
 		return
@@ -109,7 +121,7 @@ func (e *ChromiumEngine) OpenURL(url string) {
 	runCtx, cancel := context.WithTimeout(ctx, inputDispatchTimeout)
 	defer cancel()
 	if _, _, _, err := e.runNavigate(runCtx, url); err != nil {
-		e.recordNavDispatchError()
+		e.recordNavDispatchErrorForTab(tab)
 	}
 }
 
@@ -119,6 +131,14 @@ func (e *ChromiumEngine) OpenURL(url string) {
 func (e *ChromiumEngine) CurrentURL() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if tab := e.activeTabLocked(); tab != nil {
+		if tab.currentURL != "" {
+			return tab.currentURL
+		}
+		if tab.launchURL != "" {
+			return tab.launchURL
+		}
+	}
 	if e.currentURL != "" {
 		return e.currentURL
 	}
@@ -130,12 +150,32 @@ func (e *ChromiumEngine) CurrentURL() string {
 // Page.navigatedWithinDocument events; an empty URL is dropped so a sparse
 // event never blanks the display back to the launch URL.
 func (e *ChromiumEngine) recordCurrentURL(url string) {
+	e.recordTabURL(nil, url)
+}
+
+func (e *ChromiumEngine) recordTabURL(tab *tabEntry, url string) {
 	if url == "" {
 		return
 	}
+	changed := false
 	e.mu.Lock()
-	e.currentURL = url
+	if tab != nil {
+		changed = tab.currentURL != url
+		tab.currentURL = url
+		if e.isActiveTabLocked(tab) {
+			e.currentURL = url
+		}
+	} else {
+		e.currentURL = url
+		if cur := e.activeTabLocked(); cur != nil {
+			changed = cur.currentURL != url
+			cur.currentURL = url
+		}
+	}
 	e.mu.Unlock()
+	if changed {
+		e.notifyTabEvents()
+	}
 }
 
 // CurrentTitle returns the last recorded page title. It is empty before the
@@ -151,9 +191,17 @@ func (e *ChromiumEngine) CurrentTitle() string {
 // title is recorded as empty, because a page with no title must not keep a
 // stale one on screen; the viewer supplies the host fallback.
 func (e *ChromiumEngine) recordCurrentTitle(title string) {
+	changed := false
 	e.mu.Lock()
 	e.currentTitle = title
+	if cur := e.activeTabLocked(); cur != nil {
+		changed = cur.currentTitle != title
+		cur.currentTitle = title
+	}
 	e.mu.Unlock()
+	if changed {
+		e.notifyTabEvents()
+	}
 }
 
 // navDispatchAction builds the chromedp action one non-home NavAction runs: a

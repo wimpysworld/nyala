@@ -235,11 +235,15 @@ func isContextLostErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "Cannot find context")
 }
 
-// mainFrameID returns the committed main frame id of the live session, empty
-// before the first commit or when no session is live.
-func (e *ChromiumEngine) mainFrameID() cdp.FrameID {
+// mainFrameIDForTab returns the committed main frame id for tab, falling back
+// to the engine's lifecycle when tab is nil. It returns "" before the first
+// commit or when no session is live.
+func (e *ChromiumEngine) mainFrameIDForTab(tab *tabEntry) cdp.FrameID {
 	e.mu.Lock()
 	lc := e.lifecycle
+	if tab != nil {
+		lc = tab.lifecycle
+	}
 	e.mu.Unlock()
 	if lc == nil {
 		return ""
@@ -255,15 +259,18 @@ func (e *ChromiumEngine) mainFrameID() cdp.FrameID {
 // main frame under the layoutShiftWorld name, so a document carries at most
 // one extra world, and caches the id for later hovers. A missing main frame
 // or a create failure answers 0, which skips the read.
-func (e *ChromiumEngine) cursorReadContext(c context.Context, held runtime.ExecutionContextID) runtime.ExecutionContextID {
+func (e *ChromiumEngine) cursorReadContext(c context.Context, tab *tabEntry, held runtime.ExecutionContextID) runtime.ExecutionContextID {
 	e.mu.Lock()
 	cached := e.cursorCtxID
+	if tab != nil {
+		cached = tab.cursorCtxID
+	}
 	e.mu.Unlock()
 	ctxID, create := cursorCtxSource(held, cached)
 	if !create {
 		return ctxID
 	}
-	frameID := e.mainFrameID()
+	frameID := e.mainFrameIDForTab(tab)
 	if frameID == "" {
 		return 0
 	}
@@ -272,7 +279,14 @@ func (e *ChromiumEngine) cursorReadContext(c context.Context, held runtime.Execu
 		return 0
 	}
 	e.mu.Lock()
-	e.cursorCtxID = created
+	if tab != nil {
+		tab.cursorCtxID = created
+		if e.isActiveTabLocked(tab) {
+			e.cursorCtxID = created
+		}
+	} else {
+		e.cursorCtxID = created
+	}
 	e.mu.Unlock()
 	return created
 }
@@ -280,8 +294,19 @@ func (e *ChromiumEngine) cursorReadContext(c context.Context, held runtime.Execu
 // clearCursorCtx drops the cached cursor context when it still matches ctxID,
 // so the next hover recreates the world, and never clobbers a newer id.
 func (e *ChromiumEngine) clearCursorCtx(ctxID runtime.ExecutionContextID) {
+	e.clearCursorCtxForTab(nil, ctxID)
+}
+
+func (e *ChromiumEngine) clearCursorCtxForTab(tab *tabEntry, ctxID runtime.ExecutionContextID) {
 	e.mu.Lock()
-	if e.cursorCtxID == ctxID {
+	if tab != nil {
+		if tab.cursorCtxID == ctxID {
+			tab.cursorCtxID = 0
+		}
+		if e.isActiveTabLocked(tab) && e.cursorCtxID == ctxID {
+			e.cursorCtxID = 0
+		}
+	} else if e.cursorCtxID == ctxID {
 		e.cursorCtxID = 0
 	}
 	e.mu.Unlock()
@@ -297,15 +322,15 @@ func (e *ChromiumEngine) clearCursorCtx(ctxID runtime.ExecutionContextID) {
 // and leaves the stored value unchanged, so a flaky read never counts as an
 // input failure. A context-lost error additionally drops the cached fallback,
 // so the next hover recreates the world the navigation destroyed.
-func (e *ChromiumEngine) pointerCursorReadAction(heldCtxID runtime.ExecutionContextID, x, y float64) chromedp.Action {
+func (e *ChromiumEngine) pointerCursorReadAction(tab *tabEntry, heldCtxID runtime.ExecutionContextID, x, y float64) chromedp.Action {
 	return chromedp.ActionFunc(func(c context.Context) error {
-		ctxID := e.cursorReadContext(c, heldCtxID)
+		ctxID := e.cursorReadContext(c, tab, heldCtxID)
 		if ctxID == 0 {
 			return nil
 		}
 		res, exc, err := walkEvaluateParams(pointerCursorExpr(x, y), ctxID).Do(c)
 		if isContextLostErr(err) {
-			e.clearCursorCtx(ctxID)
+			e.clearCursorCtxForTab(tab, ctxID)
 			return nil
 		}
 		if err != nil || exc != nil || res == nil || len(res.Value) == 0 {
@@ -315,7 +340,7 @@ func (e *ChromiumEngine) pointerCursorReadAction(heldCtxID runtime.ExecutionCont
 		if json.Unmarshal(res.Value, &cursor) != nil {
 			return nil
 		}
-		e.recordPointerCursor(cursor)
+		e.recordPointerCursorForTab(tab, cursor)
 		return nil
 	})
 }
@@ -323,8 +348,19 @@ func (e *ChromiumEngine) pointerCursorReadAction(heldCtxID runtime.ExecutionCont
 // recordPointerCursor stores the raw computed cursor value PointerCursor
 // reports.
 func (e *ChromiumEngine) recordPointerCursor(cursor string) {
+	e.recordPointerCursorForTab(nil, cursor)
+}
+
+func (e *ChromiumEngine) recordPointerCursorForTab(tab *tabEntry, cursor string) {
 	e.mu.Lock()
-	e.pointerCursor = cursor
+	if tab != nil {
+		tab.pointerCursor = cursor
+		if e.isActiveTabLocked(tab) {
+			e.pointerCursor = cursor
+		}
+	} else {
+		e.pointerCursor = cursor
+	}
 	e.mu.Unlock()
 }
 
@@ -356,6 +392,7 @@ func (e *ChromiumEngine) SendMouse(ev MouseEvent) {
 		return
 	}
 	e.mu.Lock()
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	ctxID := e.layoutShiftCtxID
 	cellW, cellH := e.snapshotCellPx()
@@ -376,7 +413,7 @@ func (e *ChromiumEngine) SendMouse(ev MouseEvent) {
 		// The cursor read rides the same bounded dispatch as the move, so it adds
 		// no goroutine and a wedged browser drops the pair together. A zero held
 		// context id falls back to the cursor read's own isolated world.
-		action = chromedp.Tasks{action, e.pointerCursorReadAction(ctxID, x, y)}
+		action = chromedp.Tasks{action, e.pointerCursorReadAction(tab, ctxID, x, y)}
 	}
 	e.dispatchInput(ctx, action)
 }

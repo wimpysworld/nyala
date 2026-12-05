@@ -39,7 +39,7 @@ Goals:
 - Keep the engine pluggable behind a stable seam.
 
 Non-goals: no bundled engine, no extension ecosystem, no desktop-parity UI,
-no tabs (one instance per terminal), no home-page configuration.
+no permanent tab-strip row, no home-page configuration.
 
 Two framing decisions shape everything else. Block rendering is the permanent
 floor because KMSCON speaks neither Sixel nor Kitty; Sixel and Kitty are
@@ -152,8 +152,8 @@ chromedp context, the URL, the scroll offset, the resolved cell pixels, the
 active backend, and the capture size in its own state, not inside chromedp, so
 it can rebuild everything after a crash. The screencast loop (`screencast.go`), the text
 walk (`walk.go`, `walk.js`), the sync (`sync.go`), the launch (`launch.go`),
-and the recovery (`recovery.go`) live in their own files; `chromium.go` stays
-thin orchestration.
+tab ownership (`tabs.go`), and the recovery (`recovery.go`) live in their own
+files; `chromium.go` stays thin orchestration.
 
 ### Launch and Chromium discovery
 
@@ -256,9 +256,10 @@ and later refuse `--remote-debugging-port` on the default profile, so that
 Chrome runs on a dedicated `--user-data-dir` whose logins persist between
 runs.
 
-A persistent profile is shared: one Chromium per profile, one page target in
-its own window per `nyala` instance, and a login in one instance is visible in
-the others after reload. `launchShared` runs the protocol in `attachShared`.
+A persistent profile is shared: one Chromium per profile, each `nyala` instance
+starts with a page target in its own window and tracks only its own tabs, and a
+login in one instance is visible in the others after reload. `launchShared`
+runs the protocol in `attachShared`.
 The engine tries `LOCK_EX|LOCK_NB`. The winner is the launcher. Every other
 engine polls `LOCK_SH|LOCK_NB`, bounded by `sharedLockTimeout`, reads
 `DevToolsActivePort`, and connects. A launcher that dies before it downgrades
@@ -906,6 +907,67 @@ Block, so the crisp overlay stays on the grid.
 The bar row that drives all of this, and what it draws while a dispatch is in
 flight, is under Rendering and input below.
 
+### Tabs and multi-target ownership
+
+`ChromiumEngine` owns a list of `tabEntry` records (`tabs.go`) alongside one
+browser-level `browserCtx`. To keep `viewer.Engine` and single-tab test fakes
+unchanged, `internal/viewer/stream.go` defines an optional `tabController`
+interface that `app.engineAdapter` wires to `ChromiumEngine`.
+
+At session startup, `launch` calls `Target.setDiscoverTargets(true)` on
+`browserCtx` and `watchBrowserTargets` subscribes via `chromedp.ListenBrowser`
+to `Target.targetCreated`, `Target.targetDestroyed`, and
+`Target.targetInfoChanged`. Event callbacks never run `chromedp.Run` inline
+because doing so deadlocks `chromedp` event dispatch. Instead, callbacks push
+lifecycle operations onto an unbounded FIFO `tabOpQueue` drained by one
+serialised `runTabWorker` goroutine.
+
+Target adoption is strictly per-instance. `shouldAdoptTarget` accepts a
+`Target.targetCreated` event only when `Type == "page"`, `Subtype == ""`, and
+`OpenerID` is non-empty and belongs to `e.tabByID`. The filter ignores targets
+owned by sibling Nyala instances sharing the same persistent profile, as well
+as iframes, workers, and prerender subtypes. Adopted `window.open` and
+`target="_blank"` pages attach without calling `Page.navigate`, preserving
+`window.opener` for `postMessage` and `window.close()`. Because an adopted
+target can already have committed or painted before attachment, the engine
+seeds its main frame, URL, and title from `Page.getFrameTree` and
+`document.readyState`, latches readiness when `readyState` is past `"loading"`,
+and focuses the new tab immediately.
+
+`Target.targetDestroyed` acts only on target IDs in `e.tabByID`. When the
+active tab closes or is destroyed, focus returns to its `openerID` if that tab
+is still owned, or otherwise to the nearest surviving tab. When the last owned
+target closes or is destroyed, `signalNormalShutdown` ends the session cleanly
+with a nil `StreamError`.
+
+Each `tabEntry` keeps its own target context (`tab.ctx`, keeping DOM state,
+cookies, `window.opener`, URL, scroll offset, find state, and lifecycle alive
+in the background) and its own `listenerCtx` for `ListenTarget` handlers. Each
+tab registers one screencast listener at init and gates frame ingest on
+`tab.id == e.activeTabID && e.rawQ != nil`, so inactive tabs leak no frames and
+repeated switches leak no listeners. Active streaming (`ackPump`, the decode
+pipeline, and `runTextSync`) runs under a separate `streamCtx`.
+
+On every tab switch, `stopActiveStream` stops the outgoing tab's screencast
+under `screencastCtl` (bounded by a 500 ms timeout), cancels `streamCtx`, stops
+`acks`, and joins `ackPump`, `runTextSync`, and the frame publisher. It then
+drains buffered `e.frames` while releasing pooled RGBA planes and clears
+`e.text`. `activateTabOnWorker` calls `Target.activateTarget`, reconciles
+colour scheme, font forcing, and `applySizing`, and starts a fresh stream on
+the incoming tab. In the viewer, `tabEvents` triggers `applyTabSwitch`, which
+closes transient bar modes without calling `FindClear` (preserving find
+highlights on both tabs), resets Block `GridDiff`, Kitty placements, and Sixel
+settle state, clears the screen, and repaints the bar, title, load progress,
+and pointer shape.
+
+In private mode (`launchPrivate`), tab 0 shares its context with `browserCtx`.
+Closing tab 0 while sibling owned tabs remain detaches and closes only that
+target via the browser executor rather than cancelling `browserCtx`. On full
+teardown, `closeRemainingTabs` detaches and closes every remaining non-root
+owned target before `closeBrowserOp` runs, preserving `sharedCloseOp`'s
+last-client Chromium shutdown contract and `remoteCloseOp`'s non-terminating
+remote close.
+
 ### Crash recovery and concurrency
 
 A supervisor goroutine (`supervise` in `recovery.go`) owns the session. It
@@ -925,8 +987,9 @@ another client relaunched first, or makes a new target on a browser that still
 lives.
 
 Normal close, error cleanup, and crash recovery share `teardownSession`. For a
-live session it runs `closeBrowserOp` bounded by `gracefulCloseTimeout`, 500
-ms. A private engine asks `chromedp.Cancel` to send `Browser.close`. A shared
+live session it runs `closeRemainingTabs` (detaching and closing every
+remaining non-root owned tab) followed by `closeBrowserOp`, bounded together by
+`gracefulCloseTimeout`, 500 ms. A private engine asks `chromedp.Cancel` to send `Browser.close`. A shared
 profile runs `sharedCloseOp`: it closes this instance's own target, closes the
 websocket, then tries `LOCK_EX|LOCK_NB`. Success means this is the last
 client, so it sends SIGTERM to the pid the launcher wrote into the lock file
@@ -1826,14 +1889,21 @@ full-pane-height frame would lose its top row.
 
 ### Layout and glyphs
 
-The chrome row is `← │ → │ ⟳ │ ⌂ │ <transport> <url> [│ fps] │ <render> │ <colour> │ ☰`.
+The chrome row is `← │ → │ ⟳ │ ⌂ │ <transport> <url> [│ fps] [│ [active/count]] │ <render> │ <colour> │ ☰`.
 Button order matches the Chromium toolbar. The ☰ menu button anchors to the
 bottom-right corner as a stable click target. The render glyph and colour badge
-form a fixed status group beside it. The optional fps segment sits before that
-group, so toggling fps never moves the status group. The URL region absorbs the
-remaining width and truncates with an ellipsis. Glyph click targets pad to
-three cells. The render target uses a fixed two-cell field plus the same outer
-padding, so every render glyph has one explicit trailing cell.
+form a fixed status group beside it. The optional fps segment and optional tab
+indicator sit before that group, so toggling either never moves the status
+group. The bottom bar stays strictly one row tall with no separate tab-strip
+row, preserving full page height on every backend. The `[active/count]` tab
+indicator (`barSegmentTabs`, for example `[1/2]`) renders only when more than
+one tab is owned and the chrome fits. Single-tab bar output stays
+byte-identical to existing goldens. When a narrow terminal leaves no cell for
+the URL (`urlWidth < 1` in `renderBar`), the bar falls back to a URL-only row.
+That fallback omits `barSegmentTabs` and every other chrome segment. The URL
+region absorbs the remaining width and truncates with an ellipsis. Glyph click
+targets pad to three cells. The render target uses a fixed two-cell field plus
+the same outer padding, so every render glyph has one explicit trailing cell.
 For example, the Kitty status group is `│ 🅺  │ RGB  │ ☰`.
 
 The render glyph is ⬒ U+2B12 for Block quadrant, ⬢ U+2B22 for Block sextant,
@@ -1842,7 +1912,9 @@ scheme.
 Clicking the indicator cycles backends, mirroring Alt+R; a right-click steps
 the same enabled cycle backwards, mirroring Alt+Shift+R. Clicking the colour
 badge cycles colour, mirroring Alt+C; a right-click cycles backwards, mirroring
-Alt+Shift+C. The indicator and colour badge read the button for these reverse
+Alt+Shift+C. Left-clicking the `[active/count]` tab indicator cycles to the
+next tab, and right-clicking cycles to the previous tab. The indicator, colour
+badge, and tab indicator read the button for these reverse
 actions. No nav button has a history dropdown to open here, so elsewhere a
 click is a click whichever button sent it. The URL region starts with one
 fixed transport cell and one padding cell. A yellow ★ marks an HTTPS URL, a
@@ -2032,6 +2104,7 @@ the prompt width it drew and the session keeps it, so a click maps against the
 row as drawn: a row too narrow for the prompt gives every cell to the text,
 which a recomputed layout could get wrong by two cells. Menu mode opens via ☰
 or Alt+F (F10 is avoided; terminals grab it) and offers Show FPS or Hide FPS,
+Copy, New Tab (plus Next Tab and Close Tab when more than one tab is open),
 About, and Quit from a command registry. The fps item names the action rather
 than the state, so the label says what activating it does; both labels are four
 letters wide, so the menu row and its click spans hold their columns across a
@@ -2153,7 +2226,11 @@ cycle the backend, <kbd>Alt</kbd>+<kbd>B</kbd> and
 <kbd>Alt</kbd>+<kbd>C</kbd> and <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>
 cycle colour, and <kbd>Alt</kbd>+<kbd>P</kbd> toggles the Block palette policy.
 Navigation: Alt+Left and Alt+Right step history, and Alt+Home opens the launch
-URL. In chrome, Ctrl+R and F5 reload, Ctrl+L edits the URL, Ctrl+F opens find,
+URL. Tabs: in chrome, Ctrl+T opens a new tab and Ctrl+W closes the active tab
+(or quits cleanly when one tab remains). Tab cycling (Alt+N and Alt+Shift+N,
+Ctrl+PageDown and Ctrl+PageUp, and Ctrl+Tab and Ctrl+Shift+Tab under the Kitty
+keyboard protocol) runs before bar modes through `globalAltAction`. In chrome,
+Ctrl+R and F5 reload, Ctrl+L edits the URL, Ctrl+F opens find,
 and Ctrl+A selects the page. Alt+F opens the menu, and Alt+W copies the page
 selection. Ctrl+Q or Ctrl+C quits from every mode. Page keys: Tab, Shift+Tab,
 and Enter forward for focus traversal and activation, the arrows, Home, End,
@@ -2164,13 +2241,15 @@ Render actions keep the active bar mode and repaint its row. Alt+F closes the
 active mode and opens the menu. Alt+W closes a temporary mode so the chrome row
 can report the copy result. Alt+Left, Alt+Right, and Alt+Home close a temporary
 mode before navigation. When they close find, they clear its page highlights
-first. The Block-only render cycles and the Alt+P capability checks still apply
-in every bar mode.
+first. Switching between multiple tabs closes any active bar mode without
+clearing find highlights. The Block-only render cycles and the Alt+P capability
+checks still apply in every bar mode.
 
-The Kitty keyboard protocol is an enabler for find-in-page, which needs
-Shift+Enter for its previous-match step; legacy terminal encoding has no signal
-for that chord. The capability comes from the startup handshake, under The
-handshake above. The reduced multiplexer handshake omits the query, so tmux,
+The Kitty keyboard protocol is an enabler for chords that legacy terminal
+encoding cannot distinguish: Shift+Enter for find-in-page's previous-match
+step, and Ctrl+Tab and Ctrl+Shift+Tab for tab cycling. The capability comes
+from the startup handshake, under The handshake above. The reduced multiplexer
+handshake omits the query, so tmux,
 zellij, screen, and herdr sessions keep the legacy parser: a multiplexer would
 have to translate the reports back for its own key handling.
 
@@ -2194,8 +2273,11 @@ either side of that pairing.
 
 Reports normalise at the single decode point rather than at each consumer. A
 report for a key with a legacy control byte becomes that byte event carrying the
-report's modifiers, so Escape becomes ESC, Enter CR, Tab TAB, Backspace DEL, and
-a Ctrl+Q report the Ctrl+Q byte. Without that, the three bar-mode handlers,
+report's modifiers, so Escape becomes ESC, Enter CR, Tab TAB, Backspace DEL,
+Ctrl+A `0x01`, Ctrl+W `0x17`, and
+a Ctrl+Q report the Ctrl+Q byte. Normalising Ctrl+A and Ctrl+W keeps their
+readline meanings inside the URL editor and find field on Kitty-protocol
+terminals. Without that, the three bar-mode handlers,
 which bind Esc as a byte, would have left the URL editor, the menu, and the
 About row uncloseable on a supporting terminal. Shift+Tab stays separate, since
 it is its own binding on the legacy path. Shift+Enter carries its modifier
@@ -2427,7 +2509,10 @@ decode-every-frame consumer streams JPEG q90.
   fork, publish a versioned fork with a module replacement; never vendor or
   patch in Nix only.
 - Block screencast quality is fixed at JPEG q90; no runtime quality knob.
-- Tabs are out of scope for v1; the engine seam admits child targets later.
+- Multi-target tabs live inside `ChromiumEngine` behind an optional viewer
+  `tabController` interface, keeping the single-row bottom bar (no permanent
+  tab strip) and isolating each instance's owned targets on shared profiles
+  (details under Tabs and multi-target ownership).
 - Remote attach (`--remote-debugging-url`) reuses the shared-profile connect
   path through `connectBrowser` and adds no discovery, lock, pid, or retry
   loop; the launch flags it cannot apply are rejected at the CLI by

@@ -688,6 +688,12 @@ type streamSession struct {
 	heldMotion   MouseEvent
 	motionHeld   bool
 	motionWindow time.Time
+	// lastActiveTabID, lastActiveTabIdx, and lastTabCount track the last
+	// observed tab snapshot on the producer goroutine so tabEvents distinguishes
+	// an active tab switch from a count or metadata update.
+	lastActiveTabID  string
+	lastActiveTabIdx int
+	lastTabCount     int
 }
 
 // appendBar folds the bottom-bar bytes into buf, cursor-addressed to the
@@ -728,6 +734,7 @@ func (s *streamSession) appendBar(buf *bytes.Buffer) {
 		colour:    colourBadge(s.st),
 		url:       currentURL,
 		fps:       fps,
+		tabs:      s.tabIndicator(),
 		signal:    signal,
 	})
 	s.barLay = layout
@@ -880,6 +887,11 @@ func (s *streamSession) maybeEmitPointerShape() {
 func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error {
 	frames := s.eng.Frames()
 	controlErrors := s.controlErrors()
+	var tabEvents <-chan struct{}
+	if tc, ok := s.tabController(); ok {
+		tabEvents = tc.TabEvents()
+		s.lastActiveTabID, s.lastActiveTabIdx, s.lastTabCount = tc.TabSummary()
+	}
 	s.resetWritePressure()
 	// Heartbeat the bar's fps segment so an idle page decays it to a live 0
 	// rather than freezing it at the last frame's rate. The block backend
@@ -1086,6 +1098,11 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 				})
 				continue
 			}
+			// If the engine switched active tabs and delivered the incoming
+			// tab's first frame before tabEvents woke this select, run the
+			// per-tab screen and backend reset now so the new frame paints onto
+			// a clean terminal instead of being erased afterwards.
+			s.handleTabChange(false)
 			// Latest-wins: the overwritten pending frame is dropped, so its
 			// pooled plane goes back to the engine now.
 			if havePending {
@@ -1161,6 +1178,12 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			// belong here, on the goroutine that owns the terminal, so both
 			// stay ordered against the frames and the bar.
 			s.applyOutcome(o)
+		case <-tabEvents:
+			if s.handleTabChange(true) && havePending {
+				releaseFrame(pending)
+				pending = render.Frame{}
+				havePending = false
+			}
 		case failure := <-w.errc:
 			if failure.kittySHM {
 				return fmt.Errorf("write Kitty shm frame: %w", failure.err)
@@ -2084,7 +2107,8 @@ func globalAltAction(act keyAction) bool {
 		actionCycleBackend, actionCycleBackendReverse,
 		actionCycleBlocks, actionCycleBlocksReverse,
 		actionCycleColour, actionCycleColourReverse,
-		actionTogglePalette, actionOpenMenu, actionCopySelection:
+		actionTogglePalette, actionOpenMenu, actionCopySelection,
+		actionNextTab, actionPrevTab:
 		return true
 	default:
 		return false
@@ -2152,8 +2176,183 @@ func (s *streamSession) handleAction(act keyAction) (quit bool) {
 		s.cycleColour(act == actionCycleColourReverse)
 	case actionTogglePalette:
 		s.togglePalettePolicy()
+	case actionNewTab:
+		s.newTab()
+	case actionCloseTab:
+		return s.closeTab()
+	case actionNextTab:
+		s.switchTab(1)
+	case actionPrevTab:
+		s.switchTab(-1)
 	}
 	return false
+}
+
+// tabController returns the engine's optional multi-tab controller when
+// implemented. Single-tab test fakes return ok false and keep tab controls inert.
+func (s *streamSession) tabController() (tabController, bool) {
+	if s.eng == nil {
+		return nil, false
+	}
+	tc, ok := s.eng.(tabController)
+	return tc, ok
+}
+
+// tabMenuState reports whether the engine supports tab control and how many
+// owned tabs currently exist, for building the bar's command menu.
+func (s *streamSession) tabMenuState() (hasTabs bool, tabCount int) {
+	tc, ok := s.tabController()
+	if !ok {
+		return false, 0
+	}
+	_, _, count := tc.TabSummary()
+	return true, count
+}
+
+// tabIndicator returns the single-row bottom-bar tab badge ([active/count])
+// when more than one tab is owned, or empty when one or zero tabs exist so
+// single-tab bar output stays byte-identical.
+func (s *streamSession) tabIndicator() string {
+	tc, ok := s.tabController()
+	if !ok {
+		return ""
+	}
+	_, active, count := tc.TabSummary()
+	if count <= 1 {
+		return ""
+	}
+	pos := active + 1
+	if pos < 1 {
+		pos = 1
+	}
+	if pos > count {
+		pos = count
+	}
+	return fmt.Sprintf("[%d/%d]", pos, count)
+}
+
+// handleTabChange reconciles the viewer with the engine's current tab summary.
+// When the active tab changed, it resets per-tab terminal and backend state and
+// returns true so the loop can drop any stale pending frame. When called from
+// tabEvents with an unchanged active tab, it refreshes the bar when count or
+// index changed and updates title and load progress.
+func (s *streamSession) handleTabChange(fromEvent bool) bool {
+	tc, ok := s.tabController()
+	if !ok {
+		return false
+	}
+	activeID, activeIdx, count := tc.TabSummary()
+	if count == 0 {
+		return false
+	}
+	if activeID != "" && activeID != s.lastActiveTabID {
+		s.lastActiveTabID = activeID
+		s.lastActiveTabIdx = activeIdx
+		s.lastTabCount = count
+		s.applyTabSwitch()
+		return true
+	}
+	if !fromEvent {
+		return false
+	}
+	if count != s.lastTabCount || activeIdx != s.lastActiveTabIdx {
+		prevCount := s.lastTabCount
+		s.lastTabCount = count
+		s.lastActiveTabIdx = activeIdx
+		if s.barMode == barModeMenu && (prevCount == 0 || (prevCount > 1) != (count > 1)) {
+			// Reset rather than clamp so losing multi-tab commands never retargets menuSel to Quit.
+			s.menuSel = 0
+		}
+		s.repaintBar()
+	}
+	s.maybeEmitTitle()
+	s.maybeEmitProgress()
+	return false
+}
+
+// applyTabSwitch resets per-tab terminal and backend state after the engine
+// switches active tabs. It closes transient bar modes without calling
+// FindClear (preserving the incoming tab's highlights), resets Block diff,
+// Kitty placements, and Sixel settle state, emits sgrReset + clearScreen +
+// appendBar, and refreshes title, progress, and pointer shape.
+func (s *streamSession) applyTabSwitch() {
+	s.resetWritePressure()
+	s.dragOnPage = false
+	var ctl bytes.Buffer
+	if s.barMode != barModeChrome {
+		if s.barMode == barModeEdit || s.barMode == barModeFind {
+			ctl.WriteString(hideCursor)
+		}
+		s.barMode = barModeChrome
+		s.editor = nil
+		s.findQuery = ""
+		s.pressedSet = false
+	}
+	if s.diff != nil {
+		s.diff.Reset()
+	}
+	var effect tmuxKittyWrite
+	if s.st.Backend == BackendKitty {
+		before := ctl.Len()
+		_ = s.resetKitty(&ctl)
+		if s.st.kittyTmux && ctl.Len() > before {
+			effect = tmuxKittyReset
+		}
+	}
+	s.st.sixelBudget.invalidateFrame()
+	ctl.WriteString(sgrReset + clearScreen)
+	s.appendBar(&ctl)
+	_ = s.emitControlWithTmuxKitty(ctl.Bytes(), effect)
+	s.maybeEmitTitle()
+	s.maybeEmitProgress()
+	s.maybeEmitPointerShape()
+}
+
+// newTab opens a new owned browser tab through the serialised input worker.
+func (s *streamSession) newTab() {
+	tc, ok := s.tabController()
+	if !ok {
+		return
+	}
+	if s.keySender != nil {
+		s.keySender.sendNewTab(tc)
+		return
+	}
+	_ = tc.NewTab("")
+}
+
+// closeTab closes the active owned tab, or reports quit true when one or fewer
+// tabs remain so Stream exits cleanly and runs its deferred eng.Close.
+func (s *streamSession) closeTab() bool {
+	tc, ok := s.tabController()
+	if !ok {
+		return false
+	}
+	if _, _, count := tc.TabSummary(); count <= 1 {
+		return true
+	}
+	if s.keySender != nil {
+		s.keySender.sendCloseTab(tc)
+		return false
+	}
+	_ = tc.CloseTab()
+	return false
+}
+
+// switchTab moves active focus by delta tabs through the serialised input worker.
+func (s *streamSession) switchTab(delta int) {
+	tc, ok := s.tabController()
+	if !ok || delta == 0 {
+		return
+	}
+	if _, _, count := tc.TabSummary(); count <= 1 {
+		return
+	}
+	if s.keySender != nil {
+		s.keySender.sendSwitchTab(tc, delta)
+		return
+	}
+	_ = tc.SwitchTab(delta)
 }
 
 // applyColourScheme deduplicates a DEC 2031 colour-scheme notification against
@@ -2483,6 +2682,27 @@ func (s *keySender) sendColourScheme(scheme string) {
 	s.enqueue(func(e Engine) { e.SetColourScheme(scheme) })
 }
 
+// sendNewTab queues opening a new owned tab on the same worker as keys, so tab
+// creation stays ordered with input and never stalls the draw loop.
+func (s *keySender) sendNewTab(tc tabController) {
+	s.enqueue(func(Engine) { _ = tc.NewTab("") })
+}
+
+// sendCloseTab queues closing the active owned tab on the same worker as keys,
+// so tab closure stays ordered with input and never stalls the draw loop.
+func (s *keySender) sendCloseTab(tc tabController) {
+	s.enqueue(func(Engine) { _ = tc.CloseTab() })
+}
+
+// sendSwitchTab queues a relative tab switch on the same worker as keys, so
+// switching stays ordered with input and never stalls the draw loop.
+func (s *keySender) sendSwitchTab(tc tabController, delta int) {
+	if delta == 0 {
+		return
+	}
+	s.enqueue(func(Engine) { _ = tc.SwitchTab(delta) })
+}
+
 // enqueue appends one forward closure with a non-blocking wake, so the input
 // loop never blocks on a stalled browser. A queued event is never dropped: a
 // burst accumulates and the worker forwards every one, so the engine sums the
@@ -2637,6 +2857,25 @@ type ingestReporter interface {
 type webGLReporter interface {
 	// WebGL returns the cached WebGL probe snapshot for the session.
 	WebGL() render.WebGLState
+}
+
+// tabController is the optional engine capability the viewer reads and drives
+// for multi-tab navigation. ChromiumEngine (via engineAdapter) implements it;
+// single-tab test fakes that do not leave tab controls inert. The viewer
+// type-asserts the Engine against it, so the Engine seam and all fakes stay
+// unchanged.
+type tabController interface {
+	// TabSummary returns the active tab's ID, its zero-based index (-1 when no
+	// tabs exist), and the number of owned tabs without copying tab metadata.
+	TabSummary() (activeID string, activeIndex, count int)
+	// TabEvents returns a notification channel signalled on tab changes.
+	TabEvents() <-chan struct{}
+	// NewTab opens a new owned tab navigated to url and switches to it.
+	NewTab(url string) error
+	// CloseTab closes the active owned tab.
+	CloseTab() error
+	// SwitchTab moves active focus by delta tabs, wrapping at both ends.
+	SwitchTab(delta int) error
 }
 
 // newFPSMeter returns a meter when NYALA_FPS_TIMING is set in env, or nil

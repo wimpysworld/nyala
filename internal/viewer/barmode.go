@@ -48,29 +48,57 @@ const (
 
 // barCommands returns the command registry backing the menu: the fps item
 // shows or hides the bar's live fps segment, Copy writes the page's selection to
-// the terminal clipboard, About swaps the bar to the version line, and Quit ends
-// the session through the existing teardown path. fpsShown is the current
-// segment state, which picks the fps item's label.
+// the terminal clipboard, optional tab commands open, cycle, and close tabs when
+// the engine supports tab control, About swaps the bar to the version line, and
+// Quit ends the session through the existing teardown path. fpsShown is the
+// current segment state, which picks the fps item's label.
 //
 // Copy is here as well as on Alt+W because the chord is the one page action a
 // reader cannot discover from the row. Opening the menu never touches the page,
 // so the selection the command copies is still there when it runs.
-func barCommands(fpsShown bool) []barCommand {
+func barCommands(fpsShown, hasTabs bool, tabCount int) []barCommand {
 	fps := barCommandShowFPS
 	if fpsShown {
 		fps = barCommandHideFPS
 	}
-	return []barCommand{
+	cmds := []barCommand{
 		{name: fps, run: func(s *streamSession) bool { s.toggleFPS(); return false }},
 		{name: "Copy", run: func(s *streamSession) bool { s.copySelection(); s.leaveMode(); return false }},
-		{name: "About", run: func(s *streamSession) bool { s.enterAbout(); return false }},
-		{name: "Quit", run: func(*streamSession) bool { return true }},
 	}
+	if hasTabs {
+		cmds = append(cmds, barCommand{
+			name: "New Tab",
+			run:  func(s *streamSession) bool { s.leaveMode(); s.newTab(); return false },
+		})
+		if tabCount > 1 {
+			cmds = append(cmds,
+				barCommand{
+					name: "Next Tab",
+					run:  func(s *streamSession) bool { s.leaveMode(); s.switchTab(1); return false },
+				},
+				barCommand{
+					name: "Close Tab",
+					run: func(s *streamSession) bool {
+						if s.closeTab() {
+							return true
+						}
+						s.leaveMode()
+						return false
+					},
+				},
+			)
+		}
+	}
+	cmds = append(cmds,
+		barCommand{name: "About", run: func(s *streamSession) bool { s.enterAbout(); return false }},
+		barCommand{name: "Quit", run: func(*streamSession) bool { return true }},
+	)
+	return cmds
 }
 
 // barCommandNames returns the registry names in menu order.
-func barCommandNames(fpsShown bool) []string {
-	cmds := barCommands(fpsShown)
+func barCommandNames(fpsShown, hasTabs bool, tabCount int) []string {
+	cmds := barCommands(fpsShown, hasTabs, tabCount)
 	names := make([]string, len(cmds))
 	for i, c := range cmds {
 		names[i] = c.name
@@ -130,24 +158,121 @@ func closeAnchoredRow(cols int, left string, spans []barSpan) (string, []barSpan
 	return content, spans
 }
 
+// menuWindow picks the inclusive [start, end] item range to display in a menu
+// row of avail cells before the close button, together with whether left and
+// right overflow markers are shown. All items are returned when they fit.
+// Otherwise the window always includes sel: anchored at the start when a prefix
+// reaches sel, anchored at the end when a suffix reaches sel, or around sel
+// with both overflow markers when neither end reaches it. When even sel and its
+// markers exceed avail, it returns [sel, sel] without markers so the caller can
+// let closeAnchoredRow fit or truncate it.
+func menuWindow(widths []int, sepW, leftW, rightW, avail, sel int) (start, end int, leftMark, rightMark bool) {
+	n := len(widths)
+	total := (n - 1) * sepW
+	for _, w := range widths {
+		total += w
+	}
+	if total <= avail {
+		return 0, n - 1, false, false
+	}
+
+	prefixEnd := -1
+	for w, i := 0, 0; i < n-1; i++ {
+		if i > 0 {
+			w += sepW
+		}
+		w += widths[i]
+		if w+rightW > avail {
+			break
+		}
+		prefixEnd = i
+	}
+	if prefixEnd >= sel {
+		return 0, prefixEnd, false, true
+	}
+
+	suffixStart := n
+	for w, i := 0, n-1; i > 0; i-- {
+		if i < n-1 {
+			w += sepW
+		}
+		w += widths[i]
+		if leftW+w > avail {
+			break
+		}
+		suffixStart = i
+	}
+	if suffixStart <= sel {
+		return suffixStart, n - 1, true, false
+	}
+
+	if sel > 0 && sel < n-1 && leftW+widths[sel]+rightW <= avail {
+		start, end = sel, sel
+		w := leftW + widths[sel] + rightW
+		for end+1 < n-1 && w+sepW+widths[end+1] <= avail {
+			end++
+			w += sepW + widths[end]
+		}
+		for start-1 > 0 && w+sepW+widths[start-1] <= avail {
+			start--
+			w += sepW + widths[start]
+		}
+		return start, end, true, true
+	}
+
+	return sel, sel, false, false
+}
+
 // renderBarMenu lays out the in-bar menu row `Show FPS │ About │ Quit │ ✕` for
 // a cols-wide terminal: each command name is a padded click target, and the
-// close button anchors to the right corner. It returns the plain row content
-// and the click spans; the caller bolds the highlighted item with boldSpan.
-func renderBarMenu(cols int, names []string) (string, []barSpan) {
-	var left strings.Builder
-	var spans []barSpan
-	col := 1
+// close button anchors to the right corner. When the full list does not fit
+// beside the close button, the row windows around sel with ellipsis overflow
+// markers so the highlighted command stays visible and clickable. It returns
+// the plain row content and the click spans; the caller bolds the highlighted
+// item with boldSpan.
+func renderBarMenu(cols int, names []string, sel int) (string, []barSpan) {
+	if cols <= 0 || len(names) == 0 {
+		return closeAnchoredRow(cols, "", nil)
+	}
+	if sel < 0 {
+		sel = 0
+	} else if sel >= len(names) {
+		sel = len(names) - 1
+	}
+
+	sepW := runewidth.StringWidth(barSeparator)
+	closeW := runewidth.StringWidth(" " + barGlyphClose + " ")
+	leftOverflow := " " + barEllipsis + " " + barSeparator
+	rightOverflow := barSeparator + " " + barEllipsis + " "
+	leftOverflowW := runewidth.StringWidth(leftOverflow)
+	rightOverflowW := runewidth.StringWidth(rightOverflow)
+
+	widths := make([]int, len(names))
 	for i, n := range names {
-		if i > 0 {
+		widths[i] = runewidth.StringWidth(" " + n + " ")
+	}
+	start, end, leftMark, rightMark := menuWindow(widths, sepW, leftOverflowW, rightOverflowW, cols-closeW, sel)
+
+	var left strings.Builder
+	spans := make([]barSpan, 0, end-start+2)
+	col := 1
+	if leftMark {
+		left.WriteString(leftOverflow)
+		col += leftOverflowW
+	}
+	for i := start; i <= end; i++ {
+		if i > start {
 			left.WriteString(barSeparator)
-			col += runewidth.StringWidth(barSeparator)
+			col += sepW
 		}
-		text := " " + n + " "
-		w := runewidth.StringWidth(text)
+		text := " " + names[i] + " "
+		w := widths[i]
 		spans = append(spans, barSpan{item: i, col: col, width: w})
 		left.WriteString(text)
 		col += w
+	}
+	if rightMark {
+		left.WriteString(rightOverflow)
 	}
 	return closeAnchoredRow(cols, left.String(), spans)
 }
@@ -342,7 +467,8 @@ func (s *streamSession) exitBarModeIfHidden() {
 // activateMenu runs the registry command at index i and reports whether it
 // quits the session.
 func (s *streamSession) activateMenu(i int) bool {
-	cmds := barCommands(s.fpsBadgeShown())
+	hasTabs, tabCount := s.tabMenuState()
+	cmds := barCommands(s.fpsBadgeShown(), hasTabs, tabCount)
 	if i < 0 || i >= len(cmds) {
 		return false
 	}
@@ -431,7 +557,8 @@ func (s *streamSession) handleEditKey(ev keyEvent) (quit bool) {
 // highlight with wrap, Enter activates the highlighted command, and Esc
 // closes back to chrome. Everything else except the quit keys is swallowed.
 func (s *streamSession) handleMenuKey(ev keyEvent) (quit bool) {
-	n := len(barCommands(s.fpsBadgeShown()))
+	hasTabs, tabCount := s.tabMenuState()
+	n := len(barCommands(s.fpsBadgeShown(), hasTabs, tabCount))
 	switch {
 	case ev.scroll == ScrollLeft:
 		s.menuSel = (s.menuSel + n - 1) % n
@@ -481,16 +608,17 @@ func (s *streamSession) onBarRow(row int) bool {
 // the last repaint: the nav buttons reuse the SendNav actions, the indicator
 // cycles the backend like Alt+R (or like Alt+Shift+R on a right press), the
 // colour badge cycles colour like Alt+C (or like Alt+Shift+C on a right press),
-// the URL region opens the editor, and ☰ opens the menu. A press on a button
-// holds it bold until the release, which handleMouse clears wherever it lands.
-// Motion and wheel events on the bar are dropped: the bar row sits outside the
-// engine grid and holds no draggable control.
+// the tab badge cycles tabs forwards (or backwards on a right press), the URL
+// region opens the editor, and ☰ opens the menu. A press on a button holds it
+// bold until the release, which handleMouse clears wherever it lands. Motion
+// and wheel events on the bar are dropped: the bar row sits outside the engine
+// grid and holds no draggable control.
 //
-// The indicator and colour badge read the button for their reverse actions.
-// Every other segment activates on any button, because no other bar control has
-// a secondary action to reveal. Nothing on the bar row reaches CDP either way,
-// so a right press here raises no page context-menu event, unlike a right press
-// on the page.
+// The indicator, colour badge, and tab badge read the button for their reverse
+// actions. Every other segment activates on any button, because no other bar
+// control has a secondary action to reveal. Nothing on the bar row reaches CDP
+// either way, so a right press here raises no page context-menu event, unlike a
+// right press on the page.
 func (s *streamSession) handleBarMouse(ev MouseEvent) {
 	if ev.Action != MouseActionPress {
 		return
@@ -522,6 +650,14 @@ func (s *streamSession) handleBarMouse(ev MouseEvent) {
 		// The right button mirrors Alt+Shift+C. Every other button steps
 		// forwards like Alt+C.
 		s.cycleColour(ev.Button == MouseButtonRight)
+	case barSegmentTabs:
+		s.pressSegment(kind)
+		// A right press cycles to the previous tab; every other press cycles forward.
+		if ev.Button == MouseButtonRight {
+			s.switchTab(-1)
+		} else {
+			s.switchTab(1)
+		}
 	case barSegmentURL:
 		s.enterEdit()
 	case barSegmentMenu:
@@ -553,7 +689,8 @@ func (s *streamSession) appendBarMode(buf *bytes.Buffer) {
 		s.editPromptW, s.editFieldW, s.modeSpans = field.col-1, field.width, spans
 		fmt.Fprintf(buf, "\x1b[%d;1H%s%s\x1b[0m\x1b[%d;%dH", row, s.st.barStyle(), content, row, cursorCol)
 	case barModeMenu:
-		content, spans := renderBarMenu(s.st.Cols, barCommandNames(s.fpsBadgeShown()))
+		hasTabs, tabCount := s.tabMenuState()
+		content, spans := renderBarMenu(s.st.Cols, barCommandNames(s.fpsBadgeShown(), hasTabs, tabCount), s.menuSel)
 		s.modeSpans = spans
 		if sp, ok := menuSpan(spans, s.menuSel); ok {
 			content = boldSpan(content, sp.col, sp.width)

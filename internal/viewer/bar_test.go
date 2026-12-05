@@ -758,3 +758,69 @@ func TestBarRowsDrawTheResolvedStyle(t *testing.T) {
 		})
 	}
 }
+
+// TestBarTabIndicatorByteIdentityAndMultiTab guards the single-row bar
+// contract: a 1-tab session produces byte-identical chrome output to a
+// single-tab engine without tabController, while a multi-tab session renders
+// [active/count] before the anchored right status group within cols.
+func TestBarTabIndicatorByteIdentityAndMultiTab(t *testing.T) {
+	const cols = 80
+	plainEng := streamTestEngine{currentURL: "https://example.org/"}
+	oneTabEng := &tabTestEngine{
+		streamTestEngine: plainEng,
+		state: TabState{
+			Active: 0,
+			Count:  1,
+			Tabs:   []TabInfo{{ID: "t1", URL: "https://example.org/"}},
+		},
+	}
+
+	stPlain := NewState(cols, 24)
+	sPlain := &streamSession{eng: plainEng, st: &stPlain, launchURL: "https://example.org/"}
+	sPlain.firstDrawn.Store(true)
+	var plainBuf bytes.Buffer
+	sPlain.appendBar(&plainBuf)
+
+	stOne := NewState(cols, 24)
+	sOne := &streamSession{eng: oneTabEng, st: &stOne, launchURL: "https://example.org/"}
+	sOne.firstDrawn.Store(true)
+	var oneBuf bytes.Buffer
+	sOne.appendBar(&oneBuf)
+
+	if plainBuf.String() != oneBuf.String() {
+		t.Fatalf("1-tab bar diverged from baseline:\n got: %q\nwant: %q", oneBuf.String(), plainBuf.String())
+	}
+	if _, ok := sOne.barLay.segment(barSegmentTabs); ok {
+		t.Fatal("1-tab bar exposed barSegmentTabs")
+	}
+
+	// Multi-tab renders [1/2] before the anchored right status group within cols.
+	content, layout := renderBar(cols, barContent{
+		indicator: "⬒",
+		colour:    "240a",
+		url:       "https://example.org/",
+		tabs:      "[1/2]",
+	})
+	if w := runewidth.StringWidth(content); w != cols {
+		t.Fatalf("multi-tab bar width = %d, want %d", w, cols)
+	}
+	if !strings.Contains(content, "│ [1/2] │ ⬒  │ 240a │ ☰") {
+		t.Fatalf("multi-tab bar %q missing [1/2] before right status group", content)
+	}
+	tabSeg, ok := layout.segment(barSegmentTabs)
+	if !ok {
+		t.Fatal("multi-tab bar missing barSegmentTabs")
+	}
+	if kind, hit := layout.hit(tabSeg.col); !hit || kind != barSegmentTabs {
+		t.Fatalf("hit(%d) = (%d, %v), want barSegmentTabs", tabSeg.col, kind, hit)
+	}
+	indSeg, _ := layout.segment(barSegmentIndicator)
+	if tabSeg.col+tabSeg.width+1 != indSeg.col {
+		t.Fatalf("tab segment ends at %d, want separator before indicator at %d", tabSeg.col+tabSeg.width-1, indSeg.col)
+	}
+	menuPlain, _ := sPlain.barLay.segment(barSegmentMenu)
+	menuMulti, _ := layout.segment(barSegmentMenu)
+	if menuPlain != menuMulti {
+		t.Fatalf("menu moved with tab indicator: %+v vs %+v", menuMulti, menuPlain)
+	}
+}

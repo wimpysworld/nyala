@@ -16,6 +16,7 @@ import (
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/wimpysworld/nyala/internal/render"
 )
@@ -26,28 +27,65 @@ import (
 // re-navigate after a crash. Keep this struct thin: the screencast loop,
 // snapshot decode, frame sync, and launch logic live in their own files.
 type ChromiumEngine struct {
-	// mu guards the session and geometry fields read or written from both the
+	// mu guards the session, tab, and geometry fields read or written across the
 	// viewer goroutine (Resize, SetBackend, SendKey, SendMouse, SendScroll,
-	// dispatchWheel) and the supervisor goroutine (startSession,
-	// teardownSession, launch, rebuild): ctx, cancel, acks, text, frame, cols,
-	// rows, scrollX, scrollY, scrollYTarget, click, backend, cellW, cellH,
-	// profileDir, remoteURL, profileGuard, connectSharedOp, windowID, inputFailures and
-	// fontForcingID. Lock, copy the fields into locals or write the updates,
-	// unlock, then run the chromedp I/O on the locals. Never hold mu across a
-	// chromedp.Run or a channel send, or it deadlocks with the supervisor.
+	// dispatchWheel), the tab worker (runTabWorker), and the supervisor
+	// goroutine (startSession, teardownSession, launch, rebuild): ctx,
+	// browserCtx, browserCancel, initialTabCancel, streamCtx, streamCancel,
+	// closeBrowserOp, cancel, closeTimeout, tabs, tabByID, activeTabID,
+	// tabEvents, tabOps, tabWorkerDone, textSyncDone, streamSeq, sessionCrashed,
+	// sessionCrashedOnce, frames, rawQ, acks, ackPumpDone, text, reSnap, reflow,
+	// scroll, reEmit, framePublisherDone, lifecycle, cols, rows, scrollX,
+	// scrollY, scrollYTarget, click, backend, cellW, cellH, profileDir,
+	// remoteURL, profileGuard, connectSharedOp, windowID, inputFailures,
+	// fontForcingID, forcedCellW, forcedCellH, layoutShiftID, layoutShiftCtxID,
+	// layoutShiftActive, sessionActive, cursorCtxID, loadState, screencastFmt,
+	// screencastStarted, sizedSurfaceW, sizedSurfaceH, sizedScale, and
+	// sessionStreamErr (along with the display, probe, and configuration fields
+	// marked guarded by mu below). Lock, copy the fields into locals or write
+	// the updates, unlock, then run the chromedp I/O on the locals. Never hold
+	// mu across a chromedp.Run or a channel send, or it deadlocks with the
+	// supervisor.
 	mu sync.Mutex
 
-	// Session context, bounded graceful close, and raw cancellation. For a
-	// private engine ctx is chromedp's first context and closeBrowserOp closes
-	// the browser. For a shared profile ctx is this instance's target context
-	// and closeBrowserOp is sharedCloseOp, whose closures hold the websocket
-	// cancel. teardownSession snapshots and clears all three together.
-	ctx            context.Context
-	closeBrowserOp func(context.Context) error
-	cancel         context.CancelFunc
+	// Session, browser, and active-stream contexts, bounded graceful close, and
+	// raw cancellation, guarded by mu. For a private engine, ctx and browserCtx
+	// start as chromedp's first context, browserCancel equals cancel, and
+	// closeBrowserOp closes the browser. For a shared profile or remote attach,
+	// ctx is the active target context, browserCtx is the browser websocket
+	// holder context, browserCancel closes the websocket, initialTabCancel hands
+	// the initial target's cancel func to tab0 during launch, and closeBrowserOp
+	// is sharedCloseOp or remoteCloseOp (whose closures hold the websocket
+	// cancel). streamCtx and streamCancel scope the active tab's screencast and
+	// text-sync goroutines so tab switches cancel them without tearing down the
+	// browser. teardownSession snapshots the shutdown handles (ctx, browserCtx,
+	// browserCancel, streamCancel, closeBrowserOp, and cancel) and clears all
+	// eight fields together under mu.
+	ctx              context.Context
+	browserCtx       context.Context
+	browserCancel    context.CancelFunc
+	initialTabCancel context.CancelFunc
+	streamCtx        context.Context
+	streamCancel     context.CancelFunc
+	closeBrowserOp   func(context.Context) error
+	cancel           context.CancelFunc
 	// closeTimeout is a lifecycle-test override. Production uses
 	// gracefulCloseTimeout.
 	closeTimeout time.Duration
+
+	// Owned browser tabs and serialised tab lifecycle worker, guarded by mu.
+	// teardownSession clears every field here except tabEvents (engine-lifetime)
+	// and streamSeq (reset by startSession).
+	tabs               []*tabEntry
+	tabByID            map[target.ID]*tabEntry
+	activeTabID        target.ID
+	tabEvents          chan struct{}
+	tabOps             *tabOpQueue
+	tabWorkerDone      chan struct{}
+	textSyncDone       chan struct{}
+	streamSeq          uint64
+	sessionCrashed     chan struct{}
+	sessionCrashedOnce *sync.Once
 
 	// Page state held outside chromedp for crash recovery.
 	url     string // launch URL, recorded once by Navigate and never rewritten
@@ -372,6 +410,7 @@ func New(browserFlag string) *ChromiumEngine {
 		backend:     render.BackendBlock,
 		browserFlag: browserFlag,
 		closing:     make(chan struct{}),
+		tabEvents:   make(chan struct{}, 1),
 		proxy:       proxy,
 		proxyErr:    proxyErr,
 		ingest:      newIngestCounter(),
@@ -505,6 +544,7 @@ func (e *ChromiumEngine) SetColourScheme(scheme string) {
 	e.mu.Lock()
 	e.colourScheme = scheme
 	active := e.sessionActive
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	reSnap := e.reSnap
 	e.mu.Unlock()
@@ -515,6 +555,11 @@ func (e *ChromiumEngine) SetColourScheme(scheme string) {
 	defer cancel()
 	if err := e.applyColourScheme(runCtx, scheme); err != nil {
 		return
+	}
+	if tab != nil {
+		e.mu.Lock()
+		tab.colourScheme = scheme
+		e.mu.Unlock()
 	}
 	if reSnap != nil {
 		select {
@@ -715,14 +760,17 @@ func (e *ChromiumEngine) SetBackend(backend render.Backend) {
 // the engine holds. Any other key routes to DispatchKeyEvent for a focused
 // element to receive; typed text takes SendText instead.
 func (e *ChromiumEngine) SendKey(k Key) {
-	ctx := e.inputCtx()
+	e.mu.Lock()
+	tab := e.activeTabLocked()
+	ctx := e.ctx
+	e.mu.Unlock()
 	if ctx == nil {
 		return
 	}
 	if params := keyStrokeParams(k.Code, k.Mod); params != nil {
 		tasks := keyStrokeTasks(params)
 		if strokeScrolls(k.Code) {
-			e.dispatchScrollingStroke(ctx, tasks)
+			e.dispatchScrollingStroke(ctx, tab, tasks)
 			return
 		}
 		e.dispatchInput(ctx, tasks)
@@ -802,6 +850,11 @@ func (e *ChromiumEngine) dispatchWheelFrom(dx, dy, mod int, atCell bool, col, ro
 		e.scrollY += dy
 		e.scrollYTarget = e.scrollY
 	}
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.scrollX = e.scrollX
+		tab.scrollY = e.scrollY
+		tab.scrollYTarget = e.scrollYTarget
+	}
 	ctx := e.ctx
 	cx, cy := e.wheelPositionLocked(atCell, col, row)
 	e.mu.Unlock()
@@ -820,9 +873,23 @@ func (e *ChromiumEngine) dispatchWheelFrom(dx, dy, mod int, atCell bool, col, ro
 // follow the page; otherwise the wheel transport, the whole-cell snap, and the
 // crash-recovery replay all work from an offset the page never had.
 func (e *ChromiumEngine) adoptScrollLocked(sx, sy float64) {
-	e.scrollX = int(math.Round(sx))
-	e.scrollY = int(math.Round(sy))
-	e.scrollYTarget = e.scrollY
+	e.adoptScrollForTabLocked(e.activeTabLocked(), sx, sy)
+}
+
+func (e *ChromiumEngine) adoptScrollForTabLocked(tab *tabEntry, sx, sy float64) {
+	rx := int(math.Round(sx))
+	ry := int(math.Round(sy))
+	if tab != nil {
+		tab.scrollX = rx
+		tab.scrollY = ry
+		tab.scrollYTarget = ry
+		if !e.isActiveTabLocked(tab) {
+			return
+		}
+	}
+	e.scrollX = rx
+	e.scrollY = ry
+	e.scrollYTarget = ry
 }
 
 // snapCellHeightLocked returns the CSS-pixel cell height a page-side scroll

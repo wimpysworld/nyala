@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"bytes"
 	"image"
 	"testing"
 
@@ -89,5 +90,58 @@ func TestDrainFramesClosedMidDrainStops(t *testing.T) {
 	// The newest seen before close is returned; the caller stops the loop on !ok.
 	if w := got.Img.Bounds().Dx(); w != 5 {
 		t.Fatalf("returned frame id = %d, want 5 (last before close)", w)
+	}
+}
+
+// TestHandleTabChangeResetsMenuSelectionOnCommandListChange reproduces the
+// menu retargeting bug where losing an inactive tab while Close Tab is
+// selected leaves menuSel pointing at Quit in the one-tab menu.
+func TestHandleTabChangeResetsMenuSelectionOnCommandListChange(t *testing.T) {
+	eng := &tabTestEngine{
+		state: TabState{
+			Active: 0,
+			Count:  2,
+			Tabs: []TabInfo{
+				{ID: "t1"},
+				{ID: "t2"},
+			},
+		},
+	}
+	st := NewState(80, 24)
+	s := &streamSession{
+		eng:             eng,
+		st:              &st,
+		tty:             &bytes.Buffer{},
+		lastActiveTabID: "t1",
+		lastTabCount:    2,
+	}
+
+	s.enterMenu()
+	// Select Close Tab (index 4 in the multi-tab menu, same index as Quit in the one-tab menu).
+	s.menuSel = 4
+	eng.state = TabState{Active: 0, Count: 1, Tabs: []TabInfo{{ID: "t1"}}}
+	s.handleTabChange(true)
+	if s.menuSel != 0 {
+		t.Fatalf("menuSel after 2->1 tab change = %d, want 0", s.menuSel)
+	}
+	if s.handleKey(keyEvent{b: keyEnter}) {
+		t.Fatal("Enter after 2->1 inactive tab close quit the session")
+	}
+
+	// Opening an inactive tab from 1->2 also changes the command list and resets menuSel.
+	s.enterMenu()
+	s.menuSel = 3 // About in the one-tab menu, Next Tab in the multi-tab menu.
+	eng.state = TabState{Active: 0, Count: 2, Tabs: []TabInfo{{ID: "t1"}, {ID: "t2"}}}
+	s.handleTabChange(true)
+	if s.menuSel != 0 {
+		t.Fatalf("menuSel after 1->2 tab change = %d, want 0", s.menuSel)
+	}
+
+	// Changing between multi-tab counts (2->3) leaves the menu commands and selection intact.
+	s.menuSel = 4
+	eng.state = TabState{Active: 0, Count: 3, Tabs: []TabInfo{{ID: "t1"}, {ID: "t2"}, {ID: "t3"}}}
+	s.handleTabChange(true)
+	if s.menuSel != 4 {
+		t.Fatalf("menuSel after 2->3 tab change = %d, want 4", s.menuSel)
 	}
 }

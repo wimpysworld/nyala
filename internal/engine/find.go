@@ -175,8 +175,22 @@ func (e *ChromiumEngine) FindState() FindState {
 // carries neither the highlights nor the page-side state, so a stale count must
 // not survive the navigation.
 func (e *ChromiumEngine) resetFind() {
+	e.resetFindForTab(nil)
+}
+
+func (e *ChromiumEngine) resetFindForTab(tab *tabEntry) {
 	e.mu.Lock()
-	e.find = FindState{}
+	if tab != nil {
+		tab.find = FindState{}
+		if e.isActiveTabLocked(tab) {
+			e.find = FindState{}
+		}
+	} else {
+		e.find = FindState{}
+		if cur := e.activeTabLocked(); cur != nil {
+			cur.find = FindState{}
+		}
+	}
 	e.mu.Unlock()
 }
 
@@ -186,6 +200,7 @@ func (e *ChromiumEngine) resetFind() {
 // search sees a search in flight rather than a stale count presented as current.
 func (e *ChromiumEngine) dispatchFind(op findOp, query string, step int) {
 	e.mu.Lock()
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	cfg, run := e.findConfigLocked(op, query, step)
 	e.mu.Unlock()
@@ -193,12 +208,12 @@ func (e *ChromiumEngine) dispatchFind(op findOp, query string, step int) {
 		return
 	}
 	if ctx == nil {
-		e.applyFindResult(findResult{}, errNoSession)
+		e.applyFindResultForTab(tab, findResult{}, errNoSession)
 		return
 	}
 	var res findResult
 	err := e.runInput(ctx, chromedp.Evaluate(buildFindScript(cfg), &res))
-	e.applyFindResult(res, err)
+	e.applyFindResultForTab(tab, res, err)
 }
 
 // errNoSession reports a dispatch with no live session, so the search state
@@ -226,6 +241,9 @@ func (e *ChromiumEngine) findConfigLocked(op findOp, query string, step int) (fi
 		e.find.Pending = true
 	default:
 		e.find = FindState{Query: query, Pending: true}
+	}
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.find = e.find
 	}
 	cellHeight := e.snapCellHeightLocked()
 	ink := "black"
@@ -255,8 +273,29 @@ func (e *ChromiumEngine) findConfigLocked(op findOp, query string, step int) (fi
 // leaves the wheel transport, the Home key, and crash recovery aligned with
 // where the page actually sits.
 func (e *ChromiumEngine) applyFindResult(res findResult, err error) {
+	e.applyFindResultForTab(nil, res, err)
+}
+
+func (e *ChromiumEngine) applyFindResultForTab(tab *tabEntry, res findResult, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if tab != nil {
+		tab.find.Pending = false
+		if err != nil {
+			tab.find.Failed = true
+		} else {
+			tab.find.Failed = false
+			tab.find.Total = res.Total
+			tab.find.Current = res.Current
+		}
+		if e.isActiveTabLocked(tab) {
+			e.find = tab.find
+		}
+		if err == nil {
+			e.adoptScrollForTabLocked(tab, res.ScrollX, res.ScrollY)
+		}
+		return
+	}
 	e.find.Pending = false
 	if err != nil {
 		e.find.Failed = true

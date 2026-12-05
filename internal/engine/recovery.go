@@ -50,6 +50,8 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		timer.mark(labelRemoteAttached + ": " + strings.Join(RemoteLostControls(), ", "))
 	}
 	ctx := e.ctx
+	browserCtx := e.browserCtx
+	tab0 := e.activeTabLocked()
 	url := e.url
 	frames := e.frames
 	closing := e.closing
@@ -59,6 +61,9 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		// stale offset from another document must not replay onto it.
 		scrollX, scrollY = 0, 0
 		e.scrollX, e.scrollY, e.scrollYTarget = 0, 0, 0
+	}
+	if tab0 != nil {
+		tab0.scrollX, tab0.scrollY, tab0.scrollYTarget = e.scrollX, e.scrollY, e.scrollYTarget
 	}
 	cx, cy := wheelCentre(e.cols, e.rows, e.cellW, e.cellH, e.layoutScale())
 	e.mu.Unlock()
@@ -93,8 +98,8 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// switch (restartStream), reflow carries the debounced networkAlmostIdle late
 	// reflow (watchLifecycle), and scroll carries the debounced scroll-offset change the
 	// frame loop detects. Each is capacity 1 latest-wins, so a burst coalesces to one
-	// wake. All are goroutine-scoped to this session, so ctx cancellation stops the
-	// goroutines and the channels need no teardown reset beyond clearing the fields.
+	// wake. All are goroutine-scoped to this stream, so streamCtx cancellation stops
+	// the goroutines cleanly on tab switch or session teardown.
 	reSnap := make(chan struct{}, 1)
 	reflow := make(chan struct{}, 1)
 	scroll := make(chan struct{}, 1)
@@ -102,8 +107,19 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// frame loop, so a static page repaints with text once the snapshot publishes.
 	// Capacity 1 latest-wins, so a burst of publishes coalesces to one re-emit.
 	reEmit := make(chan struct{}, 1)
-	lifecycle := newSessionLifecycle()
+	var lifecycle *sessionLifecycle
+	if tab0 != nil && tab0.lifecycle != nil {
+		lifecycle = tab0.lifecycle
+	} else {
+		lifecycle = newSessionLifecycle()
+	}
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	tabOps := newTabOpQueue()
+	crashed = make(chan struct{})
+	crashedOnce := &sync.Once{}
 	if err := e.activateSession(ctx, func() {
+		e.streamCtx = streamCtx
+		e.streamCancel = streamCancel
 		e.rawQ = rawQ
 		e.acks = acks
 		e.ackPumpDone = ackPumpDone
@@ -116,7 +132,15 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		e.timing = timer
 		e.screencastFmt = screencastFmt{}
 		e.screencastStarted = false
+		e.streamSeq = 0
+		e.tabOps = tabOps
+		e.sessionCrashed = crashed
+		e.sessionCrashedOnce = crashedOnce
+		if tab0 != nil {
+			tab0.colourScheme = e.colourScheme
+		}
 	}); err != nil {
+		streamCancel()
 		e.teardownSession()
 		return nil, err
 	}
@@ -124,18 +148,20 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// Every listener, queue, worker, collector, and acknowledgement path is live
 	// before navigation. Page.navigate can commit and paint immediately, so no
 	// event or first post-commit frame may race plumbing construction.
-	crashed = make(chan struct{})
-	e.watchCrash(crashed)
-	e.watchLifecycle(ctx, lifecycle)
+	if tab0 != nil {
+		e.watchTabCrash(tab0, crashed, crashedOnce)
+		e.watchLifecycleForTab(tab0)
+		e.registerTabScreencastListener(tab0)
+	} else {
+		e.watchCrash(crashed)
+		e.watchLifecycle(ctx, lifecycle)
+		e.registerScreencastListener(ctx, rawQ)
+	}
+	e.watchBrowserTargets(browserCtx, tabOps)
 	go func() {
 		defer close(ackPumpDone)
-		e.ackPump(ctx, acks)
+		e.ackPump(streamCtx, acks)
 	}()
-	// Register the frame listener once, on this fresh session context, before the
-	// first startScreencast. restartStream re-issues startScreencast on the same
-	// context, so registering here (not in startScreencast) keeps a backend switch
-	// or resize from leaking a second listener.
-	e.registerScreencastListener(ctx, rawQ)
 	{
 		// Live: a pool of decode workers feeds one collector that re-serialises them by
 		// arrival sequence and owns the compose, the held-frame re-emit, the scroll
@@ -147,7 +173,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		e.mu.Lock()
 		e.framePublisherDone = publisherDone
 		e.mu.Unlock()
-		go e.runDecodePipeline(ctx, rawQ, decoded, frames, ts, scroll, reEmit, workers, publisherDone)
+		go e.runDecodePipeline(streamCtx, rawQ, decoded, frames, ts, scroll, reEmit, workers, publisherDone)
 	}
 
 	// Dispatch raw Page.navigate and wait only for its matching main-frame commit.
@@ -172,24 +198,37 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	timer.mark(labelScreencastStarted)
 	// Text sync starts only after the committed document exists. Its first
 	// snapshot separately waits for this main frame's first contentful paint.
-	go e.runTextSync(ctx, ts, reSnap, reflow, scroll, reEmit)
+	textSyncDone := make(chan struct{})
+	tabWorkerDone := make(chan struct{})
+	e.mu.Lock()
+	e.textSyncDone = textSyncDone
+	e.tabWorkerDone = tabWorkerDone
+	e.mu.Unlock()
+	go func() {
+		defer close(textSyncDone)
+		e.runTextSync(streamCtx, ts, reSnap, reflow, scroll, reEmit)
+	}()
+	// Start the serialised tab worker after initial tab 0 setup finishes so any
+	// Target.targetCreated queued during load drains cleanly without racing startup.
+	go e.runTabWorker(browserCtx, tabOps, tabWorkerDone)
 	if scrollX != 0 || scrollY != 0 {
 		// Replay the held offset only after the main frame's first
 		// contentful paint: at commit the document has no height yet, so
 		// Chromium would clamp the wheel to zero and lose the position. The
-		// goroutine is session-scoped; teardown cancels ctx and ends it.
+		// goroutine is stream-scoped; tab switch or teardown cancels streamCtx.
 		go func() {
 			select {
 			case <-lifecycle.fcp:
-			case <-ctx.Done():
+			case <-streamCtx.Done():
 				return
 			}
 			wheel := input.DispatchMouseEvent(input.MouseWheel, cx, cy).
 				WithDeltaX(float64(scrollX)).
 				WithDeltaY(float64(scrollY))
-			_ = chromedp.Run(ctx, wheel)
+			_ = chromedp.Run(streamCtx, wheel)
 		}()
 	}
+	e.notifyTabEvents()
 	return crashed, nil
 }
 
@@ -443,6 +482,33 @@ func (s *sessionLifecycle) recordFCP(frameID cdp.FrameID, loaderID ...cdp.Loader
 	return true
 }
 
+// seedFrame records the initial main-frame identifiers read from
+// Page.getFrameTree when attaching to an already-existing target, without
+// overwriting a main frame already recorded by an EventFrameNavigated commit.
+func (s *sessionLifecycle) seedFrame(frame *cdp.Frame) {
+	if s == nil || frame == nil || frame.ParentID != "" {
+		return
+	}
+	s.mu.Lock()
+	if s.mainFrame == "" {
+		s.mainFrame = frame.ID
+		s.mainLoader = frame.LoaderID
+	}
+	s.mu.Unlock()
+}
+
+// latchReady marks DOMContentLoaded and firstContentfulPaint as already
+// reached when attaching to a target whose document has progressed past
+// "loading", so runTextSync and AfterFCP frames never stall on past events.
+func (s *sessionLifecycle) latchReady() {
+	if s == nil {
+		return
+	}
+	s.afterFCP.Store(true)
+	s.domOnce.Do(func() { close(s.domReady) })
+	s.fcpOnce.Do(func() { close(s.fcp) })
+}
+
 // isMainFrame reports whether frameID is the recorded main frame, so the
 // lifecycle watcher applies within-document URL updates from the top frame
 // only and ignores subframe events. It is false before the first commit.
@@ -508,48 +574,63 @@ func (e *ChromiumEngine) afterMainFrameFCP() bool {
 // highlights nor the page-side match list. It attaches before raw navigation and
 // before screencast start.
 func (e *ChromiumEngine) watchLifecycle(ctx context.Context, lifecycle *sessionLifecycle) {
-	chromedp.ListenTarget(ctx, func(ev any) {
+	e.watchLifecycleWithTab(ctx, nil, lifecycle)
+}
+
+func (e *ChromiumEngine) watchLifecycleForTab(tab *tabEntry) {
+	if tab == nil || tab.listenerCtx == nil {
+		return
+	}
+	e.watchLifecycleWithTab(tab.listenerCtx, tab, tab.lifecycle)
+}
+
+func (e *ChromiumEngine) watchLifecycleWithTab(listenCtx context.Context, tab *tabEntry, lifecycle *sessionLifecycle) {
+	targetCtx := listenCtx
+	if tab != nil && tab.ctx != nil {
+		targetCtx = tab.ctx
+	}
+	chromedp.ListenTarget(listenCtx, func(ev any) {
 		switch t := ev.(type) {
 		case *page.EventFrameNavigated:
 			lifecycle.recordCommit(t.Frame)
 			if t.Frame != nil && t.Frame.ParentID == "" {
-				e.applyLoadEvent(loadEventCommit)
-				e.recordCurrentURL(t.Frame.URL)
+				e.applyLoadEventForTab(tab, loadEventCommit)
+				e.recordTabURL(tab, t.Frame.URL)
 				// The new document carries neither the search highlights nor
 				// the page-side search state, so the held counts go with it.
-				e.resetFind()
-				e.refreshTitle()
+				e.resetFindForTab(tab)
+				e.refreshTitleForTab(tab)
 			}
 		case *page.EventNavigatedWithinDocument:
 			if lifecycle.isMainFrame(t.FrameID) {
-				e.recordCurrentURL(t.URL)
-				e.refreshTitle()
+				e.recordTabURL(tab, t.URL)
+				e.refreshTitleForTab(tab)
 			}
 		case *target.EventTargetInfoChanged:
-			e.handleTargetInfoChanged(ctx, t.TargetInfo)
+			e.handleTargetInfoChangedForTab(targetCtx, tab, t.TargetInfo)
 		case *page.EventLifecycleEvent:
 			switch t.Name {
 			case "DOMContentLoaded":
 				if lifecycle.recordDOMContentLoaded(t.FrameID, t.LoaderID) {
-					e.applyLoadEvent(loadEventDOMReady)
+					e.applyLoadEventForTab(tab, loadEventDOMReady)
 				}
 			case "firstContentfulPaint":
 				if lifecycle.recordFCP(t.FrameID, t.LoaderID) {
-					e.applyLoadEvent(loadEventFCP)
-					e.pokeReflow()
+					e.applyLoadEventForTab(tab, loadEventFCP)
+					e.pokeReflowForTab(tab)
 				}
 			case "load":
 				if lifecycle.isMainFrame(t.FrameID) {
-					e.applyLoadEvent(loadEventLoad)
+					e.applyLoadEventForTab(tab, loadEventLoad)
 				}
 			case "networkAlmostIdle":
-				e.pokeReflow()
+				e.pokeReflowForTab(tab)
 			}
 		case *runtime.EventBindingCalled:
 			if isLayoutShiftBinding(t.Name) {
 				kind, ok := parseLayoutShiftPayload(t.Payload)
 				if ok {
-					e.handleLayoutShiftPayload(kind, t.ExecutionContextID)
+					e.handleLayoutShiftPayloadForTab(tab, kind, t.ExecutionContextID)
 				}
 			}
 		}
@@ -635,24 +716,48 @@ func (e *ChromiumEngine) LoadState() render.LoadState {
 // The startup navigation error is exempt, because startSession records it
 // after teardown so the viewer sees the error state.
 func (e *ChromiumEngine) applyLoadEvent(ev loadEvent) {
+	e.applyLoadEventForTab(nil, ev)
+}
+
+func (e *ChromiumEngine) applyLoadEventForTab(tab *tabEntry, ev loadEvent) {
 	e.mu.Lock()
 	if e.sessionActive || ev == loadEventNavError {
-		e.loadState = transitionLoadState(e.loadState, ev)
+		if tab != nil {
+			tab.loadState = transitionLoadState(tab.loadState, ev)
+			if e.isActiveTabLocked(tab) {
+				e.loadState = tab.loadState
+			}
+		} else {
+			e.loadState = transitionLoadState(e.loadState, ev)
+			if active := e.activeTabLocked(); active != nil {
+				active.loadState = e.loadState
+			}
+		}
 	}
 	e.mu.Unlock()
 }
 
-// recordNavDispatchError records a failed navigation dispatch from OpenURL or
-// SendNav as the error load state, so a navigation that never starts does not
+// recordNavDispatchErrorForTab records a failed navigation dispatch from OpenURL
+// or SendNav as the error load state, so a navigation that never starts does not
 // leave the indicator stuck at indeterminate. Unlike the startup navigation
 // error, it applies only while sessionActive is set: the session stays live
 // around a mid-session dispatch failure, and a dispatch that loses a race with
 // teardown must not repopulate the cleared state. The next successful commit
 // resets the state to indeterminate, so the error is bounded.
-func (e *ChromiumEngine) recordNavDispatchError() {
+func (e *ChromiumEngine) recordNavDispatchErrorForTab(tab *tabEntry) {
 	e.mu.Lock()
 	if e.sessionActive {
-		e.loadState = transitionLoadState(e.loadState, loadEventNavError)
+		if tab != nil {
+			tab.loadState = transitionLoadState(tab.loadState, loadEventNavError)
+			if e.isActiveTabLocked(tab) {
+				e.loadState = tab.loadState
+			}
+		} else {
+			e.loadState = transitionLoadState(e.loadState, loadEventNavError)
+			if active := e.activeTabLocked(); active != nil {
+				active.loadState = e.loadState
+			}
+		}
 	}
 	e.mu.Unlock()
 }
@@ -670,34 +775,62 @@ func (e *ChromiumEngine) recordNavDispatchError() {
 // pokes the reflow channel. It is the listener logic, factored out of
 // watchLifecycle so it is unit-tested without a browser.
 func (e *ChromiumEngine) handleLayoutShiftPayload(kind string, ctxID runtime.ExecutionContextID) {
+	e.handleLayoutShiftPayloadForTab(nil, kind, ctxID)
+}
+
+func (e *ChromiumEngine) handleLayoutShiftPayloadForTab(tab *tabEntry, kind string, ctxID runtime.ExecutionContextID) {
 	switch kind {
 	case layoutShiftPayloadAnnounce:
 		e.mu.Lock()
-		active := e.layoutShiftActive
-		wasEmpty := e.layoutShiftCtxID == 0
-		if active {
-			e.layoutShiftCtxID = ctxID
+		var active, wasEmpty, poke bool
+		if tab != nil {
+			active = tab.layoutShiftActive
+			wasEmpty = tab.layoutShiftCtxID == 0
+			if active {
+				tab.layoutShiftCtxID = ctxID
+				if e.isActiveTabLocked(tab) {
+					e.layoutShiftCtxID = ctxID
+					poke = wasEmpty && ctxID != 0
+				}
+			}
+		} else {
+			active = e.layoutShiftActive
+			wasEmpty = e.layoutShiftCtxID == 0
+			if active {
+				e.layoutShiftCtxID = ctxID
+				if cur := e.activeTabLocked(); cur != nil {
+					cur.layoutShiftCtxID = ctxID
+				}
+				poke = wasEmpty && ctxID != 0
+			}
 		}
 		e.mu.Unlock()
-		if active && wasEmpty && ctxID != 0 {
+		if poke {
 			e.pokeReflow()
 		}
 	case layoutShiftPayloadShift:
-		e.pokeReflow()
+		e.pokeReflowForTab(tab)
 	}
 }
 
-// refreshTitle reads document.title asynchronously for CurrentTitle after a
-// main-frame navigation. It evaluates in the held layout-shift isolated world
+// refreshTitleForTab reads document.title asynchronously for CurrentTitle after
+// a main-frame navigation. It evaluates in the held layout-shift isolated world
 // through walkEvaluateParams, so the page cannot observe the read, and runs on
 // its own goroutine bounded by inputDispatchTimeout, so a wedged browser drops
 // the read instead of parking the event thread. A zero context id or an
 // evaluate error records nothing; Target.targetInfoChanged covers the title
 // once the world announces or the page sets it later.
-func (e *ChromiumEngine) refreshTitle() {
+func (e *ChromiumEngine) refreshTitleForTab(tab *tabEntry) {
 	e.mu.Lock()
-	ctx := e.ctx
-	ctxID := e.layoutShiftCtxID
+	var ctx context.Context
+	var ctxID runtime.ExecutionContextID
+	if tab != nil {
+		ctx = tab.ctx
+		ctxID = tab.layoutShiftCtxID
+	} else {
+		ctx = e.ctx
+		ctxID = e.layoutShiftCtxID
+	}
 	e.mu.Unlock()
 	if ctx == nil || ctxID == 0 {
 		return
@@ -722,7 +855,7 @@ func (e *ChromiumEngine) refreshTitle() {
 		if err != nil {
 			return
 		}
-		e.recordTitleForContext(ctxID, title)
+		e.recordTitleForContextForTab(tab, ctxID, title)
 	}()
 }
 
@@ -733,14 +866,36 @@ func (e *ChromiumEngine) refreshTitle() {
 // session's title with the dead session's. This mirrors the sessionActive
 // discipline applyLoadEvent and handleLayoutShiftPayload use.
 func (e *ChromiumEngine) recordTitleForContext(ctxID runtime.ExecutionContextID, title string) {
-	e.mu.Lock()
-	if e.sessionActive && e.layoutShiftCtxID == ctxID {
-		e.currentTitle = title
-	}
-	e.mu.Unlock()
+	e.recordTitleForContextForTab(nil, ctxID, title)
 }
 
-// handleTargetInfoChanged records a title change reported by
+func (e *ChromiumEngine) recordTitleForContextForTab(tab *tabEntry, ctxID runtime.ExecutionContextID, title string) {
+	changed := false
+	e.mu.Lock()
+	if e.sessionActive {
+		if tab != nil {
+			if tab.layoutShiftCtxID == ctxID {
+				changed = tab.currentTitle != title
+				tab.currentTitle = title
+				if e.isActiveTabLocked(tab) {
+					e.currentTitle = title
+				}
+			}
+		} else if e.layoutShiftCtxID == ctxID {
+			e.currentTitle = title
+			if cur := e.activeTabLocked(); cur != nil {
+				changed = cur.currentTitle != title
+				cur.currentTitle = title
+			}
+		}
+	}
+	e.mu.Unlock()
+	if changed {
+		e.notifyTabEvents()
+	}
+}
+
+// handleTargetInfoChangedForTab records a title change reported by
 // Target.targetInfoChanged for the engine's own page target, which covers SPA
 // title changes without a navigation. It resolves the engine's target id from
 // the chromedp context lazily, because the target attaches after the listener
@@ -748,20 +903,49 @@ func (e *ChromiumEngine) recordTitleForContext(ctxID runtime.ExecutionContextID,
 // only when the title differs from the held one, and only while ctx is still
 // the live session's context, so an event delivered as a dying session tears
 // down cannot overwrite the rebuilt session's title.
-func (e *ChromiumEngine) handleTargetInfoChanged(ctx context.Context, info *target.Info) {
-	c := chromedp.FromContext(ctx)
-	if c == nil || c.Target == nil {
-		return
+func (e *ChromiumEngine) handleTargetInfoChangedForTab(ctx context.Context, tab *tabEntry, info *target.Info) {
+	var ownID target.ID
+	var curTitle string
+	if tab != nil {
+		ownID = tab.id
+		e.mu.Lock()
+		curTitle = tab.currentTitle
+		e.mu.Unlock()
+	} else {
+		c := chromedp.FromContext(ctx)
+		if c == nil || c.Target == nil {
+			return
+		}
+		ownID = c.Target.TargetID
+		curTitle = e.CurrentTitle()
 	}
-	title, ok := titleFromTargetInfo(info, c.Target.TargetID, e.CurrentTitle())
+	title, ok := titleFromTargetInfo(info, ownID, curTitle)
 	if !ok {
 		return
 	}
+	changed := false
 	e.mu.Lock()
-	if e.sessionActive && e.ctx == ctx {
-		e.currentTitle = title
+	if e.sessionActive {
+		if tab != nil {
+			if e.tabByID[tab.id] == tab {
+				tab.currentTitle = title
+				if e.isActiveTabLocked(tab) {
+					e.currentTitle = title
+				}
+				changed = true
+			}
+		} else if e.ctx == ctx {
+			e.currentTitle = title
+			if cur := e.activeTabLocked(); cur != nil {
+				cur.currentTitle = title
+			}
+			changed = true
+		}
 	}
 	e.mu.Unlock()
+	if changed {
+		e.notifyTabEvents()
+	}
 }
 
 // titleFromTargetInfo decides whether a Target.targetInfoChanged event carries
@@ -828,7 +1012,15 @@ func parseLayoutShiftPayload(payload string) (kind string, ok bool) {
 // startSession sets the channel and teardownSession clears it; a nil channel drops
 // the poke, which the no-backstop trigger tolerates.
 func (e *ChromiumEngine) pokeReflow() {
+	e.pokeReflowForTab(nil)
+}
+
+func (e *ChromiumEngine) pokeReflowForTab(tab *tabEntry) {
 	e.mu.Lock()
+	if tab != nil && !e.isActiveTabLocked(tab) {
+		e.mu.Unlock()
+		return
+	}
 	reflow := e.reflow
 	e.mu.Unlock()
 	if reflow == nil {
@@ -857,19 +1049,36 @@ func (e *ChromiumEngine) pokeReflow() {
 func (e *ChromiumEngine) teardownSession() {
 	e.mu.Lock()
 	ctx := e.ctx
+	browserCtx := e.browserCtx
 	closeBrowser := e.closeBrowserOp
 	cancel := e.cancel
+	browserCancel := e.browserCancel
 	closeTimeout := e.closeTimeout
+	streamCancel := e.streamCancel
 	acks := e.acks
 	ackPumpDone := e.ackPumpDone
 	publisherDone := e.framePublisherDone
+	textSyncDone := e.textSyncDone
+	tabOps := e.tabOps
+	tabWorkerDone := e.tabWorkerDone
+	remainingTabs := e.tabs
 	frames := e.frames
-	e.ctx, e.closeBrowserOp, e.cancel, e.acks, e.text = nil, nil, nil, nil, nil
+	e.ctx, e.browserCtx, e.browserCancel, e.initialTabCancel = nil, nil, nil, nil
+	e.streamCtx, e.streamCancel = nil, nil
+	e.closeBrowserOp, e.cancel, e.acks, e.text = nil, nil, nil, nil
 	e.ackPumpDone = nil
 	e.rawQ = nil
 	e.reSnap, e.reflow, e.scroll, e.reEmit = nil, nil, nil, nil
 	e.lifecycle = nil
 	e.framePublisherDone = nil
+	e.textSyncDone = nil
+	e.tabOps = nil
+	e.tabWorkerDone = nil
+	e.tabs = nil
+	e.tabByID = nil
+	e.activeTabID = ""
+	e.sessionCrashed = nil
+	e.sessionCrashedOnce = nil
 	e.screencastFmt = screencastFmt{}
 	e.screencastStarted = false
 	e.sizedSurfaceW, e.sizedSurfaceH, e.sizedScale = 0, 0, 0
@@ -884,17 +1093,32 @@ func (e *ChromiumEngine) teardownSession() {
 	e.sessionActive = false
 	e.loadState = transitionLoadState(e.loadState, loadEventTeardown)
 	e.mu.Unlock()
+	tabOps.stop(context.Canceled)
+	if streamCancel != nil {
+		streamCancel()
+	}
 	acks.stop()
 	if closeTimeout <= 0 {
 		closeTimeout = gracefulCloseTimeout
 	}
-	if ctx != nil && ctx.Err() == nil && closeBrowser != nil {
+	closeGuardCtx := browserCtx
+	if closeGuardCtx == nil {
+		closeGuardCtx = ctx
+	}
+	if closeGuardCtx != nil && closeGuardCtx.Err() == nil && closeBrowser != nil {
 		// chromedp.Cancel cancels ctx before it returns. Keep that cancellation
 		// separate from the deadline that bounds the graceful close attempt.
-		closeCtx, stopClose := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+		closeCtx, stopClose := context.WithTimeout(context.WithoutCancel(closeGuardCtx), closeTimeout)
 		closeDone := make(chan error, 1)
 		go func() {
-			closeDone <- closeBrowser(closeCtx)
+			var err error
+			if len(remainingTabs) > 0 {
+				err = closeRemainingTabs(closeCtx, browserCtx, remainingTabs)
+			}
+			if berr := closeBrowser(closeCtx); err == nil {
+				err = berr
+			}
+			closeDone <- err
 		}()
 		var closeFailed bool
 		select {
@@ -904,27 +1128,48 @@ func (e *ChromiumEngine) teardownSession() {
 			closeFailed = true
 		}
 		stopClose()
-		if closeFailed && cancel != nil {
-			cancel()
+		if closeFailed {
+			for _, tab := range remainingTabs {
+				if tab.listenerCancel != nil {
+					tab.listenerCancel()
+				}
+				if !tab.isPrivateRoot && tab.cancel != nil {
+					tab.cancel()
+				}
+			}
+			if cancel != nil {
+				cancel()
+			} else if browserCancel != nil {
+				browserCancel()
+			}
 		}
-	} else if cancel != nil {
-		cancel()
+	} else {
+		for _, tab := range remainingTabs {
+			if tab.listenerCancel != nil {
+				tab.listenerCancel()
+			}
+			if !tab.isPrivateRoot && tab.cancel != nil {
+				tab.cancel()
+			}
+		}
+		if cancel != nil {
+			cancel()
+		} else if browserCancel != nil {
+			browserCancel()
+		}
+	}
+	if tabWorkerDone != nil {
+		<-tabWorkerDone
 	}
 	if ackPumpDone != nil {
 		<-ackPumpDone
 	}
+	if textSyncDone != nil {
+		<-textSyncDone
+	}
 	if publisherDone != nil {
 		<-publisherDone
-		for {
-			select {
-			case _, ok := <-frames:
-				if !ok {
-					return
-				}
-			default:
-				return
-			}
-		}
+		drainFrames(frames)
 	}
 }
 
@@ -942,9 +1187,12 @@ func (e *ChromiumEngine) supervise(crashed chan struct{}) {
 	defer close(e.frames)
 	for {
 		e.mu.Lock()
-		ctx := e.ctx
+		watchCtx := e.browserCtx
+		if watchCtx == nil {
+			watchCtx = e.ctx
+		}
 		e.mu.Unlock()
-		if ctx == nil {
+		if watchCtx == nil {
 			return
 		}
 		select {
@@ -952,7 +1200,7 @@ func (e *ChromiumEngine) supervise(crashed chan struct{}) {
 			e.teardownSession()
 			return
 		case <-crashed:
-		case <-ctx.Done():
+		case <-watchCtx.Done():
 		}
 		// A concurrent Close always wins over a rebuild. The select picks a ready
 		// case at random, so a crash or context cancellation racing Close can land

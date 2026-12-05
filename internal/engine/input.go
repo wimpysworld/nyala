@@ -305,7 +305,7 @@ func buildScrollScript(cellHeight float64) string {
 // it moves the caret in a focused field or scrolls the page, and either way the
 // read reports where the page ended up. A failed dispatch adopts nothing, so a
 // dropped keystroke leaves the held offset as it was.
-func (e *ChromiumEngine) dispatchScrollingStroke(ctx context.Context, tasks chromedp.Tasks) {
+func (e *ChromiumEngine) dispatchScrollingStroke(ctx context.Context, tab *tabEntry, tasks chromedp.Tasks) {
 	e.mu.Lock()
 	cellHeight := e.snapCellHeightLocked()
 	e.mu.Unlock()
@@ -315,6 +315,6 @@ func (e *ChromiumEngine) dispatchScrollingStroke(ctx context.Context, tasks chro
 		return
 	}
 	e.mu.Lock()
-	e.adoptScrollLocked(res.ScrollX, res.ScrollY)
+	e.adoptScrollForTabLocked(tab, res.ScrollX, res.ScrollY)
 	e.mu.Unlock()
 }

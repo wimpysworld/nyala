@@ -55,6 +55,7 @@ const (
 	keyEnter     = 0x0d
 	keyQuitCtrlQ = 0x11
 	keyCtrlR     = 0x12
+	keyCtrlT     = 0x14
 	keyCtrlU     = 0x15
 	keyCtrlW     = 0x17
 	keyEsc       = 0x1b
@@ -129,6 +130,18 @@ const (
 	// actionEscape forwards Escape to the page. It is reached only in chrome:
 	// a bar mode claims Escape first and closes itself.
 	actionEscape
+	// actionNewTab opens a new owned browser tab (Ctrl+T, chrome mode only).
+	actionNewTab
+	// actionCloseTab closes the active owned tab, or quits when one tab
+	// remains (Ctrl+W, chrome mode only). The byte keeps its readline
+	// delete-word meaning inside the bar's text fields.
+	actionCloseTab
+	// actionNextTab switches to the next owned tab (Ctrl+Tab, Ctrl+PageDown,
+	// or Alt+N).
+	actionNextTab
+	// actionPrevTab switches to the previous owned tab (Ctrl+Shift+Tab,
+	// Ctrl+PageUp, or Alt+Shift+N).
+	actionPrevTab
 )
 
 // byteKeyAction maps a single key byte to its viewer command. A printable byte
@@ -146,6 +159,10 @@ func byteKeyAction(b byte) keyAction {
 		return actionOpenFind
 	case keyCtrlA:
 		return actionSelectAll
+	case keyCtrlT:
+		return actionNewTab
+	case keyCtrlW:
+		return actionCloseTab
 	case keyTab:
 		return actionFocusNext
 	case keyEnter:
@@ -190,6 +207,10 @@ func altKeyAction(b byte) (keyAction, bool) {
 		return actionOpenMenu, true
 	case 'w':
 		return actionCopySelection, true
+	case 'n':
+		return actionNextTab, true
+	case 'N':
+		return actionPrevTab, true
 	default:
 		return actionNone, false
 	}
@@ -248,8 +269,10 @@ const (
 // keep their bindings, and the Alt letters keep their cycles with Shift read from
 // the modifier rather than the letter's case. Shift+Enter returns actionActivate
 // with the Shift bit set, which is the signal find-in-page uses for its
-// previous-match step; every other unmapped report returns ok false and is
-// dropped, so an unbound chord never leaks bytes as keys.
+// previous-match step, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs
+// (actionNextTab and actionPrevTab) with no legacy equivalent. Every other
+// unmapped report returns ok false and is dropped, so an unbound chord never
+// leaks bytes as keys.
 func decodeKittyKey(body []byte) (act keyAction, mod int, ok bool) {
 	n := len(body)
 	if n < 2 || body[n-1] != 'u' {
@@ -279,6 +302,12 @@ func decodeKittyKey(body []byte) (act keyAction, mod int, ok bool) {
 	case kittyKeyEnter:
 		return actionActivate, mod, true
 	case kittyKeyTab:
+		if bits&kittyModCtrl != 0 {
+			if bits&kittyModShift != 0 {
+				return actionPrevTab, mod, true
+			}
+			return actionNextTab, mod, true
+		}
 		if bits&kittyModShift != 0 {
 			return actionFocusPrev, mod, true
 		}
@@ -335,6 +364,8 @@ func legacyKeyByte(act keyAction) (byte, bool) {
 		return keyEsc, true
 	case actionSelectAll:
 		return keyCtrlA, true
+	case actionCloseTab:
+		return keyCtrlW, true
 	case actionActivate:
 		return keyEnter, true
 	case actionFocusNext:
@@ -428,10 +459,12 @@ func decodeCSI(body []byte) (ScrollKey, bool) {
 }
 
 // decodeCSIAction maps a CSI sequence body to a viewer command: the backtab
-// (Z, how Shift+Tab arrives), F5 (15~), Delete (3~), and the Alt-modified
-// cursor keys (modifier parameter 3): Alt+Left 1;3D, Alt+Right 1;3C, and
-// Alt+Home in both its 1;3H and 1;3~ encodings, mirroring the two plain Home
-// forms. ok is false for any other body.
+// (Z, how Shift+Tab arrives), F5 (15~), Delete (3~), the Alt-modified cursor
+// keys (modifier parameter 3: Alt+Left 1;3D, Alt+Right 1;3C, and Alt+Home in
+// both its 1;3H and 1;3~ encodings, mirroring the two plain Home forms), and
+// the Ctrl-modified page keys (modifier parameter 5: Ctrl+PageDown 6;5~ for
+// next tab and Ctrl+PageUp 5;5~ for previous tab). ok is false for any other
+// body.
 func decodeCSIAction(body []byte) (keyAction, bool) {
 	switch string(body) {
 	case "Z":
@@ -446,6 +479,10 @@ func decodeCSIAction(body []byte) (keyAction, bool) {
 		return actionForward, true
 	case "1;3H", "1;3~":
 		return actionOpenHome, true
+	case "6;5~":
+		return actionNextTab, true
+	case "5;5~":
+		return actionPrevTab, true
 	default:
 		return actionNone, false
 	}

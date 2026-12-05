@@ -176,6 +176,9 @@ const (
 	barSegmentURL
 	// barSegmentFPS is the fps meter text, present only when the meter is armed.
 	barSegmentFPS
+	// barSegmentTabs is the multi-tab indicator ([active/count]), present only
+	// when more than one tab is owned.
+	barSegmentTabs
 	// barSegmentMenu is the ☰ menu button, anchored to the bottom-right corner.
 	barSegmentMenu
 )
@@ -353,9 +356,10 @@ func urlPrefixStyle(barStyle string, loading bool, transport string) string {
 // barContent carries the variable bar fields for one repaint. indicator is
 // the backend glyph. spinner replaces the transport glyph during the launch
 // navigation. transport can carry a glyph that the caller already derived.
-// colour is the four-cell badge. fps is the fps meter text. An empty fps hides
-// that segment. A non-empty signal replaces the URL text for as long as it
-// holds.
+// colour is the four-cell badge. fps is the fps meter text. tabs is the
+// multi-tab indicator ([active/count]), empty when one tab is open. An empty
+// fps or tabs hides that segment. A non-empty signal replaces the URL text for
+// as long as it holds.
 type barContent struct {
 	indicator string
 	spinner   string
@@ -363,6 +367,7 @@ type barContent struct {
 	colour    string
 	url       string
 	fps       string
+	tabs      string
 	signal    string
 }
 
@@ -397,12 +402,13 @@ func barFiller(text string) barAtom {
 // renderBar lays out and renders one bar row for a cols-wide terminal. It
 // returns the row content, exactly cols cells wide with no escapes, and the
 // segment layout it drew. The chrome is
-// ← │ → │ ⟳ │ ⌂ │ <transport> <url> [│ fps] │ <indicator> │ <colour> │ ☰: the menu
-// anchors to the right corner. The render glyph and four-cell colour badge
-// always sit immediately to its left. The optional fps text sits before the
-// fixed status group. The URL region absorbs the remaining width and truncates
-// with an ellipsis. A terminal too narrow for the chrome degrades to a URL-only
-// row. A live signal replaces the URL text and uses the same width.
+// ← │ → │ ⟳ │ ⌂ │ <transport> <url> [│ fps] [│ tabs] │ <indicator> │ <colour> │ ☰:
+// the menu anchors to the right corner. The render glyph and four-cell colour
+// badge always sit immediately to its left. The optional fps text and tabs
+// indicator sit before the fixed status group. The URL region absorbs the
+// remaining width and truncates with an ellipsis. A terminal too narrow for the
+// chrome degrades to a URL-only row. A live signal replaces the URL text and
+// uses the same width.
 func renderBar(cols int, c barContent) (string, barLayout) {
 	if cols <= 0 {
 		return "", barLayout{cols: cols}
@@ -439,6 +445,12 @@ func renderBar(cols int, c barContent) (string, barLayout) {
 			barFiller(" "),
 			barAtom{kind: barSegmentFPS, text: c.fps, width: runewidth.StringWidth(c.fps), segment: true},
 			barFiller(" "),
+			barFiller(barSeparator),
+		)
+	}
+	if c.tabs != "" {
+		right = append(right,
+			barAtom{kind: barSegmentTabs, text: " " + c.tabs + " ", width: runewidth.StringWidth(c.tabs) + 2, segment: true},
 			barFiller(barSeparator),
 		)
 	}
