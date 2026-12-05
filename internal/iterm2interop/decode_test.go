@@ -129,3 +129,28 @@ func TestDecodeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeTextColumns(t *testing.T) {
+	stream := []byte(
+		"abcdef\rXY" +
+			"\x1b[2;5Habc\x1b[2;6HZ\x1b[2;2HX" +
+			"\x1b[3;1H←★🅸\x1b[3;2H!",
+	)
+	term, err := Decode(stream)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	wantRows := map[int]string{
+		1: "XYcdef",
+		2: " X  aZc",
+		3: "←!🅸",
+	}
+	if len(term.TextRows) != len(wantRows) {
+		t.Fatalf("TextRows = %#v, want %#v", term.TextRows, wantRows)
+	}
+	for row, want := range wantRows {
+		if got := term.TextRows[row]; got != want {
+			t.Errorf("TextRows[%d] = %q, want %q", row, got, want)
+		}
+	}
+}

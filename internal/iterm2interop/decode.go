@@ -66,7 +66,7 @@ func Decode(stream []byte) (*Terminal, error) {
 		CursorCol: 1,
 		TextRows:  make(map[int]string),
 	}
-	rows := make(map[int]*strings.Builder)
+	rows := make(map[int][]rune)
 	visibleIdx := -1
 
 	for i := 0; i < len(stream); {
@@ -125,12 +125,17 @@ func Decode(stream []byte) (*Terminal, error) {
 		default:
 			r, size := utf8.DecodeRune(stream[i:])
 			if (r != utf8.RuneError || size > 1) && unicode.IsPrint(r) {
-				sb := rows[terminal.CursorRow]
-				if sb == nil {
-					sb = &strings.Builder{}
-					rows[terminal.CursorRow] = sb
+				cells := rows[terminal.CursorRow]
+				idx := terminal.CursorCol - 1
+				for len(cells) < idx {
+					cells = append(cells, 0)
 				}
-				sb.WriteRune(r)
+				if idx == len(cells) {
+					cells = append(cells, r)
+				} else {
+					cells[idx] = r
+				}
+				rows[terminal.CursorRow] = cells
 				terminal.CursorCol++
 			}
 			i += size
@@ -140,8 +145,19 @@ func Decode(stream []byte) (*Terminal, error) {
 	if visibleIdx >= 0 {
 		terminal.Visible = &terminal.Placements[visibleIdx]
 	}
-	for row, sb := range rows {
-		terminal.TextRows[row] = sb.String()
+	for row, cells := range rows {
+		for len(cells) > 0 && cells[len(cells)-1] == 0 {
+			cells = cells[:len(cells)-1]
+		}
+		if len(cells) == 0 {
+			continue
+		}
+		for i, r := range cells {
+			if r == 0 {
+				cells[i] = ' '
+			}
+		}
+		terminal.TextRows[row] = string(cells)
 	}
 	return terminal, nil
 }
@@ -168,7 +184,7 @@ func parseCSI(stream []byte, start int) (params, inter string, final byte, next 
 	return string(stream[paramStart:paramEnd]), string(stream[interStart:interEnd]), final, j + 1, nil
 }
 
-func applyCSI(terminal *Terminal, rows map[int]*strings.Builder, visibleIdx *int, params, inter string, final byte) error {
+func applyCSI(terminal *Terminal, rows map[int][]rune, visibleIdx *int, params, inter string, final byte) error {
 	if inter != "" || (len(params) > 0 && params[0] >= 0x3c && params[0] <= 0x3f) {
 		return nil
 	}
