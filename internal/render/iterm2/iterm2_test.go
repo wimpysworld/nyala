@@ -32,18 +32,18 @@ func knownFrame(t *testing.T) render.Frame {
 
 func TestRenderWireContract(t *testing.T) {
 	cases := []struct {
-		name   string
-		format ImageFormat
-		magic  []byte
+		name     string
+		renderer Renderer
+		magic    []byte
 	}{
-		{name: "jpeg default", format: FormatJPEG, magic: []byte{0xff, 0xd8, 0xff}},
-		{name: "png", format: FormatPNG, magic: []byte("\x89PNG\r\n\x1a\n")},
+		{name: "jpeg default", renderer: Renderer{}, magic: []byte{0xff, 0xd8, 0xff}},
+		{name: "png", renderer: Renderer{Format: FormatPNG}, magic: []byte("\x89PNG\r\n\x1a\n")},
 	}
 
 	f := knownFrame(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := Renderer{Format: tc.format}
+			r := tc.renderer
 			if got := r.Name(); got != "iterm2" {
 				t.Fatalf("Name() = %q, want %q", got, "iterm2")
 			}
