@@ -145,3 +145,37 @@ func TestHandleTabChangeResetsMenuSelectionOnCommandListChange(t *testing.T) {
 		t.Fatalf("menuSel after 2->3 tab change = %d, want 4", s.menuSel)
 	}
 }
+
+// TestWaitForNavigateIgnoresUnrecognisedAPC reproduces the startup abort where
+// a non-OK Kitty APC reply with an unknown or missing image id arrives before
+// Navigate finishes.
+func TestWaitForNavigateIgnoresUnrecognisedAPC(t *testing.T) {
+	st := NewState(6, 3)
+	st.tmuxKittyProbePending = true
+	s := &streamSession{st: &st, tty: &bytes.Buffer{}}
+
+	keys := make(chan keyEvent)
+	navigated := make(chan error, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.waitForNavigate(nil, keys, navigated)
+	}()
+	for _, ev := range []keyEvent{
+		{apc: "i=99;EBADF:unrelated"},
+		{apc: "EINVAL:missing id"},
+		{},
+	} {
+		select {
+		case keys <- ev:
+		case err := <-errCh:
+			t.Fatalf("waitForNavigate aborted on unrecognised APC: %v", err)
+		}
+	}
+	navigated <- nil
+	if err := <-errCh; err != nil {
+		t.Fatalf("waitForNavigate: %v", err)
+	}
+	if !st.tmuxKittyProbePending {
+		t.Fatal("unrecognised APC cleared tmuxKittyProbePending")
+	}
+}

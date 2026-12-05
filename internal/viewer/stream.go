@@ -1698,8 +1698,8 @@ func (s *streamSession) waitForNavigate(winch <-chan os.Signal, keys <-chan keyE
 				continue
 			}
 			if ev.apc != "" {
-				if err := s.handleKittyResponse(ev.apc); err != nil {
-					return err
+				if id, hasID := kittyResponseImageID(ev.apc); hasID && id == kittyDirectID {
+					s.resolveTmuxKittyProbe(strings.Contains(ev.apc, ";OK"))
 				}
 				continue
 			}
