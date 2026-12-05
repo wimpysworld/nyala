@@ -164,7 +164,9 @@ func runFakeSSHCommand() int {
 			return spawnFakeDaemon(socksAddr, ctlPath, true)
 		}
 		writeHelperFile(os.Getenv("NYALA_TEST_SSH_READY"), "ready")
-		select {}
+		// Avoid select {}: it trips Go's all-goroutines-asleep deadlock panic (exit status 2) in the helper subprocess.
+		time.Sleep(time.Minute)
+		return 17
 	default:
 		if hasFork && ctlPath != "" {
 			return spawnFakeDaemon(socksAddr, ctlPath, false)
