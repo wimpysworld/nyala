@@ -46,11 +46,15 @@ tmux set-option -p -t "$TMUX_PANE" allow-passthrough on
 NYALA_TMUX_KITTY=1 nyala --backend kitty
 ```
 
-`NYALA_TMUX_KITTY=1` tells Nyala that the outer terminal supports Kitty Unicode placeholders. Nyala checks that it runs in the target pane, with valid cell pixel geometry and one attached client that can view the pane. That client needs UTF-8 and truecolour. The pane must have `allow-passthrough on`, not `all`, and the server must have an `input-buffer-size` of at least 8192 bytes. The Kitty transport uses direct PNG, not shared memory.
+`NYALA_TMUX_KITTY=1` asserts that the outer terminal supports Kitty Unicode placeholders, because a Kitty graphics query reply alone cannot distinguish placeholder-capable terminals (such as kitty or Ghostty) from terminals without placeholder support. Nyala checks that it runs in the target pane, with valid cell pixel geometry, a page grid of at most 297 columns by 297 rows, and one non-nested attached client that can view the pane. That client needs UTF-8 and truecolour. The pane must have `allow-passthrough on`, not `off` or `all` (because `all` lets hidden windows forward Kitty graphics sequences to the host terminal), and the server must have an `input-buffer-size` of at least 8192 bytes. The Kitty transport uses direct PNG, not shared memory.
 
-Nested tmux and concurrent Kitty graphics applications are outside this experimental setup. If a check fails, `--backend kitty` reports that Kitty is unavailable. Omit `--backend kitty` to let Nyala choose native Sixel or Block.
+After those checks pass, Nyala sends one wrapped Kitty direct probe through tmux passthrough and enables Kitty on an `;OK` reply. Nyala parses standard replies and replies whose APC introducer or ST terminator tmux `extended-keys` rewrites in `xterm` or `csi-u` format. If the pane starts unfocused or in a background window, the startup probe goes unanswered: a visible unfocused split forwards the query but tmux delivers the reply to the active pane, and a hidden window suppresses passthrough under `allow-passthrough on`. Nyala then starts on Sixel or Block and enables DEC mode `1004` focus reporting only for that pending probe. When tmux has `focus-events on` and the pane gains focus, Nyala retries the probe once on `CSI I`, promotes Kitty on `;OK` in automatic mode, and disarms mode `1004`.
 
-The Kitty page area can use up to 297 columns and 297 rows. If the pane is larger, increase the terminal font size, use a smaller pane, or start Nyala with `--backend block`.
+Each Nyala instance scopes its two Kitty double-buffer image IDs deterministically to its process ID in `[0x800000, 0xffffff]` and deletes only its own IDs (`d=I`), never all host images (`d=a`). Concurrent Nyala panes in the same tmux session hold disjoint host image IDs, and switching backend, closing, or terminating one pane leaves other panes' images intact.
+
+Pane switches inside the same window keep visible panes updating under `allow-passthrough on`. Switching to another window hides placeholder cells while the host terminal retains the uploaded image until deleted. If a hidden window repaints while `allow-passthrough on` drops its passthrough transmit, returning to that window can show placeholders for the untransmitted ID until the next visible repaint (such as scroll, input, reload, or resize). Entering tmux `copy-mode` keeps the live image intact and scrolls placeholder cells with pane content. Exiting `copy-mode` restores the pane.
+
+Nested tmux, multiple viewing clients, `allow-passthrough off` or `all`, `--kitty-transport shm`, and panes larger than 297 columns or 297 rows fail the check. When a check fails, `--backend kitty` reports that Kitty is unavailable. Omit `--backend kitty` to let Nyala choose native Sixel or Block. Resizing an active Kitty pane past 297 columns or 297 rows exits with an error after deleting that instance's host images. Increase the terminal font size, use a smaller pane, or start Nyala with `--backend block`.
 
 ## Observed compatibility evidence
 
@@ -76,3 +80,11 @@ See [Block and Colour Modes](Block-and-Colour-Modes) for the OSC 4 probe, adapti
 | --- | --- | --- | --- | --- | --- |
 
 The table is empty because no terminal is recorded yet. The table records evidence for a behaviour that ships, not a gate on it.
+
+### Kitty graphics passthrough in tmux
+
+| Terminal | Version | Font path | Multiplexer | Mode | Result |
+| --- | --- | --- | --- | --- | --- |
+| kitty | 0.49.1 | headless `Screen` + `GraphicsManager` | tmux 3.8 (`allow-passthrough on`, `input-buffer-size` 1048576) | Kitty direct PNG (`U=1` placeholders) | Focused startup (`extended-keys` `off`, `xterm`, `csi-u`), frame replacement, `resize-pane`, Block round-trip, `Ctrl+Q` and `SIGTERM` cleanup, two-pane PID isolation, unfocused split and background-window `CSI I` promotion (`focus-events on`), and `copy-mode` verified. Fallback verified for `allow-passthrough off`, `allow-passthrough all`, nested tmux, and grid over 297x297. Automated live test 2026-12-05 |
+
+Ghostty 1.3.1 was not live-tested headlessly because no X11 or Wayland display was available in the test environment.

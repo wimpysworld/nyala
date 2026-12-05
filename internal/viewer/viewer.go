@@ -114,8 +114,11 @@ type State struct {
 	kittyID int
 
 	// kittyTmux selects inline Kitty passthrough with pane-local placeholders.
-	kittyTmux      bool
-	kittyTmuxPaint *tmuxKittyPlacement
+	// tmuxKittyProbePending records that an eligible tmux pane's startup probe
+	// went unanswered and awaits one focus-in retry.
+	kittyTmux             bool
+	tmuxKittyProbePending bool
+	kittyTmuxPaint        *tmuxKittyPlacement
 
 	// kittyEnc is the reused Kitty live encoder. It holds the APC frame assembly
 	// buffer across direct PNG frames. It is lazily built on the
@@ -1223,6 +1226,14 @@ const progressClear = "\x1b]9;4;0;0\x1b\\"
 const (
 	enableColourSchemeUpdates  = ansi.SetModeLightDark
 	disableColourSchemeUpdates = ansi.ResetModeLightDark
+)
+
+// DEC mode 1004 focus reporting. Stream enables it only while an eligible
+// tmux Kitty startup probe awaits one focus-in retry, and disables it on
+// resolution or teardown.
+const (
+	enableFocusReporting  = "\x1b[?1004h"
+	disableFocusReporting = "\x1b[?1004l"
 )
 
 // enterTerminalModes returns the mode-enable sequence Stream writes once after

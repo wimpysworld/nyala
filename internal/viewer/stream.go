@@ -246,7 +246,7 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	}
 	var sessionTTY io.Writer = tty
 	var tmuxTTY *tmuxKittyTTY
-	if st.kittyTmux {
+	if st.kittyTmux || st.tmuxKittyProbePending {
 		st.kittyTmuxPaint = newTmuxKittyPlacement()
 		tmuxTTY = &tmuxKittyTTY{tty: tty, deletes: st.kittyTmuxPaint.deletes}
 		sessionTTY = tmuxTTY
@@ -266,6 +266,9 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	// push. It is an atomic because the fatal-signal watcher goroutine reads
 	// it through restoreTerminal.
 	var titlePushed atomic.Bool
+	// focusReportingArmed records that this session enabled DEC mode 1004 for
+	// a pending tmux Kitty focus-in retry, so teardown always disables it.
+	var focusReportingArmed atomic.Bool
 	// Register the post-restore report defer after setupViewer succeeds and
 	// before restoreTerminal so LIFO restores the terminal first, writes the
 	// quit summary to tty rather than a caller's captured stdout, and flushes
@@ -282,7 +285,7 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 				stopKeys()
 			}
 			drawn := session != nil && session.firstDrawn.Load()
-			exit := exitTerminalWithTitle(st.Rows, drawn, st.kittyKeyboard, titlePushed.Load(), st.paletteDisturbed(), st.compat.titlePopIgnored)
+			exit := sessionExitModes(st, drawn, titlePushed.Load(), focusReportingArmed.Load())
 			if tmuxTTY == nil {
 				_, _ = io.WriteString(tty, exit)
 			} else {
@@ -304,6 +307,7 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	}
 	// Tell the engine the final backend after a forced start, without changing
 	// the detected cycle. Unlink any unconsumed Kitty shm objects on exit.
+	_, forced := forcedBackend(mode)
 	applyForcedBackend(st, mode)
 	defer st.closeKittySHM()
 	if err := captureConfigFor(st).apply(eng); err != nil {
@@ -324,7 +328,10 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	// untouched. restoreTerminal's exitTerminal write undoes all of them on
 	// every teardown, including the signal path; the defer is already
 	// registered above, so an enable that fails half-way is still cleaned up.
-	if _, err := io.WriteString(tty, enterTerminalModes(st.kittyKeyboard, st.colourScheme != "")); err != nil {
+	if st.tmuxKittyProbePending {
+		focusReportingArmed.Store(true)
+	}
+	if _, err := io.WriteString(tty, sessionEnterModes(st)); err != nil {
 		return err
 	}
 	titlePushed.Store(true)
@@ -359,7 +366,7 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	diff := &block.GridDiff{}
 	st.SetDiff(diff)
 
-	s := &streamSession{eng: eng, st: st, tty: sessionTTY, fd: fd, keySender: keySender, outcomes: outcomes, ctl: ctl, diff: diff, fps: fps, launchURL: url, version: version, pointerWake: make(chan struct{}, 1)}
+	s := &streamSession{eng: eng, st: st, tty: sessionTTY, fd: fd, keySender: keySender, outcomes: outcomes, ctl: ctl, diff: diff, fps: fps, launchURL: url, version: version, pointerWake: make(chan struct{}, 1), forcedBackend: forced}
 	session = s
 	// Clear the screen and draw the bar immediately, with a blank page region
 	// and the launch URL: the first user feedback is the bar, not a text cue.
@@ -403,6 +410,26 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 		return nerr
 	}
 	return s.loop(winch, keys)
+}
+
+// sessionEnterModes builds the startup terminal mode sequence, arming DEC mode
+// 1004 focus reporting only when an eligible tmux Kitty probe awaits retry.
+func sessionEnterModes(st *State) string {
+	modes := enterTerminalModes(st.kittyKeyboard, st.colourScheme != "")
+	if st.tmuxKittyProbePending {
+		modes += enableFocusReporting
+	}
+	return modes
+}
+
+// sessionExitModes builds the teardown terminal mode sequence, appending DEC
+// mode 1004 disable whenever this session armed focus reporting at startup.
+func sessionExitModes(st *State, drawn, titlePushed, focusReportingArmed bool) string {
+	exit := exitTerminalWithTitle(st.Rows, drawn, st.kittyKeyboard, titlePushed, st.paletteDisturbed(), st.compat.titlePopIgnored)
+	if focusReportingArmed {
+		exit += disableFocusReporting
+	}
+	return exit
 }
 
 // captureConfig is one complete desired capture state. Each config requests
@@ -694,6 +721,15 @@ type streamSession struct {
 	lastActiveTabID  string
 	lastActiveTabIdx int
 	lastTabCount     int
+	// forcedBackend records that --backend named a starting backend rather than
+	// ModeAuto, so a delayed tmux Kitty promotion adds Kitty to the cycle
+	// without overriding the chosen starting backend.
+	forcedBackend bool
+	// tmuxKittyProbeSent guards the one-shot focus-in probe retry so later
+	// CSI I events never re-probe. focusReportingDisarmed avoids emitting a
+	// duplicate DEC mode 1004 disable on the producer loop.
+	tmuxKittyProbeSent     bool
+	focusReportingDisarmed bool
 }
 
 // appendBar folds the bottom-bar bytes into buf, cursor-addressed to the
@@ -1135,6 +1171,10 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			if !ok {
 				return nil
 			}
+			if ev.focusIn {
+				s.handleFocusIn()
+				continue
+			}
 			if ev.apc != "" {
 				if err := s.handleKittyResponse(ev.apc); err != nil {
 					return err
@@ -1518,7 +1558,11 @@ func (s *streamSession) assembleSettle(buf *bytes.Buffer) error {
 // invalidated that transmit; every current or unknown failure remains fatal.
 func (s *streamSession) handleKittyResponse(body string) error {
 	idText, hasID := kittyResponseImageID(body)
-	if hasID && (idText == kittyDirectID || idText == kittySHMID) {
+	if hasID && idText == kittyDirectID {
+		s.resolveTmuxKittyProbe(strings.Contains(body, ";OK"))
+		return nil
+	}
+	if hasID && idText == kittySHMID {
 		return nil
 	}
 	id, err := strconv.Atoi(idText)
@@ -1543,6 +1587,66 @@ func (s *streamSession) handleKittyResponse(body string) error {
 		return nil
 	}
 	return fmt.Errorf("terminal rejected shm transmit: %s", body)
+}
+
+// handleFocusIn sends one wrapped Kitty direct probe the first time an
+// eligible tmux pane gains focus after its startup probe went unanswered, and
+// disarms DEC mode 1004 immediately because no further focus events are needed.
+func (s *streamSession) handleFocusIn() {
+	if !s.st.tmuxKittyProbePending || s.tmuxKittyProbeSent {
+		return
+	}
+	s.tmuxKittyProbeSent = true
+	s.focusReportingDisarmed = true
+	_ = s.emitControl([]byte(tmuxKittyDirectProbe() + disableFocusReporting))
+}
+
+// resolveTmuxKittyProbe settles a pending tmux Kitty startup or focus-in probe.
+// On OK it enables tmux Kitty in State, adds BackendKitty to the cycle, and
+// switches the active backend to Kitty when started in ModeAuto.
+func (s *streamSession) resolveTmuxKittyProbe(ok bool) {
+	if !s.st.tmuxKittyProbePending {
+		return
+	}
+	s.st.tmuxKittyProbePending = false
+	var ctl bytes.Buffer
+	if !s.focusReportingDisarmed {
+		s.focusReportingDisarmed = true
+		ctl.WriteString(disableFocusReporting)
+	}
+	if !ok || !tmuxKittyGridFits(s.st.Cols, engineRows(s.st.Rows)) {
+		if ctl.Len() > 0 {
+			_ = s.emitControl(ctl.Bytes())
+		}
+		return
+	}
+	s.st.kittyTmux = true
+	s.st.kittyTransport = KittyTransportDirect
+	if s.st.kittyTmuxPaint == nil {
+		s.st.kittyTmuxPaint = newTmuxKittyPlacement()
+	}
+	if !slices.Contains(s.st.Enabled, BackendKitty) {
+		s.st.Enabled = append([]Backend{BackendKitty}, s.st.Enabled...)
+	}
+	if s.forcedBackend || s.st.Backend == BackendKitty {
+		if ctl.Len() > 0 {
+			_ = s.emitControl(ctl.Bytes())
+		}
+		return
+	}
+	s.st.Backend = BackendKitty
+	s.st.sixelBudget.invalidateFrame()
+	s.resetWritePressure()
+	if s.diff != nil {
+		s.diff.Reset()
+	}
+	ctl.WriteString(sgrReset + clearScreen)
+	ctl.WriteString(s.st.releasePalette())
+	s.appendBar(&ctl)
+	_ = s.emitControl(ctl.Bytes())
+	if s.ctl != nil {
+		s.ctl.submit(captureConfigFor(s.st))
+	}
 }
 
 // kittyResponseImageID returns the exact i= value from a Kitty graphics
@@ -1588,6 +1692,16 @@ func (s *streamSession) waitForNavigate(winch <-chan os.Signal, keys <-chan keyE
 		case ev, ok := <-keys:
 			if !ok {
 				return nil
+			}
+			if ev.focusIn {
+				s.handleFocusIn()
+				continue
+			}
+			if ev.apc != "" {
+				if id, hasID := kittyResponseImageID(ev.apc); hasID && id == kittyDirectID {
+					s.resolveTmuxKittyProbe(strings.Contains(ev.apc, ";OK"))
+				}
+				continue
 			}
 			if ev.colourScheme != "" {
 				s.applyColourScheme(ev.colourScheme)

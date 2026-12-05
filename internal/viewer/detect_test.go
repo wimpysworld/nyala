@@ -66,6 +66,41 @@ func TestParseKittySupport(t *testing.T) {
 	}
 }
 
+// TestParseKittySupportExtendedKeys catches missed Kitty capability replies
+// and misattributed ";OK" payloads when tmux extended-keys rewrites ST or the
+// APC introducer in xterm or csi-u format.
+func TestParseKittySupportExtendedKeys(t *testing.T) {
+	cases := []struct {
+		name      string
+		buf       string
+		id        string
+		wantOK    bool
+		wantReply bool
+	}{
+		{"xterm rewritten ST", "\x1b_Gi=31;OK\x1b[27;3;92~", kittyDirectID, true, true},
+		{"csi-u rewritten ST", "\x1b_Gi=31;OK\x1b[92;3u", kittyDirectID, true, true},
+		{"xterm rewritten introducer", "\x1b[27;3;95~Gi=31;OK\x1b\\", kittyDirectID, true, true},
+		{"csi-u rewritten introducer", "\x1b[95;3uGi=31;OK\x1b\\", kittyDirectID, true, true},
+		{"xterm both rewritten", "\x1b[27;3;95~Gi=31;OK\x1b[27;3;92~", kittyDirectID, true, true},
+		{"csi-u both rewritten", "\x1b[95;3uGi=31;OK\x1b[92;3u", kittyDirectID, true, true},
+		{"partial rewritten ST not complete", "\x1b[27;3;95~Gi=31;OK\x1b[27;3;92", kittyDirectID, true, false},
+		{"error with xterm ST does not claim next OK", "\x1b_Gi=31;EBADF:bad\x1b[27;3;92~\x1b_Gi=32;OK\x1b[27;3;92~", kittyDirectID, false, true},
+		{"error with csi-u ST does not claim next OK", "\x1b[95;3uGi=31;EBADF:bad\x1b[92;3u\x1b[95;3uGi=32;OK\x1b[92;3u", kittyDirectID, false, true},
+		{"unterminated error does not claim next OK", "\x1b_Gi=31;EBADF:bad\x1b[95;3uGi=32;OK\x1b[92;3u", kittyDirectID, false, false},
+		{"second reply still matches its own ID", "\x1b_Gi=31;EBADF:bad\x1b[27;3;92~\x1b[27;3;95~Gi=32;OK\x1b[27;3;92~", kittySHMID, true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := parseKittySupport([]byte(c.buf), c.id); got != c.wantOK {
+				t.Fatalf("parseKittySupport(%q, %q) = %v, want %v", c.buf, c.id, got, c.wantOK)
+			}
+			if got := hasKittyReply([]byte(c.buf), c.id); got != c.wantReply {
+				t.Fatalf("hasKittyReply(%q, %q) = %v, want %v", c.buf, c.id, got, c.wantReply)
+			}
+		})
+	}
+}
+
 // TestQueryBytesSHM asserts the handshake batch includes the shm transport
 // query only when a probe object name is supplied, keeps the two probe ids
 // distinct, and always ends with the DA1 fence.

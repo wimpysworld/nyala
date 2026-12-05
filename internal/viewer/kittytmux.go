@@ -1,9 +1,9 @@
 package viewer
 
 import (
-	"crypto/rand"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"sync"
 	"unicode/utf8"
@@ -22,24 +22,24 @@ type tmuxKittyPlacement struct {
 }
 
 func newTmuxKittyPlacement() *tmuxKittyPlacement {
-	first := randomKittyColourID(0)
-	second := randomKittyColourID(first)
+	return newTmuxKittyPlacementForPID(os.Getpid())
+}
+
+// newTmuxKittyPlacementForPID derives two deterministic 24-bit Kitty image IDs
+// in [0x800000, 0xffffff] from pid so concurrent tmux panes hold disjoint
+// double-buffer IDs above the indexed colour range.
+func newTmuxKittyPlacementForPID(pid int) *tmuxKittyPlacement {
+	base := 0x800000 | ((pid & 0x3fffff) << 1)
+	first := base
+	second := base | 1
 	return &tmuxKittyPlacement{
 		ids:     [2]int{first, second},
 		deletes: tmuxDeleteKittyImage(first) + tmuxDeleteKittyImage(second),
 	}
 }
 
-func randomKittyColourID(exclude int) int {
-	for {
-		var data [3]byte
-		_, _ = rand.Read(data[:]) // crypto/rand.Read always fills data or terminates the process.
-		id := int(data[0])<<16 | int(data[1])<<8 | int(data[2])
-		// IDs above 255 stay out of the range used by indexed colour clients.
-		if id > 255 && id != exclude {
-			return id
-		}
-	}
+func tmuxKittyDirectProbe() string {
+	return kitty.WrapTmuxAPC(kittyDirectQuery())
 }
 
 func tmuxDeleteKittyImage(id int) string {

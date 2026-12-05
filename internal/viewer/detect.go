@@ -225,6 +225,20 @@ func probeTerminalReduced(tty *os.File, cols, rows int, probeKitty bool) probeRe
 	return res
 }
 
+// probeTmuxKitty sends one wrapped Kitty direct graphics query through tmux
+// passthrough and waits up to probeTimeout for a terminated reply matching
+// kittyDirectID. ok is true only when the reply carries ";OK", and answered is
+// true whenever a terminated reply for kittyDirectID arrived (OK or error).
+func probeTmuxKitty(tty *os.File) (ok, answered bool) {
+	if _, err := tty.Write([]byte(tmuxKittyDirectProbe())); err != nil {
+		return false, false
+	}
+	buf := readUntil(int(tty.Fd()), func(b []byte) bool {
+		return hasKittyReply(b, kittyDirectID)
+	})
+	return parseKittySupport(buf, kittyDirectID), hasKittyReply(buf, kittyDirectID)
+}
+
 // probeTerminal runs one handshake on the raw tty and returns the detected
 // support and cell pixel size. cols and rows are the terminal size in cells from
 // GetSize, used to derive a cell pixel size from the text-area reply when needed.
@@ -326,25 +340,68 @@ func parseColourScheme(buf []byte) string {
 	}
 }
 
+var (
+	// kittyAPCIntros lists the standard Kitty graphics APC introducer and the
+	// forms tmux extended-keys produces when rewriting ESC _ (Alt+_).
+	kittyAPCIntros = [][]byte{
+		[]byte("\x1b_G"),
+		[]byte("\x1b[27;3;95~G"),
+		[]byte("\x1b[95;3uG"),
+	}
+	// kittyAPCTerminators lists standard ST and the forms tmux extended-keys
+	// produces when rewriting ESC \ (Alt+\).
+	kittyAPCTerminators = [][]byte{
+		[]byte("\x1b\\"),
+		[]byte("\x1b[27;3;92~"),
+		[]byte("\x1b[92;3u"),
+	}
+)
+
+// findFirstToken returns the index and length of the earliest occurrence in
+// buf of any token in tokens, or (-1, 0) when none appears.
+func findFirstToken(buf []byte, tokens [][]byte) (idx, tokLen int) {
+	idx = -1
+	for _, tok := range tokens {
+		if i := bytes.Index(buf, tok); i >= 0 && (idx < 0 || i < idx) {
+			idx = i
+			tokLen = len(tok)
+		}
+	}
+	return idx, tokLen
+}
+
+// nextKittyAPCReply splits the first Kitty graphics APC reply out of buf,
+// recognising standard ST and tmux extended-keys rewritten introducers and
+// terminators. An unterminated reply ends before any following Kitty reply
+// introducer so a later reply's ";OK" cannot be attributed to an earlier error.
+func nextKittyAPCReply(buf []byte) (body, rest []byte, terminated, ok bool) {
+	i, introLen := findFirstToken(buf, kittyAPCIntros)
+	if i < 0 {
+		return nil, nil, false, false
+	}
+	after := buf[i+introLen:]
+	end, termLen := findFirstToken(after, kittyAPCTerminators)
+	nextIntro, _ := findFirstToken(after, kittyAPCIntros)
+	if nextIntro >= 0 && (end < 0 || nextIntro < end) {
+		return after[:nextIntro], after[nextIntro:], false, true
+	}
+	if end >= 0 {
+		return after[:end], after[end+termLen:], true, true
+	}
+	return after, nil, false, true
+}
+
 // parseKittySupport reports whether the buffer holds a kitty graphics reply
 // carrying ";OK" for the probe with the given image id. The terminal answers
-// each a=q query with an APC introduced by "\x1b_G" whose control data echoes
-// the probe's i= key. It matches the id as a whole comma-separated element, so
-// id "32" never matches "320". An error reply or no reply for the id yields
-// false.
+// each a=q query with an APC introduced by "\x1b_G" (or its tmux extended-keys
+// rewrite) whose control data echoes the probe's i= key. It matches the id as
+// a whole comma-separated element, so id "32" never matches "320". An error
+// reply or no reply for the id yields false.
 func parseKittySupport(buf []byte, id string) bool {
-	search := buf
-	for {
-		i := bytes.Index(search, []byte("\x1b_G"))
-		if i < 0 {
+	for search := buf; len(search) > 0; {
+		body, rest, _, ok := nextKittyAPCReply(search)
+		if !ok {
 			return false
-		}
-		rest := search[i+3:]
-		body := rest
-		next := len(rest)
-		if end := bytes.Index(rest, []byte("\x1b\\")); end >= 0 {
-			body = rest[:end]
-			next = end + 2
 		}
 		control := body
 		if sep := bytes.IndexByte(body, ';'); sep >= 0 {
@@ -353,8 +410,31 @@ func parseKittySupport(buf []byte, id string) bool {
 		if kittyControlHasID(control, id) && bytes.Contains(body, []byte(";OK")) {
 			return true
 		}
-		search = rest[next:]
+		search = rest
 	}
+	return false
+}
+
+// hasKittyReply reports whether buf holds a complete, terminated Kitty
+// graphics reply matching id, regardless of whether its status is OK or error.
+func hasKittyReply(buf []byte, id string) bool {
+	for search := buf; len(search) > 0; {
+		body, rest, terminated, ok := nextKittyAPCReply(search)
+		if !ok {
+			return false
+		}
+		if terminated {
+			control := body
+			if sep := bytes.IndexByte(body, ';'); sep >= 0 {
+				control = body[:sep]
+			}
+			if kittyControlHasID(control, id) {
+				return true
+			}
+		}
+		search = rest
+	}
+	return false
 }
 
 // kittyControlHasID reports whether the comma-separated APC control data holds
