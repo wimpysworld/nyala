@@ -118,7 +118,7 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 				st.sixelBudget.debug = os.Getenv(debugTimingEnv) != ""
 			}
 		}
-		if configureTmuxKitty(st, session, verified, res.TermID, realGeometry, transportFlag, func() bool {
+		if configureTmuxKitty(st, session, verified, res.TermID, realGeometry, transportFlag, func() (bool, bool) {
 			return probeTmuxKitty(tty)
 		}) {
 			enabled = append([]Backend{BackendKitty}, enabled...)

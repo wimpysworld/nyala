@@ -19,21 +19,22 @@ func TestConfigureTmuxKitty(t *testing.T) {
 		name, option, limit, transport string
 		unverified, fallback, multiple bool
 		queryError, optOut             bool
-		probeOK                        bool
+		probeOK, probeAnswered         bool
 		want, wantPending, wantProbe   bool
 	}{
-		{name: "verified visible passthrough", option: "on", limit: "1048576", probeOK: true, want: true, wantProbe: true},
-		{name: "eligible unanswered probe arms pending", option: "on", limit: "1048576", probeOK: false, wantPending: true, wantProbe: true},
-		{name: "without opt-in", option: "on", limit: "1048576", probeOK: true, optOut: true},
-		{name: "disabled", option: "off", probeOK: true},
-		{name: "hidden pane passthrough", option: "all", probeOK: true},
-		{name: "unknown pane", unverified: true, probeOK: true},
-		{name: "fallback geometry", fallback: true, probeOK: true},
-		{name: "multiple clients", multiple: true, probeOK: true},
-		{name: "unreadable option", queryError: true, probeOK: true},
-		{name: "unknown ceiling", option: "on", probeOK: true},
-		{name: "ceiling too small for continuation", option: "on", limit: "4096", probeOK: true},
-		{name: "shared memory requested", option: "on", limit: "1048576", transport: "shm", probeOK: true},
+		{name: "verified visible passthrough", option: "on", limit: "1048576", probeOK: true, probeAnswered: true, want: true, wantProbe: true},
+		{name: "eligible unanswered probe arms pending", option: "on", limit: "1048576", probeOK: false, probeAnswered: false, wantPending: true, wantProbe: true},
+		{name: "explicit error reply does not arm pending", option: "on", limit: "1048576", probeOK: false, probeAnswered: true, wantPending: false, wantProbe: true},
+		{name: "without opt-in", option: "on", limit: "1048576", probeOK: true, probeAnswered: true, optOut: true},
+		{name: "disabled", option: "off", probeOK: true, probeAnswered: true},
+		{name: "hidden pane passthrough", option: "all", probeOK: true, probeAnswered: true},
+		{name: "unknown pane", unverified: true, probeOK: true, probeAnswered: true},
+		{name: "fallback geometry", fallback: true, probeOK: true, probeAnswered: true},
+		{name: "multiple clients", multiple: true, probeOK: true, probeAnswered: true},
+		{name: "unreadable option", queryError: true, probeOK: true, probeAnswered: true},
+		{name: "unknown ceiling", option: "on", probeOK: true, probeAnswered: true},
+		{name: "ceiling too small for continuation", option: "on", limit: "4096", probeOK: true, probeAnswered: true},
+		{name: "shared memory requested", option: "on", limit: "1048576", transport: "shm", probeOK: true, probeAnswered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.optOut {
@@ -59,9 +60,9 @@ func TestConfigureTmuxKitty(t *testing.T) {
 			}
 			st := State{Cols: 80, Rows: 24}
 			probeCalls := 0
-			got := configureTmuxKitty(&st, session, !tc.unverified, "tmux 3.8", !tc.fallback, tc.transport, func() bool {
+			got := configureTmuxKitty(&st, session, !tc.unverified, "tmux 3.8", !tc.fallback, tc.transport, func() (bool, bool) {
 				probeCalls++
-				return tc.probeOK
+				return tc.probeOK, tc.probeAnswered
 			})
 			if got != tc.want || st.kittyTmux != tc.want || st.tmuxKittyProbePending != tc.wantPending {
 				t.Fatalf("enable = %t, kittyTmux = %t, pending = %t; want enable=%t pending=%t",

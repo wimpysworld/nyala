@@ -227,15 +227,16 @@ func probeTerminalReduced(tty *os.File, cols, rows int, probeKitty bool) probeRe
 
 // probeTmuxKitty sends one wrapped Kitty direct graphics query through tmux
 // passthrough and waits up to probeTimeout for a terminated reply matching
-// kittyDirectID. It returns true only when the reply carries ";OK".
-func probeTmuxKitty(tty *os.File) bool {
+// kittyDirectID. ok is true only when the reply carries ";OK", and answered is
+// true whenever a terminated reply for kittyDirectID arrived (OK or error).
+func probeTmuxKitty(tty *os.File) (ok, answered bool) {
 	if _, err := tty.Write([]byte(tmuxKittyDirectProbe())); err != nil {
-		return false
+		return false, false
 	}
 	buf := readUntil(int(tty.Fd()), func(b []byte) bool {
 		return hasKittyReply(b, kittyDirectID)
 	})
-	return parseKittySupport(buf, kittyDirectID)
+	return parseKittySupport(buf, kittyDirectID), hasKittyReply(buf, kittyDirectID)
 }
 
 // probeTerminal runs one handshake on the raw tty and returns the detected
