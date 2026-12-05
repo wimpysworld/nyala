@@ -65,7 +65,7 @@ type ChromiumEngine struct {
 	textSyncDone       chan struct{}
 	streamSeq          uint64
 	sessionCrashed     chan struct{}
-	sessionCrashedOnce sync.Once
+	sessionCrashedOnce *sync.Once
 
 	// Page state held outside chromedp for crash recovery.
 	url     string // launch URL, recorded once by Navigate and never rewritten

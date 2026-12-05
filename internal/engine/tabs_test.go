@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,5 +319,66 @@ func TestStartTabCaptureBoundsDOMReadyWait(t *testing.T) {
 	}
 	if got := starts.Load(); got != 2 {
 		t.Fatalf("startScreencast calls = %d, want 2", got)
+	}
+}
+
+func TestTabCrashOnceIsolatedAcrossSessions(t *testing.T) {
+	t.Parallel()
+
+	e := New("")
+
+	// Race a late session-1 crash callback against session-2 activation across
+	// iterations so -race catches any shared sync.Once reset race.
+	for range 64 {
+		crashed1 := make(chan struct{})
+		once1 := &sync.Once{}
+		tab1 := &tabEntry{id: "tab-1"}
+
+		crashed2 := make(chan struct{})
+		once2 := &sync.Once{}
+		tab2 := &tabEntry{id: "tab-1"}
+		bg2 := &tabEntry{id: "tab-2"}
+
+		e.mu.Lock()
+		e.sessionCrashed = crashed1
+		e.sessionCrashedOnce = once1
+		e.tabs = []*tabEntry{tab1}
+		e.tabByID = map[target.ID]*tabEntry{tab1.id: tab1}
+		e.activeTabID = tab1.id
+		e.mu.Unlock()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			e.handleTabCrash(tab1, crashed1, once1)
+			e.handleTabCrash(tab1, crashed1, once1)
+		}()
+		go func() {
+			defer wg.Done()
+			e.mu.Lock()
+			e.sessionCrashed = crashed2
+			e.sessionCrashedOnce = once2
+			e.tabs = []*tabEntry{tab2, bg2}
+			e.tabByID = map[target.ID]*tabEntry{tab2.id: tab2, bg2.id: bg2}
+			e.activeTabID = tab2.id
+			e.mu.Unlock()
+		}()
+		wg.Wait()
+
+		// A late session-1 event after session 2 is active must not affect session 2.
+		e.handleTabCrash(tab1, crashed1, once1)
+		// An inactive tab crash in session 2 must not close session 2's crash channel.
+		e.handleTabCrash(bg2, crashed2, once2)
+		if channelClosed(crashed2) {
+			t.Fatal("session 2 crash channel closed by stale session 1 or inactive tab event")
+		}
+
+		// Session 2's active tab crash still closes crashed2 once.
+		e.handleTabCrash(tab2, crashed2, once2)
+		e.handleTabCrash(tab2, crashed2, once2)
+		if !channelClosed(crashed2) {
+			t.Fatal("session 2 crash channel did not close on active tab crash")
+		}
 	}
 }

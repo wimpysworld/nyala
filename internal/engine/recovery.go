@@ -116,6 +116,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	streamCtx, streamCancel := context.WithCancel(ctx)
 	tabOps := newTabOpQueue()
 	crashed = make(chan struct{})
+	crashedOnce := &sync.Once{}
 	if err := e.activateSession(ctx, func() {
 		e.streamCtx = streamCtx
 		e.streamCancel = streamCancel
@@ -134,7 +135,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		e.streamSeq = 0
 		e.tabOps = tabOps
 		e.sessionCrashed = crashed
-		e.sessionCrashedOnce = sync.Once{}
+		e.sessionCrashedOnce = crashedOnce
 		if tab0 != nil {
 			tab0.colourScheme = e.colourScheme
 		}
@@ -148,7 +149,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// before navigation. Page.navigate can commit and paint immediately, so no
 	// event or first post-commit frame may race plumbing construction.
 	if tab0 != nil {
-		e.watchTabCrash(tab0, crashed)
+		e.watchTabCrash(tab0, crashed, crashedOnce)
 		e.watchLifecycleForTab(tab0)
 		e.registerTabScreencastListener(tab0)
 	} else {
@@ -1077,6 +1078,7 @@ func (e *ChromiumEngine) teardownSession() {
 	e.tabByID = nil
 	e.activeTabID = ""
 	e.sessionCrashed = nil
+	e.sessionCrashedOnce = nil
 	e.screencastFmt = screencastFmt{}
 	e.screencastStarted = false
 	e.sizedSurfaceW, e.sizedSurfaceH, e.sizedScale = 0, 0, 0

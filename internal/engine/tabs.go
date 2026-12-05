@@ -737,6 +737,7 @@ func (e *ChromiumEngine) handleTargetCreated(browserCtx context.Context, info *t
 	}
 	proxy := e.proxy
 	crashed := e.sessionCrashed
+	crashedOnce := e.sessionCrashedOnce
 	e.mu.Unlock()
 
 	tabCtx, tabCancel := chromedp.NewContext(browserCtx, chromedp.WithTargetID(info.TargetID))
@@ -744,7 +745,7 @@ func (e *ChromiumEngine) handleTargetCreated(browserCtx context.Context, info *t
 	tab.currentURL = info.URL
 	tab.currentTitle = info.Title
 
-	e.watchTabCrash(tab, crashed)
+	e.watchTabCrash(tab, crashed, crashedOnce)
 	e.watchLifecycleForTab(tab)
 	e.registerTabScreencastListener(tab)
 
@@ -907,6 +908,7 @@ func (e *ChromiumEngine) handleNewTab(browserCtx context.Context, url string) er
 	}
 	proxy := e.proxy
 	crashed := e.sessionCrashed
+	crashedOnce := e.sessionCrashedOnce
 	e.mu.Unlock()
 
 	c := chromedp.FromContext(browserCtx)
@@ -923,7 +925,7 @@ func (e *ChromiumEngine) handleNewTab(browserCtx context.Context, url string) er
 	tabCtx, tabCancel := chromedp.NewContext(browserCtx, chromedp.WithTargetID(id))
 	tab := newTabEntry(tabCtx, id, "", tabCancel, false, url)
 
-	e.watchTabCrash(tab, crashed)
+	e.watchTabCrash(tab, crashed, crashedOnce)
 	e.watchLifecycleForTab(tab)
 	e.registerTabScreencastListener(tab)
 
@@ -1141,20 +1143,27 @@ func (e *ChromiumEngine) ingestTabScreencastFrame(tab *tabEntry, f *page.EventSc
 	rawQ.put(seqRawFrame{seq: seq, data: f.Data, meta: f.Metadata, afterFCP: afterFCP})
 }
 
-func (e *ChromiumEngine) watchTabCrash(tab *tabEntry, crashed chan struct{}) {
-	if tab == nil || tab.listenerCtx == nil || crashed == nil {
+func (e *ChromiumEngine) watchTabCrash(tab *tabEntry, crashed chan struct{}, crashedOnce *sync.Once) {
+	if tab == nil || tab.listenerCtx == nil || crashed == nil || crashedOnce == nil {
 		return
 	}
 	chromedp.ListenTarget(tab.listenerCtx, func(ev any) {
 		if _, ok := ev.(*target.EventTargetCrashed); ok {
-			e.mu.Lock()
-			active := e.activeTabID == tab.id
-			e.mu.Unlock()
-			if active {
-				e.sessionCrashedOnce.Do(func() {
-					close(crashed)
-				})
-			}
+			e.handleTabCrash(tab, crashed, crashedOnce)
 		}
 	})
+}
+
+func (e *ChromiumEngine) handleTabCrash(tab *tabEntry, crashed chan struct{}, crashedOnce *sync.Once) {
+	if tab == nil || crashed == nil || crashedOnce == nil {
+		return
+	}
+	e.mu.Lock()
+	active := e.isActiveTabLocked(tab) && e.sessionCrashed == crashed
+	e.mu.Unlock()
+	if active {
+		crashedOnce.Do(func() {
+			close(crashed)
+		})
+	}
 }
