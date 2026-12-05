@@ -10,6 +10,7 @@ func TestParseBackend(t *testing.T) {
 		{name: "block", want: BackendBlock},
 		{name: "sixel", want: BackendSixel},
 		{name: "kitty", want: BackendKitty},
+		{name: "iterm2", want: BackendITerm2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ParseBackend(tc.name)
@@ -46,6 +47,7 @@ func TestBackendCapabilities(t *testing.T) {
 		{BackendBlock, CaptureJPEG, true, false, true, true},
 		{BackendSixel, CaptureJPEG, false, false, false, false},
 		{BackendKitty, CapturePNG, false, true, false, false},
+		{BackendITerm2, CaptureJPEG, false, true, false, false},
 		{Backend(99), CaptureJPEG, true, false, true, true},
 	} {
 		if got := tc.backend.CaptureFormat(); got != tc.format {

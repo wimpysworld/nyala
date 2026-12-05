@@ -1,6 +1,6 @@
 // The sweep, the baseline, and the data-driven thresholds.
 //
-// RunSweep runs the corpus across the three backends (block, sixel, kitty),
+// RunSweep runs the corpus across the four backends (block, sixel, kitty, iterm2),
 // captures each render back to an image, scores its quality and cost, and emits
 // one report.json, one report.csv, and one markdown summary, plus the five
 // artefact PNGs per (page, mode). It then loads the committed baseline.json and
@@ -10,10 +10,10 @@
 //
 // Capture path per mode. The block mode rasterises its owned cell grid through
 // Route A, so its render image is the deterministic 8x16-per-cell raster the
-// metrics and the oracle both read. The sixel and kitty modes encode the frame
-// image to their wire payload, then decode it back, so the scored image is the
-// true round-tripped render, not the encoder's input. Every render is compared
-// against the reference downscaled to the render's dimensions.
+// metrics and the oracle both read. The sixel, kitty, and iterm2 modes encode
+// the frame image to their wire payload, then decode it back, so the scored
+// image is the true round-tripped render, not the encoder's input. Every render
+// is compared against the reference downscaled to the render's dimensions.
 //
 // Thresholds are data-driven. The bands come from the committed calibration
 // (testdata/calibration.json): the intrinsic-noise floor on repeated identical
@@ -42,6 +42,7 @@ import (
 	"github.com/wimpysworld/nyala/internal/metrics"
 	"github.com/wimpysworld/nyala/internal/render"
 	"github.com/wimpysworld/nyala/internal/render/block"
+	"github.com/wimpysworld/nyala/internal/render/iterm2"
 	"github.com/wimpysworld/nyala/internal/render/kitty"
 	"github.com/wimpysworld/nyala/internal/render/sixel"
 	"github.com/wimpysworld/nyala/internal/renderdecode"
@@ -52,7 +53,7 @@ import (
 // the wire form (report.Mode, baseline mode, CSV cell) stays the same string.
 type Mode string
 
-// The three backends the sweep runs, in report order.
+// The four backends the sweep runs, in report order.
 const (
 	// ModeBlock is the owned-grid block-cell backend; it owns a cell grid and a
 	// quant-error map.
@@ -61,11 +62,13 @@ const (
 	ModeSixel Mode = "sixel"
 	// ModeKitty is the Kitty graphics backend; it owns no grid.
 	ModeKitty Mode = "kitty"
+	// ModeITerm2 is the iTerm2 OSC 1337 graphics backend; it owns no grid.
+	ModeITerm2 Mode = "iterm2"
 )
 
-// SweepModes lists the three backends the sweep runs, in report order. The block
-// mode owns a cell grid and a quant-error map; sixel and kitty do not.
-var SweepModes = []Mode{ModeBlock, ModeSixel, ModeKitty}
+// SweepModes lists the four backends the sweep runs, in report order. The block
+// mode owns a cell grid and a quant-error map; sixel, kitty, and iterm2 do not.
+var SweepModes = []Mode{ModeBlock, ModeSixel, ModeKitty, ModeITerm2}
 
 // Output filenames the sweep writes into the run directory, alongside the
 // per-(page, mode) artefact subdirectories.
@@ -147,7 +150,7 @@ type GateConfig struct {
 	Progress Progress
 }
 
-// RunSweep runs the corpus across the three backends, scores each render, emits
+// RunSweep runs the corpus across the four backends, scores each render, emits
 // the report files and the artefact PNGs, and gates on the baseline and the
 // thresholds. It returns the per-(page, mode) reports, any threshold breaches,
 // and the written file paths. A non-empty Breaches slice means the run regressed;
@@ -223,8 +226,9 @@ func runOne(rast *cellraster.Rasteriser, cfg SweepConfig, in SweepInput, mode Mo
 
 	// The ideal block render is the relative-score reference: the tightest block
 	// render a quadrant backend could reach. For block, captureBlock already built
-	// the ideal grid; for sixel and kitty, build it from the same downscaled
-	// source so every mode scores against the one ceiling. Channel order is RGBA.
+	// the ideal grid; for sixel, kitty, and iterm2, build it from the same
+	// downscaled source so every mode scores against the one ceiling. Channel order
+	// is RGBA.
 	if ideal == nil {
 		cw, ch := cfg.ComposeSize()
 		composeSrc := metrics.Downscale(in.Src, cw, ch)
@@ -277,9 +281,9 @@ func captureBlock(rast *cellraster.Rasteriser, cfg SweepConfig, src *image.RGBA)
 }
 
 // graphicsBackend is one gridless backend's round-trip: encode a frame to a wire
-// payload, then decode it back. The sixel and kitty arms differ only in these two
+// payload, then decode it back. The gridless backends differ only in these two
 // functions, so one descriptor and the shared capture and roundTrip methods below
-// fold the four near-identical per-backend functions into one pipeline each.
+// fold the near-identical per-backend functions into one pipeline each.
 // Channel order is RGBA.
 type graphicsBackend struct {
 	// mode is the backend's report mode.
@@ -309,6 +313,14 @@ var graphicsBackends = []graphicsBackend{
 			return r.Render(render.Frame{Img: img}, w)
 		},
 		decode: renderdecode.DecodeKitty,
+	},
+	{
+		mode: ModeITerm2,
+		render: func(img *image.RGBA, w io.Writer) error {
+			var r iterm2.Renderer
+			return r.Render(render.Frame{Img: img}, w)
+		},
+		decode: renderdecode.DecodeITerm2,
 	},
 }
 
@@ -353,8 +365,9 @@ func (g graphicsBackend) roundTrip(img *image.RGBA) (*image.RGBA, error) {
 
 // scoreQuality scores one render against the reference and fills the report
 // Quality block. Sharpness (Laplacian variance on the decoded render) is reported
-// for all three modes. WCAG contrast is the owned cell-grid contrast for block;
-// for sixel and kitty, which own no grid, it is derived from the decoded pixels.
+// for all four modes. WCAG contrast is the owned cell-grid contrast for block;
+// for sixel, kitty, and iterm2, which own no grid, it is derived from the decoded
+// pixels.
 func scoreQuality(mode Mode, renderImg, reference *image.RGBA, grid *block.Grid) Quality {
 	abs := metrics.ScorePair(renderImg, reference)
 	q := Quality{
@@ -423,7 +436,7 @@ func toPerf(p metrics.FramePerf) Perf {
 }
 
 // toArtefacts projects an ArtefactSet onto the report Artefacts block. An empty
-// QuantMap (the kitty and sixel modes) serialises as null.
+// QuantMap (the gridless modes) serialises as null.
 func toArtefacts(a ArtefactSet) Artefacts {
 	out := Artefacts{
 		Composite: a.Composite,
