@@ -845,9 +845,10 @@ than truncated. The de-facto OSC 52 sequence limit is 100,000 bytes; framing tak
 truncated clipboard is a paste the user discovers is wrong later, where a refusal
 leaves the previous clipboard intact. The bound protects the render as much as the
 clipboard: a terminal that abandons an over-long OSC string prints the remainder
-over the frame just drawn. The engine enforces the same number page-side (and
-re-checks UTF-8 byte length in Go), so an oversized selection never crosses the
-CDP wire. A page that calls `preventDefault()` on `copy` without supplying
+over the frame just drawn. Page-side, the engine enforces only a 74,994 UTF-16
+code-unit cap (plus `Blob.size` for `ClipboardItem`) before CDP. Multi-byte text
+within that UTF-16 cap can still cross CDP, and Go refuses UTF-8 byte overflows
+afterwards. A page that calls `preventDefault()` on `copy` without supplying
 non-empty plain text returns a distinct refusal outcome instead of silence. Both
 refusals report beside the empty text, because a refusal that looked like a
 successful copy was the worst of both: see Copy and paste signals below.
