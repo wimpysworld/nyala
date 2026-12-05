@@ -187,3 +187,65 @@ func TestDecodeBareEraseDisplayDoesNotClearScreen(t *testing.T) {
 			cleared.Clears, cleared.Visible != nil, cleared.TextRows)
 	}
 }
+
+func TestDecodeActivePlacementReplacement(t *testing.T) {
+	_, _, pngB64 := testPNG(t)
+	place := func(row, col int, dims string) string {
+		return fmt.Sprintf("\x1b[%d;%dH\x1b]1337;File=inline=1;%s:%s\x07", row, col, dims, pngB64)
+	}
+
+	// A smaller placement does not cover the earlier rectangle, so both remain active.
+	nonCovering := place(2, 2, "width=10;height=5") + place(2, 2, "width=8;height=5")
+	term, err := Decode([]byte(nonCovering))
+	if err != nil {
+		t.Fatalf("Decode(non-covering) error = %v", err)
+	}
+	if len(term.Active) != 2 {
+		t.Fatalf("non-covering Active len = %d, want 2", len(term.Active))
+	}
+	if term.Active[0].Cols != 10 || term.Active[1].Cols != 8 {
+		t.Errorf("non-covering Active cols = (%d, %d), want (10, 8)", term.Active[0].Cols, term.Active[1].Cols)
+	}
+	if term.Visible != &term.Placements[1] {
+		t.Errorf("non-covering Visible does not point to latest placement")
+	}
+
+	// A larger placement covering both prior rectangles replaces them.
+	covering := nonCovering + place(1, 1, "width=12;height=7")
+	term, err = Decode([]byte(covering))
+	if err != nil {
+		t.Fatalf("Decode(covering) error = %v", err)
+	}
+	if len(term.Active) != 1 {
+		t.Fatalf("covering Active len = %d, want 1", len(term.Active))
+	}
+	if term.Active[0].Row != 1 || term.Active[0].Col != 1 || term.Active[0].Cols != 12 || term.Active[0].Rows != 7 {
+		t.Errorf("covering Active[0] = (%d,%d %dx%d), want (1,1 12x7)",
+			term.Active[0].Row, term.Active[0].Col, term.Active[0].Cols, term.Active[0].Rows)
+	}
+	if term.Visible != &term.Placements[2] {
+		t.Errorf("covering Visible does not point to covering placement")
+	}
+
+	// Unspecified cell dimensions cannot prove coverage, but CSI 2J clears prior placements.
+	unsized := covering + place(1, 1, "width=auto;height=auto")
+	term, err = Decode([]byte(unsized))
+	if err != nil {
+		t.Fatalf("Decode(unsized) error = %v", err)
+	}
+	if len(term.Active) != 2 {
+		t.Fatalf("unsized Active len = %d, want 2", len(term.Active))
+	}
+
+	cleared := unsized + "\x1b[2J" + place(1, 1, "width=4;height=2")
+	term, err = Decode([]byte(cleared))
+	if err != nil {
+		t.Fatalf("Decode(cleared) error = %v", err)
+	}
+	if len(term.Active) != 1 || term.Active[0].Cols != 4 || term.Active[0].Rows != 2 {
+		t.Fatalf("cleared Active = %d placements, want 1 of size 4x2", len(term.Active))
+	}
+	if term.Visible != &term.Placements[4] {
+		t.Errorf("cleared Visible does not point to post-clear placement")
+	}
+}

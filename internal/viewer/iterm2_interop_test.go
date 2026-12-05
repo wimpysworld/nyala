@@ -141,6 +141,10 @@ func TestITerm2TerminalRoundTrip(t *testing.T) {
 		}
 	}
 
+	if len(terminal.Active) != 1 {
+		t.Fatalf("len(terminal.Active) = %d, want 1", len(terminal.Active))
+	}
+	assertITerm2InteropImage(t, terminal.Active[0].Image, thirdPNGImg)
 	if terminal.Visible == nil {
 		t.Fatal("terminal.Visible is nil, want final placement")
 	}

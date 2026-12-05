@@ -11,6 +11,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -50,11 +51,16 @@ type Placement struct {
 // Terminal holds the state left by a decoded iTerm2 terminal byte stream.
 type Terminal struct {
 	Placements []Placement
-	Visible    *Placement
-	Clears     int
-	CursorRow  int
-	CursorCol  int
-	TextRows   map[int]string
+	// Active lists placements still on screen in draw order: a CSI 2J clear
+	// removes all active placements, and a newer placement with positive cell
+	// dimensions removes any earlier placement whose cell rectangle it
+	// completely covers.
+	Active    []Placement
+	Visible   *Placement
+	Clears    int
+	CursorRow int
+	CursorCol int
+	TextRows  map[int]string
 }
 
 // Decode parses an iTerm2 terminal byte stream from an initial cursor position
@@ -67,7 +73,7 @@ func Decode(stream []byte) (*Terminal, error) {
 		TextRows:  make(map[int]string),
 	}
 	rows := make(map[int][]rune)
-	visibleIdx := -1
+	var activeIdx []int
 
 	for i := 0; i < len(stream); {
 		b := stream[i]
@@ -81,7 +87,7 @@ func Decode(stream []byte) (*Terminal, error) {
 				if err != nil {
 					return nil, err
 				}
-				if err := applyCSI(terminal, rows, &visibleIdx, params, inter, final); err != nil {
+				if err := applyCSI(terminal, rows, &activeIdx, params, inter, final); err != nil {
 					return nil, err
 				}
 				i = next
@@ -95,8 +101,12 @@ func Decode(stream []byte) (*Terminal, error) {
 					if err != nil {
 						return nil, err
 					}
+					idx := len(terminal.Placements)
 					terminal.Placements = append(terminal.Placements, placement)
-					visibleIdx = len(terminal.Placements) - 1
+					activeIdx = slices.DeleteFunc(activeIdx, func(prev int) bool {
+						return coversPlacement(placement, terminal.Placements[prev])
+					})
+					activeIdx = append(activeIdx, idx)
 					if placement.Rows > 1 {
 						terminal.CursorRow += placement.Rows - 1
 					}
@@ -142,8 +152,12 @@ func Decode(stream []byte) (*Terminal, error) {
 		}
 	}
 
-	if visibleIdx >= 0 {
-		terminal.Visible = &terminal.Placements[visibleIdx]
+	if len(activeIdx) > 0 {
+		terminal.Active = make([]Placement, len(activeIdx))
+		for i, idx := range activeIdx {
+			terminal.Active[i] = terminal.Placements[idx]
+		}
+		terminal.Visible = &terminal.Placements[activeIdx[len(activeIdx)-1]]
 	}
 	for row, cells := range rows {
 		for len(cells) > 0 && cells[len(cells)-1] == 0 {
@@ -184,7 +198,7 @@ func parseCSI(stream []byte, start int) (params, inter string, final byte, next 
 	return string(stream[paramStart:paramEnd]), string(stream[interStart:interEnd]), final, j + 1, nil
 }
 
-func applyCSI(terminal *Terminal, rows map[int][]rune, visibleIdx *int, params, inter string, final byte) error {
+func applyCSI(terminal *Terminal, rows map[int][]rune, activeIdx *[]int, params, inter string, final byte) error {
 	if inter != "" || (len(params) > 0 && params[0] >= 0x3c && params[0] <= 0x3f) {
 		return nil
 	}
@@ -199,11 +213,21 @@ func applyCSI(terminal *Terminal, rows map[int][]rune, visibleIdx *int, params, 
 	case 'J':
 		if params == "2" {
 			terminal.Clears++
-			*visibleIdx = -1
+			*activeIdx = (*activeIdx)[:0]
 			clear(rows)
 		}
 	}
 	return nil
+}
+
+func coversPlacement(newer, older Placement) bool {
+	if newer.Cols <= 0 || newer.Rows <= 0 || older.Cols <= 0 || older.Rows <= 0 {
+		return false
+	}
+	return newer.Row <= older.Row &&
+		newer.Col <= older.Col &&
+		newer.Row+newer.Rows >= older.Row+older.Rows &&
+		newer.Col+newer.Cols >= older.Col+older.Cols
 }
 
 func parseCUP(params string) (row, col int, err error) {
