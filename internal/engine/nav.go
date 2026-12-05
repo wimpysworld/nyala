@@ -72,7 +72,7 @@ func (e *ChromiumEngine) SendNav(a NavAction) {
 	tab := e.activeTabLocked()
 	ctx := e.ctx
 	url := e.url
-	if tab != nil && tab.launchURL != "" {
+	if tab != nil && tab.launchURL != "" && tab.launchURL != "about:blank" {
 		url = tab.launchURL
 	}
 	if a == NavHome {
