@@ -196,9 +196,6 @@ func applyCSI(terminal *Terminal, rows map[int][]rune, visibleIdx *int, params, 
 		}
 		terminal.CursorRow = row
 		terminal.CursorCol = col
-		if col == 1 {
-			delete(rows, row)
-		}
 	case 'J':
 		if params == "" || params == "2" {
 			terminal.Clears++
