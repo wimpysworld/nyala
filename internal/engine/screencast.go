@@ -2,12 +2,15 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -224,16 +227,45 @@ func (e *ChromiumEngine) transitionScreencastLocked(ctx context.Context, change 
 	return nil
 }
 
+// isClosedTargetError reports whether err indicates that Chromium already
+// closed or detached the target before the engine cancelled its stream context.
+func isClosedTargetError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, chromedp.ErrInvalidTarget) {
+		return true
+	}
+	var cdpErr *cdproto.Error
+	if !errors.As(err, &cdpErr) {
+		return false
+	}
+	if cdpErr.Code == -32001 {
+		return true
+	}
+	msg := strings.ToLower(cdpErr.Message)
+	return strings.Contains(msg, "target closed") ||
+		strings.Contains(msg, "session with given id not found") ||
+		strings.Contains(msg, "no target with given id") ||
+		strings.Contains(msg, "session closed") ||
+		strings.Contains(msg, "inspected target navigated or closed")
+}
+
 // recoverScreencastTransition records the error and cancels the failed active
 // session. The supervisor observes the cancellation and rebuilds the session
-// from the engine's held backend, size, URL, and scroll state.
+// from the engine's held backend, size, URL, and scroll state. Errors from a
+// closed, cancelled, or inactive target stop quietly without tearing down
+// sibling tabs.
 func (e *ChromiumEngine) recoverScreencastTransition(ctx context.Context, err error) {
-	if err == nil {
+	if err == nil || isClosedTargetError(err) {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
 		return
 	}
 	e.mu.Lock()
 	var cancel context.CancelFunc
-	if sameScreencastSession(e.ctx, ctx) || sameScreencastSession(e.streamCtx, ctx) {
+	if e.canRecoverScreencastLocked(ctx) {
 		cancel = e.cancel
 		if e.sessionStreamErr == nil {
 			e.sessionStreamErr = err
@@ -243,6 +275,28 @@ func (e *ChromiumEngine) recoverScreencastTransition(ctx context.Context, err er
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (e *ChromiumEngine) canRecoverScreencastLocked(ctx context.Context) bool {
+	if channelClosed(e.closing) {
+		return false
+	}
+	if !sameScreencastSession(e.ctx, ctx) && !sameScreencastSession(e.streamCtx, ctx) {
+		return false
+	}
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return false
+	}
+	if e.tabByID != nil {
+		tab := e.activeTabLocked()
+		if tab == nil {
+			return false
+		}
+		if tab.ctx != nil && tab.ctx.Err() != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // startInitialScreencast serialises the first StartScreencast with resize, backend,
@@ -384,7 +438,13 @@ func (e *ChromiumEngine) ackPump(ctx context.Context, acks *ackQueue) {
 				e.ingest.recordAck(float64(time.Since(start)) / float64(time.Millisecond))
 			}
 			if err != nil {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || isClosedTargetError(err) {
+					return
+				}
+				e.mu.Lock()
+				stale := e.acks != acks
+				e.mu.Unlock()
+				if stale {
 					return
 				}
 				// An acknowledgement command failure loses Chromium's screencast

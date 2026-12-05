@@ -5,6 +5,10 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/chromedp/cdproto"
+	"github.com/chromedp/cdproto/target"
+	"github.com/chromedp/chromedp"
 )
 
 func TestAckFrameEnqueuesInsteadOfRunningInline(t *testing.T) {
@@ -256,5 +260,114 @@ func TestTeardownSessionStopsAndJoinsAckPump(t *testing.T) {
 	}
 	if acks.push(8) {
 		t.Fatal("torn-down acknowledgement queue accepted a SessionID")
+	}
+}
+
+func TestAckPumpDestroyedTargetDoesNotCancelSession(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		ackErr     error
+		removeTab  bool
+		swapStream bool
+		wantCancel bool
+	}{
+		{
+			name:   "cdp target closed",
+			ackErr: &cdproto.Error{Code: -32000, Message: "Target closed"},
+		},
+		{
+			name:   "cdp session not found",
+			ackErr: &cdproto.Error{Code: -32001, Message: "Session with given id not found"},
+		},
+		{
+			name:   "chromedp invalid target",
+			ackErr: chromedp.ErrInvalidTarget,
+		},
+		{
+			name:      "active tab already removed",
+			ackErr:    errors.New("ack failed after target removal"),
+			removeTab: true,
+		},
+		{
+			name:       "stale stream after tab switch",
+			ackErr:     errors.New("ack failed on old stream"),
+			swapStream: true,
+		},
+		{
+			name:       "genuine transport failure on live active tab",
+			ackErr:     errors.New("transport broken"),
+			wantCancel: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			browserCtx, browserCancel := context.WithCancel(context.Background())
+			defer browserCancel()
+			tabCtx, tabCancel := context.WithCancel(browserCtx)
+			defer tabCancel()
+			streamCtx, streamCancel := context.WithCancel(tabCtx)
+			defer streamCancel()
+
+			acks := newAckQueue()
+			tab0 := &tabEntry{id: target.ID("tab-0"), ctx: browserCtx}
+			tab1 := &tabEntry{id: target.ID("tab-1"), ctx: tabCtx}
+			tabByID := map[target.ID]*tabEntry{
+				tab0.id: tab0,
+				tab1.id: tab1,
+			}
+			if tc.removeTab {
+				delete(tabByID, tab1.id)
+			}
+
+			e := &ChromiumEngine{
+				browserCtx:  browserCtx,
+				ctx:         tabCtx,
+				streamCtx:   streamCtx,
+				cancel:      browserCancel,
+				acks:        acks,
+				tabs:        []*tabEntry{tab0, tab1},
+				tabByID:     tabByID,
+				activeTabID: tab1.id,
+				ackScreencastOp: func(context.Context, int64) error {
+					return tc.ackErr
+				},
+			}
+			if tc.swapStream {
+				otherStreamCtx, otherCancel := context.WithCancel(browserCtx)
+				defer otherCancel()
+				e.streamCtx = otherStreamCtx
+				e.acks = newAckQueue()
+			}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				e.ackPump(streamCtx, acks)
+			}()
+			acks.push(1)
+
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("ack pump did not exit after ack error")
+			}
+
+			cancelled := browserCtx.Err() != nil
+			if cancelled != tc.wantCancel {
+				t.Fatalf("browser session cancelled = %v, want %v", cancelled, tc.wantCancel)
+			}
+			e.mu.Lock()
+			gotErr := e.sessionStreamErr
+			e.mu.Unlock()
+			if tc.wantCancel && gotErr == nil {
+				t.Fatal("genuine active-stream failure did not record sessionStreamErr")
+			}
+			if !tc.wantCancel && gotErr != nil {
+				t.Fatalf("non-fatal ack failure recorded sessionStreamErr = %v, want nil", gotErr)
+			}
+		})
 	}
 }
