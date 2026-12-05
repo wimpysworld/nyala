@@ -777,7 +777,7 @@ type streamTestEngine struct {
 	findPrev           func()
 	findClear          func()
 	findState          *FindState
-	selection          func() (string, bool)
+	selection          func() SelectionResult
 	// pasteDiscarded is what SendPaste reports: true stands for a page that
 	// held no editable target, so the viewer signals the discarded paste.
 	pasteDiscarded bool
@@ -874,11 +874,11 @@ func (e streamTestEngine) FindState() FindState {
 	return FindState{}
 }
 
-func (e streamTestEngine) Selection() (string, bool) {
+func (e streamTestEngine) Selection() SelectionResult {
 	if e.selection != nil {
 		return e.selection()
 	}
-	return "", false
+	return SelectionResult{}
 }
 
 func (e streamTestEngine) SendMouse(ev MouseEvent) {

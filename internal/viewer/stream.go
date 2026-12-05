@@ -108,14 +108,13 @@ type Engine interface {
 	// the browser, so a repaint always has a value: a search in flight reports
 	// Pending with the previous counts, and a dropped dispatch reports Failed.
 	FindState() FindState
-	// Selection returns the text the page has selected, for an explicit copy to
-	// the terminal clipboard, and whether that selection was over the copy
-	// bound. An over-bound selection is refused rather than truncated, so it
-	// carries no text and the viewer reports the refusal. Empty text with over
-	// false means the page holds no selection or the read did not land, which
-	// both mean nothing to copy. It reads the page, never the terminal
-	// clipboard.
-	Selection() (text string, over bool)
+	// Selection returns the outcome of one explicit copy to the terminal
+	// clipboard. An over-bound selection is refused rather than truncated so
+	// Text is empty with Over true; a page that cancels copy without supplying
+	// plain text reports Refused true. Empty text with Over and Refused false
+	// means nothing was selected or the read did not land. It reads the page,
+	// never the terminal clipboard.
+	Selection() SelectionResult
 	// SendMouse forwards one decoded mouse event. A wheel step scrolls at the
 	// pointer cell through the engine's wheel transport; a press or release
 	// dispatches a mouse event at the cell centre. The engine owns the
@@ -123,6 +122,14 @@ type Engine interface {
 	SendMouse(ev MouseEvent)
 	// Close tears down the engine and the browser process.
 	Close() error
+}
+
+// SelectionResult holds the outcome of one explicit page copy, mirroring the
+// engine's result so the viewer never imports the engine package.
+type SelectionResult struct {
+	Text    string
+	Over    bool
+	Refused bool
 }
 
 // FindState is the page-search state the viewer draws, mirroring the engine's

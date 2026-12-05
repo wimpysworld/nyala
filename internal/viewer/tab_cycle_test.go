@@ -66,7 +66,7 @@ func (e *tabCycleEngine) FindNext()                   {}
 func (e *tabCycleEngine) FindPrev()                   {}
 func (e *tabCycleEngine) FindClear()                  {}
 func (e *tabCycleEngine) FindState() FindState        { return FindState{} }
-func (e *tabCycleEngine) Selection() (string, bool)   { return "", false }
+func (e *tabCycleEngine) Selection() SelectionResult  { return SelectionResult{} }
 func (e *tabCycleEngine) SendMouse(MouseEvent)        {}
 func (e *tabCycleEngine) Close() error                { return nil }
 

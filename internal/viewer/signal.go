@@ -5,12 +5,13 @@ import (
 	"time"
 )
 
-// barSignalKind identifies one input outcome the bar reports. Three outcomes
+// barSignalKind identifies one input outcome the bar reports. Four outcomes
 // are otherwise silent and read exactly like success: a copy writes the
 // terminal clipboard with nothing on screen to say so, a selection over the
-// clipboard bound is refused rather than truncated, and a paste that reached no
-// page field is dropped by Chromium without a word. Space arbitration has the
-// same shape and needs no signal, because the page visibly scrolls or types.
+// clipboard bound is refused rather than truncated, a page can cancel copy
+// without supplying plain text, and a paste that reached no page field is
+// dropped by Chromium without a word. Space arbitration has the same shape and
+// needs no signal, because the page visibly scrolls or types.
 type barSignalKind int
 
 const (
@@ -19,6 +20,9 @@ const (
 	// signalCopyRefused is a selection over the clipboard bound: nothing was
 	// written and the previous clipboard still stands.
 	signalCopyRefused
+	// signalCopyPageRefused is a copy cancelled by the page without supplying
+	// non-empty plain text.
+	signalCopyPageRefused
 	// signalPasteDiscarded is a paste the page dropped because no field held
 	// focus.
 	signalPasteDiscarded
@@ -33,12 +37,14 @@ const barSignalHold = 2 * time.Second
 
 // signalText renders one signal for the bar row. n is the byte count a
 // completed copy wrote and is ignored for the other kinds. Each line leads with
-// the outcome, so a narrow terminal that truncates the tail still tells the
-// three apart, and the refusal names the bound it broke.
+// the outcome, so a narrow terminal that truncates the tail still tells them
+// apart, and the over-bound refusal names the bound it broke.
 func signalText(kind barSignalKind, n int) string {
 	switch kind {
 	case signalCopyRefused:
 		return fmt.Sprintf("Too large to copy: over %d bytes", clipboardMaxBytes)
+	case signalCopyPageRefused:
+		return "Copy refused by page"
 	case signalPasteDiscarded:
 		return "Paste discarded: no page field focused"
 	default:
@@ -57,15 +63,18 @@ type inputOutcome struct {
 }
 
 // copyOutcome maps one selection read to the outcome the bar reports: a
-// completed copy with its text, a refusal for a selection over the bound, and
-// no outcome at all when the page held no selection or the read did not land,
-// which are the cases where the clipboard was never going to change.
-func copyOutcome(text string, over bool) (inputOutcome, bool) {
+// refusal for a selection over the bound, a page refusal when the page
+// cancelled copy without supplying plain text, a completed copy with its text,
+// and no outcome at all when the page held no selection or the read did not
+// land.
+func copyOutcome(res SelectionResult) (inputOutcome, bool) {
 	switch {
-	case over:
+	case res.Over:
 		return inputOutcome{kind: signalCopyRefused}, true
-	case text != "":
-		return inputOutcome{kind: signalCopied, text: text}, true
+	case res.Refused:
+		return inputOutcome{kind: signalCopyPageRefused}, true
+	case res.Text != "":
+		return inputOutcome{kind: signalCopied, text: res.Text}, true
 	default:
 		return inputOutcome{}, false
 	}

@@ -26,14 +26,16 @@ type discardWriter struct{}
 
 func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 
-// TestSignalTextTellsOutcomesApart pins the three lines a reader has to tell
-// apart: a completed copy carries the amount it wrote, the refusal names the
-// bound it broke rather than reading like a copy, and the discarded paste says
-// the page took nothing. Each leads with its outcome, so a narrow row that
-// truncates the tail still distinguishes them.
+// TestSignalTextTellsOutcomesApart pins the four lines a reader has to tell
+// apart: a completed copy carries the amount it wrote, the over-bound refusal
+// names the bound it broke rather than reading like a copy, a page refusal
+// states that the page refused the copy, and the discarded paste says the page
+// took nothing. Each leads with its outcome, so a narrow row that truncates the
+// tail still distinguishes them.
 func TestSignalTextTellsOutcomesApart(t *testing.T) {
 	copied := signalText(signalCopied, 132)
 	refused := signalText(signalCopyRefused, 0)
+	pageRefused := signalText(signalCopyPageRefused, 0)
 	discarded := signalText(signalPasteDiscarded, 0)
 
 	if !strings.Contains(copied, "132") {
@@ -42,7 +44,10 @@ func TestSignalTextTellsOutcomesApart(t *testing.T) {
 	if !strings.Contains(refused, strconv.Itoa(clipboardMaxBytes)) {
 		t.Fatalf("refusal %q does not name the %d-byte bound", refused, clipboardMaxBytes)
 	}
-	texts := []string{copied, refused, discarded}
+	if pageRefused != "Copy refused by page" {
+		t.Fatalf("page refusal signal = %q, want %q", pageRefused, "Copy refused by page")
+	}
+	texts := []string{copied, refused, pageRefused, discarded}
 	for i, a := range texts {
 		for j, b := range texts {
 			if i == j {
@@ -68,6 +73,7 @@ func TestRenderBarSignalKeepsRowWidthAndAnchor(t *testing.T) {
 	signals := []string{
 		signalText(signalCopied, 132),
 		signalText(signalCopyRefused, 0),
+		signalText(signalCopyPageRefused, 0),
 		signalText(signalPasteDiscarded, 0),
 	}
 	for _, cols := range []int{120, 80, 40, 24, 16, 8, 1} {
@@ -168,6 +174,15 @@ func TestCopySignalsCompletedAndRefused(t *testing.T) {
 		t.Fatalf("refused-copy signal = %q, want %q", over.signal, want)
 	}
 
+	pageRefused, pageRefusedTTY := clipSessionResult(t, SelectionResult{Refused: true})
+	pageRefused.handleKey(keyEvent{act: actionCopySelection})
+	if wroteClipboard(pageRefusedTTY) {
+		t.Fatalf("a page-refused copy wrote the clipboard: %q", pageRefusedTTY.String())
+	}
+	if want := signalText(signalCopyPageRefused, 0); pageRefused.signal != want {
+		t.Fatalf("page-refused copy signal = %q, want %q", pageRefused.signal, want)
+	}
+
 	// Nothing selected stays silent: the clipboard was never going to change,
 	// and the engine cannot tell an empty selection from a dropped read.
 	empty, _ := clipSession(t, "")
@@ -240,6 +255,18 @@ func TestKeySenderPostsSignalsOffTheInputLoop(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the worker posted no outcome for an over-bound copy")
+	}
+
+	eng.setOver(false)
+	eng.setRefused(true)
+	ks.sendCopy(out)
+	select {
+	case got := <-out:
+		if got.kind != signalCopyPageRefused || got.text != "" {
+			t.Fatalf("worker posted %+v, want the page refusal with no text", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the worker posted no outcome for a page-refused copy")
 	}
 
 	lost := &pasteEngine{fakeEngine: &fakeEngine{}, discarded: true, keys: make(chan string, 1)}

@@ -824,12 +824,20 @@ key, Alt+C cycles colour, and Ctrl+W is the URL editor's delete-word. The menu
 item exists because the chord is the one page action the row cannot advertise,
 and opening the menu never touches the page, so the selection survives it.
 
-A copy reads the page through one bounded dispatch on the same worker as keys, so
-a wedged browser drops it rather than freezing quit or draw. The page script reads
-the document selection plus a focused text control's own selection, which is
-invisible to the document selection. The write is OSC 52 to `CLIPBOARD` only,
-base64, BEL-terminated, and never a read: no `p` target, no `?` query. The
-payload being base64 means copied text cannot carry an escape of its own.
+A copy runs through one bounded dispatch on the same worker as keys, so a wedged
+browser drops it rather than freezing quit or draw. The engine installs a
+transient main-world `RemoteObject` interceptor on the focused document (walking
+open Shadow DOM controls, same-origin iframes, cross-origin same-site iframes
+via `Page.getFrameTree`, and cross-site out-of-process iframes scoped strictly
+to the active tab's `ParentID` chain), dispatches Chromium's native `Copy`
+command (`Input.dispatchKeyEvent` with `commands: ["Copy"]`), captures plain
+text from `clipboardData.setData`, hidden `<textarea>` copy-on-event handlers,
+or `navigator.clipboard.writeText` / `write` (`ClipboardItem`) while blocking
+host-clipboard writes and adding no `window` or `document` globals, and falls
+back to DOM, text-control, and same-origin subframe selection reads. The write
+is OSC 52 to `CLIPBOARD` only, base64, BEL-terminated, and never a read: no `p`
+target, no `?` query. The payload being base64 means copied text cannot carry an
+escape of its own.
 
 The bound is 74,994 bytes of text, and an oversized selection is refused rather
 than truncated. The de-facto OSC 52 sequence limit is 100,000 bytes; framing takes
@@ -837,10 +845,13 @@ than truncated. The de-facto OSC 52 sequence limit is 100,000 bytes; framing tak
 truncated clipboard is a paste the user discovers is wrong later, where a refusal
 leaves the previous clipboard intact. The bound protects the render as much as the
 clipboard: a terminal that abandons an over-long OSC string prints the remainder
-over the frame just drawn. The engine enforces the same number page-side, so an
-oversized selection never crosses the CDP wire. The read reports the refusal
-beside the empty text, because a refusal that looked like a successful copy was
-the worst of both: see Copy and paste signals below.
+over the frame just drawn. Page-side, the engine enforces only a 74,994 UTF-16
+code-unit cap (plus `Blob.size` for `ClipboardItem`) before CDP. Multi-byte text
+within that UTF-16 cap can still cross CDP, and Go refuses UTF-8 byte overflows
+afterwards. A page that calls `preventDefault()` on `copy` without supplying
+non-empty plain text returns a distinct refusal outcome instead of silence. Both
+refusals report beside the empty text, because a refusal that looked like a
+successful copy was the worst of both: see Copy and paste signals below.
 
 The sequence goes out through the one writer goroutine, on the cap-1 ready
 channel, exactly like a bar repaint or a resize clear. The input worker never
@@ -2085,19 +2096,20 @@ cumulative received total. Rates carry one decimal and read `--` when idle.
 
 ### Copy and paste signals
 
-Three input outcomes change nothing on the page, so the bar reports them: a
+Four input outcomes change nothing on the page, so the bar reports them: a
 completed copy with the bytes it wrote, a selection refused for breaking the
-74,994-byte bound, and a paste Chromium discarded because no page field held
-focus. Without them all three read exactly like success, and a reader who is
-unsure presses the chord again or checks another application. Space arbitration
-has the same shape and gets no signal, because the page visibly scrolls or
-types.
+74,994-byte bound, a copy refused by the page (`Copy refused by page`, when the
+page cancels `copy` without supplying non-empty plain text), and a paste
+Chromium discarded because no page field held focus. Without them all four read
+exactly like success, and a reader who is unsure presses the chord again or
+checks another application. Space arbitration has the same shape and gets no
+signal, because the page visibly scrolls or types.
 
 A signal takes the URL region's text for two seconds. That is the one flexible
 segment, so every button keeps its column, the ☰ anchor never moves, and the row
 still measures exactly `cols` cells in every signal state, truncating with the
 same ellipsis a long URL takes. Each line leads with its outcome, so a
-phone-width row that truncates the tail still tells the three apart. A signal is
+phone-width row that truncates the tail still tells them apart. A signal is
 not a mode: keys, clicks, and frames keep flowing while it shows, and the
 consumer loop wakes at the expiry, so an idle page that pushes no frames clears
 it with no key press. The repaint re-reads the deadline too, so no frame can

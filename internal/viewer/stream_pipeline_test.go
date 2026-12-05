@@ -101,7 +101,7 @@ func (e *pipeEngine) FindNext()                   {}
 func (e *pipeEngine) FindPrev()                   {}
 func (e *pipeEngine) FindClear()                  {}
 func (e *pipeEngine) FindState() FindState        { return FindState{} }
-func (e *pipeEngine) Selection() (string, bool)   { return "", false }
+func (e *pipeEngine) Selection() SelectionResult  { return SelectionResult{} }
 func (e *pipeEngine) SendMouse(MouseEvent)        {}
 func (e *pipeEngine) Close() error                { return nil }
 
