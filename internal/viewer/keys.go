@@ -269,8 +269,10 @@ const (
 // keep their bindings, and the Alt letters keep their cycles with Shift read from
 // the modifier rather than the letter's case. Shift+Enter returns actionActivate
 // with the Shift bit set, which is the signal find-in-page uses for its
-// previous-match step; every other unmapped report returns ok false and is
-// dropped, so an unbound chord never leaks bytes as keys.
+// previous-match step, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs
+// (actionNextTab and actionPrevTab) with no legacy equivalent. Every other
+// unmapped report returns ok false and is dropped, so an unbound chord never
+// leaks bytes as keys.
 func decodeKittyKey(body []byte) (act keyAction, mod int, ok bool) {
 	n := len(body)
 	if n < 2 || body[n-1] != 'u' {
@@ -457,10 +459,12 @@ func decodeCSI(body []byte) (ScrollKey, bool) {
 }
 
 // decodeCSIAction maps a CSI sequence body to a viewer command: the backtab
-// (Z, how Shift+Tab arrives), F5 (15~), Delete (3~), and the Alt-modified
-// cursor keys (modifier parameter 3): Alt+Left 1;3D, Alt+Right 1;3C, and
-// Alt+Home in both its 1;3H and 1;3~ encodings, mirroring the two plain Home
-// forms. ok is false for any other body.
+// (Z, how Shift+Tab arrives), F5 (15~), Delete (3~), the Alt-modified cursor
+// keys (modifier parameter 3: Alt+Left 1;3D, Alt+Right 1;3C, and Alt+Home in
+// both its 1;3H and 1;3~ encodings, mirroring the two plain Home forms), and
+// the Ctrl-modified page keys (modifier parameter 5: Ctrl+PageDown 6;5~ for
+// next tab and Ctrl+PageUp 5;5~ for previous tab). ok is false for any other
+// body.
 func decodeCSIAction(body []byte) (keyAction, bool) {
 	switch string(body) {
 	case "Z":
