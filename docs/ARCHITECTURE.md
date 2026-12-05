@@ -1897,11 +1897,13 @@ indicator sit before that group, so toggling either never moves the status
 group. The bottom bar stays strictly one row tall with no separate tab-strip
 row, preserving full page height on every backend. The `[active/count]` tab
 indicator (`barSegmentTabs`, for example `[1/2]`) renders only when more than
-one tab is owned, leaving single-tab bar output byte-identical to existing
-goldens. The URL region absorbs the
-remaining width and truncates with an ellipsis. Glyph click targets pad to
-three cells. The render target uses a fixed two-cell field plus the same outer
-padding, so every render glyph has one explicit trailing cell.
+one tab is owned and the chrome fits. Single-tab bar output stays
+byte-identical to existing goldens. When a narrow terminal leaves no cell for
+the URL (`urlWidth < 1` in `renderBar`), the bar falls back to a URL-only row.
+That fallback omits `barSegmentTabs` and every other chrome segment. The URL
+region absorbs the remaining width and truncates with an ellipsis. Glyph click
+targets pad to three cells. The render target uses a fixed two-cell field plus
+the same outer padding, so every render glyph has one explicit trailing cell.
 For example, the Kitty status group is `│ 🅺  │ RGB  │ ☰`.
 
 The render glyph is ⬒ U+2B12 for Block quadrant, ⬢ U+2B22 for Block sextant,
