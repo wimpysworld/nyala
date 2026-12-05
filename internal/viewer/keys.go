@@ -673,12 +673,10 @@ func (d *keyDecoder) nextEvent(b byte) (keyEvent, bool) {
 	if string(body) == "I" {
 		return keyEvent{focusIn: true}, true
 	}
-	if isRewrittenAPCIntro(body) && d.kittyAPCReplyFollows() {
-		apc, ok := readAPCBody(br)
-		if !ok || len(apc) == 0 || apc[0] != 'G' {
-			return keyEvent{}, false
+	if isRewrittenAPCIntro(body) {
+		if apc, ok := d.readRewrittenKittyAPC(); ok {
+			return keyEvent{apc: apc}, true
 		}
-		return keyEvent{apc: string(apc[1:])}, true
 	}
 	if m, ok := decodeSGRMouse(body); ok {
 		return keyEvent{mouse: &m}, true
@@ -848,28 +846,116 @@ func isRewrittenAPCIntro(body []byte) bool {
 	return s == "27;3;95~" || s == "95;3u"
 }
 
-// kittyAPCReplyFollows reports whether a Kitty graphics APC payload
-// ("G<key>=<digit>...") immediately follows a tmux extended-keys rewritten
-// APC introducer, without consuming any bytes when the user typed Alt+_.
-func (d *keyDecoder) kittyAPCReplyFollows() bool {
+// maxRewrittenKittyAPC bounds the non-destructive peek for a tmux extended-keys
+// rewritten Kitty graphics reply (body plus String Terminator). Kitty replies
+// are short status responses well below bufio.Reader's default buffer size.
+const maxRewrittenKittyAPC = 256
+
+// readRewrittenKittyAPC peeks for a complete, terminated Kitty graphics APC
+// payload ("G<key>=<digit>...;<status><ST>") immediately following a tmux
+// extended-keys rewritten APC introducer. It consumes the reply only when a
+// bounded terminator arrives within escapeLookahead, so an ordinary Alt+_
+// followed by text like "Gi=1" never blocks or swallows subsequent input.
+func (d *keyDecoder) readRewrittenKittyAPC() (string, bool) {
 	if d.setDeadline != nil {
 		d.setDeadline(time.Now().Add(escapeLookahead))
 		defer d.setDeadline(time.Time{})
 	}
 	p, err := d.Peek(1)
 	if err != nil || p[0] != 'G' {
-		return false
+		return "", false
 	}
 	p, err = d.Peek(2)
 	if err != nil || (p[1] != 'i' && p[1] != 'I' && p[1] != 'p') {
-		return false
+		return "", false
 	}
 	p, err = d.Peek(3)
 	if err != nil || p[2] != '=' {
-		return false
+		return "", false
 	}
 	p, err = d.Peek(4)
-	return err == nil && p[3] >= '0' && p[3] <= '9'
+	if err != nil || p[3] < '0' || p[3] > '9' {
+		return "", false
+	}
+
+	limit := min(maxRewrittenKittyAPC, d.Size())
+	seenSemi := false
+	for n := 5; n <= limit; n++ {
+		p, err = d.Peek(n)
+		if err != nil {
+			return "", false
+		}
+		c := p[n-1]
+		if c == keyEsc {
+			if !seenSemi {
+				return "", false
+			}
+			full, ok := d.peekRewrittenAPCTerminator(n-1, limit)
+			if !ok {
+				return "", false
+			}
+			body := string(full[1 : n-1])
+			if _, err := d.Discard(len(full)); err != nil {
+				return "", false
+			}
+			return body, true
+		}
+		if !seenSemi {
+			if c == ';' {
+				seenSemi = true
+				continue
+			}
+			if !isKittyControlByte(c) {
+				return "", false
+			}
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func isKittyControlByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '=' || c == ','
+}
+
+// peekRewrittenAPCTerminator checks whether a standard ST (ESC \) or tmux
+// extended-keys rewritten ST starts at index escIdx without consuming bytes,
+// returning the full peeked slice through the terminator on match.
+func (d *keyDecoder) peekRewrittenAPCTerminator(escIdx, limit int) ([]byte, bool) {
+	if escIdx+2 > limit {
+		return nil, false
+	}
+	p, err := d.Peek(escIdx + 2)
+	if err != nil {
+		return nil, false
+	}
+	if p[escIdx+1] == '\\' {
+		return p[:escIdx+2], true
+	}
+	if p[escIdx+1] != '[' {
+		return nil, false
+	}
+	for tailLen := 1; tailLen <= len(rewrittenSTXTerm); tailLen++ {
+		total := escIdx + 2 + tailLen
+		if total > limit {
+			return nil, false
+		}
+		p, err = d.Peek(total)
+		if err != nil {
+			return nil, false
+		}
+		tail := string(p[escIdx+2 : total])
+		if tail == rewrittenSTXTerm || tail == rewrittenSTCSIu {
+			return p[:total], true
+		}
+		if !strings.HasPrefix(rewrittenSTXTerm, tail) && !strings.HasPrefix(rewrittenSTCSIu, tail) {
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 // readRewrittenST tries to consume the tail of a tmux extended-keys rewritten

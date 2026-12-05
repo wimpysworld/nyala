@@ -3,9 +3,11 @@ package viewer
 import (
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReadKeysAcrossReadBoundaries(t *testing.T) {
@@ -69,6 +71,8 @@ func TestReadKeysTmuxExtendedKeysAPCAndFocus(t *testing.T) {
 		{"focus-out CSI O dropped", "\x1b[O", nil},
 		{"Alt+_ xterm followed by text", "\x1b[27;3;95~Go", []keyEvent{{b: 'G'}, {b: 'o'}}},
 		{"Alt+_ csi-u followed by Git", "\x1b[95;3uGit", []keyEvent{{b: 'G'}, {b: 'i'}, {b: 't'}}},
+		{"Alt+_ xterm followed by Gi=1 without ST", "\x1b[27;3;95~Gi=1", []keyEvent{{b: 'G'}, {b: 'i'}, {b: '='}, {b: '1'}}},
+		{"Alt+_ csi-u followed by Gi=1;OK without ST", "\x1b[95;3uGi=1;OK", []keyEvent{{b: 'G'}, {b: 'i'}, {b: '='}, {b: '1'}, {b: ';'}, {b: 'O'}, {b: 'K'}}},
 	}
 	for _, tc := range cases {
 		for split := 1; split < len(tc.data); split++ {
@@ -85,6 +89,78 @@ func TestReadKeysTmuxExtendedKeysAPCAndFocus(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type deadlineChunkReader struct {
+	chunks   chan []byte
+	buf      []byte
+	deadline time.Time
+}
+
+func (r *deadlineChunkReader) setDeadline(deadline time.Time) {
+	r.deadline = deadline
+}
+
+func (r *deadlineChunkReader) Read(p []byte) (int, error) {
+	if len(r.buf) == 0 {
+		var timerC <-chan time.Time
+		if !r.deadline.IsZero() {
+			wait := time.Until(r.deadline)
+			if wait <= 0 {
+				return 0, os.ErrDeadlineExceeded
+			}
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			timerC = timer.C
+		}
+		select {
+		case chunk, ok := <-r.chunks:
+			if !ok {
+				return 0, io.EOF
+			}
+			r.buf = chunk
+		case <-timerC:
+			return 0, os.ErrDeadlineExceeded
+		}
+	}
+	n := copy(p, r.buf)
+	r.buf = r.buf[n:]
+	return n, nil
+}
+
+// TestReadKeysRewrittenAPCIncompleteDoesNotBlock catches a standalone Alt+_
+// followed by "Gi=1" without an ST blocking or swallowing later user input.
+func TestReadKeysRewrittenAPCIncompleteDoesNotBlock(t *testing.T) {
+	src := &deadlineChunkReader{chunks: make(chan []byte, 2)}
+	done := make(chan struct{})
+	keys, stopped := readKeys(newKeyDecoder(src, src.setDeadline), done)
+	defer func() {
+		close(done)
+		close(src.chunks)
+		<-stopped
+	}()
+
+	src.chunks <- []byte("\x1b[27;3;95~Gi=1")
+	for _, want := range []byte("Gi=1") {
+		select {
+		case ev, ok := <-keys:
+			if !ok || ev != (keyEvent{b: want}) {
+				t.Fatalf("event = %+v (ok %v), want byte %q", ev, ok, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for %q after incomplete rewritten APC", want)
+		}
+	}
+
+	src.chunks <- []byte("q")
+	select {
+	case ev, ok := <-keys:
+		if !ok || ev != (keyEvent{b: 'q'}) {
+			t.Fatalf("trailing event = %+v (ok %v), want 'q'", ev, ok)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for trailing key 'q'")
 	}
 }
 
