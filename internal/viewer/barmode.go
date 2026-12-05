@@ -48,10 +48,12 @@ const (
 
 // barCommands returns the command registry backing the menu: the fps item
 // shows or hides the bar's live fps segment, Copy writes the page's selection to
-// the terminal clipboard, optional tab commands open, cycle, and close tabs when
-// the engine supports tab control, About swaps the bar to the version line, and
-// Quit ends the session through the existing teardown path. fpsShown is the
-// current segment state, which picks the fps item's label.
+// the terminal clipboard, optional tab commands open, cycle, detach, and close
+// tabs when the engine supports tab control, About swaps the bar to the version
+// line, and Quit ends the session through the existing teardown path. Detach Tab
+// appears only when multiple tabs are open and multiplexer hand-off is
+// available. fpsShown is the current segment state, which picks the fps item's
+// label.
 //
 // Copy is here as well as on Alt+W because the chord is the one page action a
 // reader cannot discover from the row. Opening the menu never touches the page,
