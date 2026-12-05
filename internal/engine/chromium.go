@@ -16,6 +16,7 @@ import (
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/wimpysworld/nyala/internal/render"
 )
@@ -42,12 +43,29 @@ type ChromiumEngine struct {
 	// the browser. For a shared profile ctx is this instance's target context
 	// and closeBrowserOp is sharedCloseOp, whose closures hold the websocket
 	// cancel. teardownSession snapshots and clears all three together.
-	ctx            context.Context
-	closeBrowserOp func(context.Context) error
-	cancel         context.CancelFunc
+	ctx              context.Context
+	browserCtx       context.Context
+	browserCancel    context.CancelFunc
+	initialTabCancel context.CancelFunc
+	streamCtx        context.Context
+	streamCancel     context.CancelFunc
+	closeBrowserOp   func(context.Context) error
+	cancel           context.CancelFunc
 	// closeTimeout is a lifecycle-test override. Production uses
 	// gracefulCloseTimeout.
 	closeTimeout time.Duration
+
+	// Owned browser tabs and serialised tab lifecycle worker, guarded by mu.
+	tabs               []*tabEntry
+	tabByID            map[target.ID]*tabEntry
+	activeTabID        target.ID
+	tabEvents          chan struct{}
+	tabOps             *tabOpQueue
+	tabWorkerDone      chan struct{}
+	textSyncDone       chan struct{}
+	streamSeq          uint64
+	sessionCrashed     chan struct{}
+	sessionCrashedOnce sync.Once
 
 	// Page state held outside chromedp for crash recovery.
 	url     string // launch URL, recorded once by Navigate and never rewritten
@@ -372,6 +390,7 @@ func New(browserFlag string) *ChromiumEngine {
 		backend:     render.BackendBlock,
 		browserFlag: browserFlag,
 		closing:     make(chan struct{}),
+		tabEvents:   make(chan struct{}, 1),
 		proxy:       proxy,
 		proxyErr:    proxyErr,
 		ingest:      newIngestCounter(),
@@ -505,6 +524,7 @@ func (e *ChromiumEngine) SetColourScheme(scheme string) {
 	e.mu.Lock()
 	e.colourScheme = scheme
 	active := e.sessionActive
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	reSnap := e.reSnap
 	e.mu.Unlock()
@@ -515,6 +535,11 @@ func (e *ChromiumEngine) SetColourScheme(scheme string) {
 	defer cancel()
 	if err := e.applyColourScheme(runCtx, scheme); err != nil {
 		return
+	}
+	if tab != nil {
+		e.mu.Lock()
+		tab.colourScheme = scheme
+		e.mu.Unlock()
 	}
 	if reSnap != nil {
 		select {
@@ -802,6 +827,11 @@ func (e *ChromiumEngine) dispatchWheelFrom(dx, dy, mod int, atCell bool, col, ro
 		e.scrollY += dy
 		e.scrollYTarget = e.scrollY
 	}
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.scrollX = e.scrollX
+		tab.scrollY = e.scrollY
+		tab.scrollYTarget = e.scrollYTarget
+	}
 	ctx := e.ctx
 	cx, cy := e.wheelPositionLocked(atCell, col, row)
 	e.mu.Unlock()
@@ -820,9 +850,23 @@ func (e *ChromiumEngine) dispatchWheelFrom(dx, dy, mod int, atCell bool, col, ro
 // follow the page; otherwise the wheel transport, the whole-cell snap, and the
 // crash-recovery replay all work from an offset the page never had.
 func (e *ChromiumEngine) adoptScrollLocked(sx, sy float64) {
-	e.scrollX = int(math.Round(sx))
-	e.scrollY = int(math.Round(sy))
-	e.scrollYTarget = e.scrollY
+	e.adoptScrollForTabLocked(e.activeTabLocked(), sx, sy)
+}
+
+func (e *ChromiumEngine) adoptScrollForTabLocked(tab *tabEntry, sx, sy float64) {
+	rx := int(math.Round(sx))
+	ry := int(math.Round(sy))
+	if tab != nil {
+		tab.scrollX = rx
+		tab.scrollY = ry
+		tab.scrollYTarget = ry
+		if !e.isActiveTabLocked(tab) {
+			return
+		}
+	}
+	e.scrollX = rx
+	e.scrollY = ry
+	e.scrollYTarget = ry
 }
 
 // snapCellHeightLocked returns the CSS-pixel cell height a page-side scroll

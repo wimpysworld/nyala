@@ -307,6 +307,7 @@ func buildScrollScript(cellHeight float64) string {
 // dropped keystroke leaves the held offset as it was.
 func (e *ChromiumEngine) dispatchScrollingStroke(ctx context.Context, tasks chromedp.Tasks) {
 	e.mu.Lock()
+	tab := e.activeTabLocked()
 	cellHeight := e.snapCellHeightLocked()
 	e.mu.Unlock()
 	var res scrollResult
@@ -315,6 +316,6 @@ func (e *ChromiumEngine) dispatchScrollingStroke(ctx context.Context, tasks chro
 		return
 	}
 	e.mu.Lock()
-	e.adoptScrollLocked(res.ScrollX, res.ScrollY)
+	e.adoptScrollForTabLocked(tab, res.ScrollX, res.ScrollY)
 	e.mu.Unlock()
 }

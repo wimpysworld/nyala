@@ -55,6 +55,7 @@ const (
 	keyEnter     = 0x0d
 	keyQuitCtrlQ = 0x11
 	keyCtrlR     = 0x12
+	keyCtrlT     = 0x14
 	keyCtrlU     = 0x15
 	keyCtrlW     = 0x17
 	keyEsc       = 0x1b
@@ -129,6 +130,18 @@ const (
 	// actionEscape forwards Escape to the page. It is reached only in chrome:
 	// a bar mode claims Escape first and closes itself.
 	actionEscape
+	// actionNewTab opens a new owned browser tab (Ctrl+T, chrome mode only).
+	actionNewTab
+	// actionCloseTab closes the active owned tab, or quits when one tab
+	// remains (Ctrl+W, chrome mode only). The byte keeps its readline
+	// delete-word meaning inside the bar's text fields.
+	actionCloseTab
+	// actionNextTab switches to the next owned tab (Ctrl+Tab, Ctrl+PageDown,
+	// or Alt+N).
+	actionNextTab
+	// actionPrevTab switches to the previous owned tab (Ctrl+Shift+Tab,
+	// Ctrl+PageUp, or Alt+Shift+N).
+	actionPrevTab
 )
 
 // byteKeyAction maps a single key byte to its viewer command. A printable byte
@@ -146,6 +159,10 @@ func byteKeyAction(b byte) keyAction {
 		return actionOpenFind
 	case keyCtrlA:
 		return actionSelectAll
+	case keyCtrlT:
+		return actionNewTab
+	case keyCtrlW:
+		return actionCloseTab
 	case keyTab:
 		return actionFocusNext
 	case keyEnter:
@@ -190,6 +207,10 @@ func altKeyAction(b byte) (keyAction, bool) {
 		return actionOpenMenu, true
 	case 'w':
 		return actionCopySelection, true
+	case 'n':
+		return actionNextTab, true
+	case 'N':
+		return actionPrevTab, true
 	default:
 		return actionNone, false
 	}
@@ -279,6 +300,12 @@ func decodeKittyKey(body []byte) (act keyAction, mod int, ok bool) {
 	case kittyKeyEnter:
 		return actionActivate, mod, true
 	case kittyKeyTab:
+		if bits&kittyModCtrl != 0 {
+			if bits&kittyModShift != 0 {
+				return actionPrevTab, mod, true
+			}
+			return actionNextTab, mod, true
+		}
 		if bits&kittyModShift != 0 {
 			return actionFocusPrev, mod, true
 		}
@@ -335,6 +362,8 @@ func legacyKeyByte(act keyAction) (byte, bool) {
 		return keyEsc, true
 	case actionSelectAll:
 		return keyCtrlA, true
+	case actionCloseTab:
+		return keyCtrlW, true
 	case actionActivate:
 		return keyEnter, true
 	case actionFocusNext:
@@ -446,6 +475,10 @@ func decodeCSIAction(body []byte) (keyAction, bool) {
 		return actionForward, true
 	case "1;3H", "1;3~":
 		return actionOpenHome, true
+	case "6;5~":
+		return actionNextTab, true
+	case "5;5~":
+		return actionPrevTab, true
 	default:
 		return actionNone, false
 	}

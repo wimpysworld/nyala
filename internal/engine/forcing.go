@@ -132,6 +132,10 @@ func (e *ChromiumEngine) enableFontForcing(ctx context.Context, cellW, cellH flo
 	e.mu.Lock()
 	e.fontForcingID = id
 	e.forcedCellW, e.forcedCellH = cellW, cellH
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.fontForcingID = id
+		tab.forcedCellW, tab.forcedCellH = cellW, cellH
+	}
 	e.mu.Unlock()
 	// Apply to the live document too: the on-new-document script only fires for later
 	// documents, so evaluate the same script now to force the current page.
@@ -170,6 +174,10 @@ func (e *ChromiumEngine) refreshFontForcing(ctx context.Context, cellW, cellH fl
 	e.mu.Lock()
 	e.fontForcingID = id
 	e.forcedCellW, e.forcedCellH = cellW, cellH
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.fontForcingID = id
+		tab.forcedCellW, tab.forcedCellH = cellW, cellH
+	}
 	e.mu.Unlock()
 	// Swap the live style too: drop the old sheet, then inject the rebuilt one so
 	// the current document reflows at the new pitch without waiting for a reload.
@@ -219,6 +227,9 @@ func layoutShiftScriptParams(script string) *page.AddScriptToEvaluateOnNewDocume
 func (e *ChromiumEngine) enableLayoutShift(ctx context.Context) {
 	e.mu.Lock()
 	e.layoutShiftActive = true
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.layoutShiftActive = true
+	}
 	e.mu.Unlock()
 	if err := chromedp.Run(ctx,
 		runtime.Enable(),
@@ -226,6 +237,9 @@ func (e *ChromiumEngine) enableLayoutShift(ctx context.Context) {
 	); err != nil {
 		e.mu.Lock()
 		e.layoutShiftActive = false
+		if tab := e.activeTabLocked(); tab != nil {
+			tab.layoutShiftActive = false
+		}
 		e.mu.Unlock()
 		return
 	}
@@ -238,6 +252,9 @@ func (e *ChromiumEngine) enableLayoutShift(ctx context.Context) {
 	})); err == nil {
 		e.mu.Lock()
 		e.layoutShiftID = id
+		if tab := e.activeTabLocked(); tab != nil {
+			tab.layoutShiftID = id
+		}
 		e.mu.Unlock()
 	}
 }
@@ -256,6 +273,10 @@ func (e *ChromiumEngine) disableFontForcing(ctx context.Context) (enabled bool) 
 	e.mu.Lock()
 	e.fontForcingID = ""
 	e.forcedCellW, e.forcedCellH = 0, 0
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.fontForcingID = ""
+		tab.forcedCellW, tab.forcedCellH = 0, 0
+	}
 	e.mu.Unlock()
 	// Drop the style from the live document too, so the current page renders unforced
 	// without waiting for a reload.
@@ -280,6 +301,9 @@ func (e *ChromiumEngine) disableFontForcing(ctx context.Context) (enabled bool) 
 func (e *ChromiumEngine) disableLayoutShift(ctx context.Context) {
 	e.mu.Lock()
 	e.layoutShiftActive = false
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.layoutShiftActive = false
+	}
 	id := e.layoutShiftID
 	ctxID := e.layoutShiftCtxID
 	e.mu.Unlock()
@@ -287,6 +311,9 @@ func (e *ChromiumEngine) disableLayoutShift(ctx context.Context) {
 		if err := chromedp.Run(ctx, page.RemoveScriptToEvaluateOnNewDocument(id)); err == nil {
 			e.mu.Lock()
 			e.layoutShiftID = ""
+			if tab := e.activeTabLocked(); tab != nil {
+				tab.layoutShiftID = ""
+			}
 			e.mu.Unlock()
 		}
 	}
@@ -301,5 +328,8 @@ func (e *ChromiumEngine) disableLayoutShift(ctx context.Context) {
 	_ = chromedp.Run(ctx, runtime.RemoveBinding(layoutShiftBinding))
 	e.mu.Lock()
 	e.layoutShiftCtxID = 0
+	if tab := e.activeTabLocked(); tab != nil {
+		tab.layoutShiftCtxID = 0
+	}
 	e.mu.Unlock()
 }

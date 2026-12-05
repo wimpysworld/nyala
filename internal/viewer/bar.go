@@ -176,6 +176,9 @@ const (
 	barSegmentURL
 	// barSegmentFPS is the fps meter text, present only when the meter is armed.
 	barSegmentFPS
+	// barSegmentTabs is the multi-tab indicator ([active/count]), present only
+	// when more than one tab is owned.
+	barSegmentTabs
 	// barSegmentMenu is the ☰ menu button, anchored to the bottom-right corner.
 	barSegmentMenu
 )
@@ -353,9 +356,10 @@ func urlPrefixStyle(barStyle string, loading bool, transport string) string {
 // barContent carries the variable bar fields for one repaint. indicator is
 // the backend glyph. spinner replaces the transport glyph during the launch
 // navigation. transport can carry a glyph that the caller already derived.
-// colour is the four-cell badge. fps is the fps meter text. An empty fps hides
-// that segment. A non-empty signal replaces the URL text for as long as it
-// holds.
+// colour is the four-cell badge. fps is the fps meter text. tabs is the
+// multi-tab indicator ([active/count]), empty when one tab is open. An empty
+// fps or tabs hides that segment. A non-empty signal replaces the URL text for
+// as long as it holds.
 type barContent struct {
 	indicator string
 	spinner   string
@@ -363,6 +367,7 @@ type barContent struct {
 	colour    string
 	url       string
 	fps       string
+	tabs      string
 	signal    string
 }
 
@@ -439,6 +444,12 @@ func renderBar(cols int, c barContent) (string, barLayout) {
 			barFiller(" "),
 			barAtom{kind: barSegmentFPS, text: c.fps, width: runewidth.StringWidth(c.fps), segment: true},
 			barFiller(" "),
+			barFiller(barSeparator),
+		)
+	}
+	if c.tabs != "" {
+		right = append(right,
+			barAtom{kind: barSegmentTabs, text: " " + c.tabs + " ", width: runewidth.StringWidth(c.tabs) + 2, segment: true},
 			barFiller(barSeparator),
 		)
 	}

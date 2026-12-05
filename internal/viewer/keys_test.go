@@ -873,3 +873,73 @@ func TestReadKeysColourScheme(t *testing.T) {
 		t.Fatalf("key after split DEC 2031 reply = %+v (ok %v), want 'q'", second, ok)
 	}
 }
+
+// TestKittyCtrlWReachesEditorAndTabKeysDecode guards tab shortcut decoding and
+// ensures Kitty-protocol Ctrl+W normalises to keyCtrlW so URL edit and find
+// fields keep readline deleteWord while chrome mode binds Ctrl+W to close tab.
+func TestKittyCtrlWReachesEditorAndTabKeysDecode(t *testing.T) {
+	kittyCtrlW := collectEvents(t, "\x1b[119;5u")
+	if len(kittyCtrlW) != 1 || kittyCtrlW[0].b != keyCtrlW || kittyCtrlW[0].act != actionNone {
+		t.Fatalf("Kitty Ctrl+W = %+v, want legacy keyCtrlW byte event", kittyCtrlW)
+	}
+	if byteKeyAction(kittyCtrlW[0].b) != actionCloseTab {
+		t.Fatalf("byteKeyAction(keyCtrlW) = %d, want actionCloseTab", byteKeyAction(kittyCtrlW[0].b))
+	}
+
+	for _, mode := range []struct {
+		name  string
+		enter keyEvent
+	}{
+		{"edit", keyEvent{b: keyCtrlL}},
+		{"find", keyEvent{b: keyCtrlF}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			eng := &tabTestEngine{state: TabState{Active: 0, Count: 1, Tabs: []TabInfo{{ID: "t1"}}}}
+			st := NewState(80, 24)
+			s := &streamSession{eng: eng, st: &st, tty: &strings.Builder{}}
+			s.handleKey(mode.enter)
+			s.handleKey(keyEvent{b: keyCtrlU})
+			for _, b := range []byte("one two") {
+				s.handleKey(keyEvent{b: b})
+			}
+			if quit := s.handleKey(kittyCtrlW[0]); quit {
+				t.Fatalf("Kitty Ctrl+W in %s mode quit instead of deleting word", mode.name)
+			}
+			if got := s.editor.String(); got != "one " {
+				t.Fatalf("%s editor after Kitty Ctrl+W = %q, want %q", mode.name, got, "one ")
+			}
+		})
+	}
+
+	cases := []struct {
+		name string
+		in   string
+		want keyAction
+	}{
+		{"legacy ctrl-t", string([]byte{keyCtrlT}), actionNewTab},
+		{"kitty ctrl-t", "\x1b[116;5u", actionNewTab},
+		{"ctrl-pagedown", "\x1b[6;5~", actionNextTab},
+		{"ctrl-pageup", "\x1b[5;5~", actionPrevTab},
+		{"kitty ctrl-tab", "\x1b[9;5u", actionNextTab},
+		{"kitty ctrl-shift-tab", "\x1b[9;6u", actionPrevTab},
+		{"legacy alt-n", "\x1bn", actionNextTab},
+		{"legacy alt-shift-n", "\x1bN", actionPrevTab},
+		{"kitty alt-n", "\x1b[110;3u", actionNextTab},
+		{"kitty alt-shift-n", "\x1b[110;4u", actionPrevTab},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events := collectEvents(t, tc.in)
+			if len(events) != 1 {
+				t.Fatalf("%s decoded as %+v, want one event", tc.name, events)
+			}
+			act := events[0].act
+			if act == actionNone {
+				act = byteKeyAction(events[0].b)
+			}
+			if act != tc.want {
+				t.Fatalf("%s action = %d, want %d", tc.name, act, tc.want)
+			}
+		})
+	}
+}

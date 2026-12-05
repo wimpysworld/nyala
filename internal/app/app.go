@@ -349,6 +349,28 @@ func (a engineAdapter) FindState() viewer.FindState {
 	}
 }
 
+// TabState maps the engine's owned-tab snapshot to the viewer's. The read
+// inspects only engine state and never waits on Chromium.
+func (a engineAdapter) TabState() viewer.TabState {
+	s := a.ChromiumEngine.TabState()
+	var tabs []viewer.TabInfo
+	if len(s.Tabs) > 0 {
+		tabs = make([]viewer.TabInfo, len(s.Tabs))
+		for i, t := range s.Tabs {
+			tabs[i] = viewer.TabInfo{
+				ID:    t.ID,
+				Title: t.Title,
+				URL:   t.URL,
+			}
+		}
+	}
+	return viewer.TabState{
+		Active: s.Active,
+		Count:  s.Count,
+		Tabs:   tabs,
+	}
+}
+
 // SendNav maps a viewer navigation request to the engine's NavAction. The
 // engine owns the launch URL and the navigation path.
 func (a engineAdapter) SendNav(action viewer.NavAction) {

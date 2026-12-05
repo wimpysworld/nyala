@@ -69,10 +69,17 @@ func historyTarget(current int64, urls []string, delta int) (int, bool) {
 // shows the failure instead of an indicator stuck at indeterminate.
 func (e *ChromiumEngine) SendNav(a NavAction) {
 	e.mu.Lock()
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	url := e.url
+	if tab != nil && tab.launchURL != "" {
+		url = tab.launchURL
+	}
 	if a == NavHome {
 		e.scrollX, e.scrollY, e.scrollYTarget = 0, 0, 0
+		if tab != nil {
+			tab.scrollX, tab.scrollY, tab.scrollYTarget = 0, 0, 0
+		}
 	}
 	e.mu.Unlock()
 	if ctx == nil {
@@ -82,12 +89,12 @@ func (e *ChromiumEngine) SendNav(a NavAction) {
 		runCtx, cancel := context.WithTimeout(ctx, inputDispatchTimeout)
 		defer cancel()
 		if _, _, _, err := e.runNavigate(runCtx, url); err != nil {
-			e.recordNavDispatchError()
+			e.recordNavDispatchErrorForTab(tab)
 		}
 		return
 	}
 	if err := e.runInput(ctx, navDispatchAction(a)); err != nil {
-		e.recordNavDispatchError()
+		e.recordNavDispatchErrorForTab(tab)
 	}
 }
 
@@ -100,8 +107,12 @@ func (e *ChromiumEngine) SendNav(a NavAction) {
 // load state through recordNavDispatchError.
 func (e *ChromiumEngine) OpenURL(url string) {
 	e.mu.Lock()
+	tab := e.activeTabLocked()
 	ctx := e.ctx
 	e.scrollX, e.scrollY, e.scrollYTarget = 0, 0, 0
+	if tab != nil {
+		tab.scrollX, tab.scrollY, tab.scrollYTarget = 0, 0, 0
+	}
 	e.mu.Unlock()
 	if ctx == nil {
 		return
@@ -109,7 +120,7 @@ func (e *ChromiumEngine) OpenURL(url string) {
 	runCtx, cancel := context.WithTimeout(ctx, inputDispatchTimeout)
 	defer cancel()
 	if _, _, _, err := e.runNavigate(runCtx, url); err != nil {
-		e.recordNavDispatchError()
+		e.recordNavDispatchErrorForTab(tab)
 	}
 }
 
@@ -119,6 +130,14 @@ func (e *ChromiumEngine) OpenURL(url string) {
 func (e *ChromiumEngine) CurrentURL() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if tab := e.activeTabLocked(); tab != nil {
+		if tab.currentURL != "" {
+			return tab.currentURL
+		}
+		if tab.launchURL != "" {
+			return tab.launchURL
+		}
+	}
 	if e.currentURL != "" {
 		return e.currentURL
 	}
@@ -130,12 +149,32 @@ func (e *ChromiumEngine) CurrentURL() string {
 // Page.navigatedWithinDocument events; an empty URL is dropped so a sparse
 // event never blanks the display back to the launch URL.
 func (e *ChromiumEngine) recordCurrentURL(url string) {
+	e.recordTabURL(nil, url)
+}
+
+func (e *ChromiumEngine) recordTabURL(tab *tabEntry, url string) {
 	if url == "" {
 		return
 	}
+	changed := false
 	e.mu.Lock()
-	e.currentURL = url
+	if tab != nil {
+		changed = tab.currentURL != url
+		tab.currentURL = url
+		if e.isActiveTabLocked(tab) {
+			e.currentURL = url
+		}
+	} else {
+		e.currentURL = url
+		if cur := e.activeTabLocked(); cur != nil {
+			changed = cur.currentURL != url
+			cur.currentURL = url
+		}
+	}
 	e.mu.Unlock()
+	if changed {
+		e.notifyTabEvents()
+	}
 }
 
 // CurrentTitle returns the last recorded page title. It is empty before the
@@ -151,9 +190,17 @@ func (e *ChromiumEngine) CurrentTitle() string {
 // title is recorded as empty, because a page with no title must not keep a
 // stale one on screen; the viewer supplies the host fallback.
 func (e *ChromiumEngine) recordCurrentTitle(title string) {
+	changed := false
 	e.mu.Lock()
 	e.currentTitle = title
+	if cur := e.activeTabLocked(); cur != nil {
+		changed = cur.currentTitle != title
+		cur.currentTitle = title
+	}
 	e.mu.Unlock()
+	if changed {
+		e.notifyTabEvents()
+	}
 }
 
 // navDispatchAction builds the chromedp action one non-home NavAction runs: a

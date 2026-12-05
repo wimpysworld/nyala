@@ -2,10 +2,15 @@ package viewer
 
 import (
 	"bytes"
+	"image"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/mattn/go-runewidth"
+
+	"github.com/wimpysworld/nyala/internal/render"
+	"github.com/wimpysworld/nyala/internal/render/block"
 )
 
 // TestRenderBarMenuLayout pins the menu row: the command names in order as
@@ -414,10 +419,10 @@ func TestFPSCommandTogglesSegment(t *testing.T) {
 // hidden segment offers to show it and a shown segment offers to hide it, and
 // both labels are the same width so the menu row keeps its columns.
 func TestFPSCommandLabelReflectsState(t *testing.T) {
-	if got := barCommandNames(false)[0]; got != barCommandShowFPS {
+	if got := barCommandNames(false, false, 0)[0]; got != barCommandShowFPS {
 		t.Fatalf("hidden-state label = %q, want %q", got, barCommandShowFPS)
 	}
-	if got := barCommandNames(true)[0]; got != barCommandHideFPS {
+	if got := barCommandNames(true, false, 0)[0]; got != barCommandHideFPS {
 		t.Fatalf("shown-state label = %q, want %q", got, barCommandHideFPS)
 	}
 	if a, b := runewidth.StringWidth(barCommandShowFPS), runewidth.StringWidth(barCommandHideFPS); a != b {
@@ -426,8 +431,8 @@ func TestFPSCommandLabelReflectsState(t *testing.T) {
 
 	// The menu row and its spans are identical apart from the one word, so a
 	// click lands on the same item in either state.
-	shown, shownSpans := renderBarMenu(60, barCommandNames(true))
-	hidden, hiddenSpans := renderBarMenu(60, barCommandNames(false))
+	shown, shownSpans := renderBarMenu(60, barCommandNames(true, false, 0))
+	hidden, hiddenSpans := renderBarMenu(60, barCommandNames(false, false, 0))
 	if len(shownSpans) != len(hiddenSpans) {
 		t.Fatalf("menu spans = %d shown and %d hidden, want the same", len(shownSpans), len(hiddenSpans))
 	}
@@ -578,12 +583,12 @@ func TestEditModePasteAndRunes(t *testing.T) {
 // registry gains an entry.
 func menuIndex(t *testing.T, fpsShown bool, name string) int {
 	t.Helper()
-	for i, n := range barCommandNames(fpsShown) {
+	for i, n := range barCommandNames(fpsShown, false, 0) {
 		if n == name {
 			return i
 		}
 	}
-	t.Fatalf("menu has no %q command: %v", name, barCommandNames(fpsShown))
+	t.Fatalf("menu has no %q command: %v", name, barCommandNames(fpsShown, false, 0))
 	return 0
 }
 
@@ -593,7 +598,7 @@ func menuIndex(t *testing.T, fpsShown bool, name string) int {
 // quits through the command registry.
 func TestMenuModeKeyboard(t *testing.T) {
 	s, _ := modeSession(t, streamTestEngine{browserVersion: "Chromium 138.0.7204.49"})
-	n := len(barCommandNames(false))
+	n := len(barCommandNames(false, false, 0))
 
 	s.handleKey(keyEvent{act: actionOpenMenu})
 	if s.barMode != barModeMenu || s.menuSel != 0 {
@@ -1022,5 +1027,110 @@ func TestCurrentURLStripsControls(t *testing.T) {
 	s, _ := modeSession(t, streamTestEngine{currentURL: "https://e.org/\x1b]0;x\x07pq"})
 	if got := s.currentURL(); got != "https://e.org/]0;xpq" {
 		t.Fatalf("currentURL = %q, want control bytes stripped", got)
+	}
+}
+
+type tabTestEngine struct {
+	streamTestEngine
+	state    TabState
+	events   chan struct{}
+	newTabs  int
+	closes   int
+	switches []int
+}
+
+func (e *tabTestEngine) TabState() TabState         { return e.state }
+func (e *tabTestEngine) TabEvents() <-chan struct{} { return e.events }
+func (e *tabTestEngine) NewTab(string) error        { e.newTabs++; return nil }
+func (e *tabTestEngine) CloseTab() error            { e.closes++; return nil }
+func (e *tabTestEngine) SwitchTab(delta int) error {
+	e.switches = append(e.switches, delta)
+	return nil
+}
+
+// TestBarTabClicksMenuAndSwitchReset guards multi-tab viewer controls:
+// barSegmentTabs left/right clicks cycle tabs, menu exposes tab commands while
+// keeping Show FPS at index 0, Ctrl+W quits on the last tab, and tab switch
+// resets Block diff, Sixel settle state, and open find mode without calling
+// FindClear on the incoming tab.
+func TestBarTabClicksMenuAndSwitchReset(t *testing.T) {
+	findClears := 0
+	eng := &tabTestEngine{
+		streamTestEngine: streamTestEngine{
+			currentURL: "https://tab1.example/",
+			findClear:  func() { findClears++ },
+		},
+		state: TabState{
+			Active: 0,
+			Count:  2,
+			Tabs: []TabInfo{
+				{ID: "t1", URL: "https://tab1.example/"},
+				{ID: "t2", URL: "https://tab2.example/"},
+			},
+		},
+	}
+
+	// Menu commands keep Show FPS at index 0 and gate Next/Close Tab on count > 1.
+	if got := barCommandNames(false, true, 1); got[0] != barCommandShowFPS || !strings.Contains(strings.Join(got, ","), "New Tab") || strings.Contains(strings.Join(got, ","), "Next Tab") {
+		t.Fatalf("1-tab menu = %v, want Show FPS at 0 and New Tab only", got)
+	}
+	if got := barCommandNames(false, true, 2); got[0] != barCommandShowFPS || !strings.Contains(strings.Join(got, ","), "Next Tab,Close Tab") {
+		t.Fatalf("2-tab menu = %v, want Show FPS at 0 plus Next Tab and Close Tab", got)
+	}
+
+	st := NewState(80, 24)
+	diff := &block.GridDiff{}
+	st.SetDiff(diff)
+	// Seed Block diff and Sixel settle state before switching.
+	if err := st.RenderStreamFrame(render.Frame{Img: image.NewRGBA(image.Rect(0, 0, 16, 16))}, io.Discard); err != nil {
+		t.Fatalf("seed diff: %v", err)
+	}
+	st.sixelBudget.limit = 1024
+	st.sixelBudget.lastImg = image.NewRGBA(image.Rect(0, 0, 4, 4))
+
+	out := &bytes.Buffer{}
+	s := &streamSession{eng: eng, st: &st, tty: out, diff: diff, lastActiveTabID: "t1", lastTabCount: 2}
+	s.firstDrawn.Store(true)
+	s.repaintBar()
+
+	seg, ok := s.barLay.segment(barSegmentTabs)
+	if !ok {
+		t.Fatal("barSegmentTabs missing with 2 tabs")
+	}
+	barRow := st.Rows - 1
+	s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: seg.col - 1, Row: barRow})
+	s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonRight, Col: seg.col - 1, Row: barRow})
+	if len(eng.switches) != 2 || eng.switches[0] != 1 || eng.switches[1] != -1 {
+		t.Fatalf("tab click switches = %v, want [1 -1]", eng.switches)
+	}
+
+	// Open find mode, then simulate an active tab switch via tabEvents.
+	s.enterFind()
+	out.Reset()
+	eng.state.Active = 1
+	eng.currentURL = "https://tab2.example/"
+	if !s.handleTabChange(true) {
+		t.Fatal("handleTabChange did not detect active tab switch")
+	}
+	if s.barMode != barModeChrome || s.editor != nil {
+		t.Fatalf("tab switch left find mode open: mode %d", s.barMode)
+	}
+	if findClears != 0 {
+		t.Fatalf("tab switch called FindClear %d times, want 0", findClears)
+	}
+	if st.sixelSettleNeeded() {
+		t.Fatal("tab switch did not clear Sixel settle state")
+	}
+	if !strings.Contains(out.String(), sgrReset+clearScreen) || !strings.Contains(out.String(), "[2/2]") {
+		t.Fatalf("tab switch output missing clear or [2/2]: %q", out.String())
+	}
+
+	// Closing with 1 remaining tab quits cleanly instead of calling CloseTab.
+	eng.state = TabState{Active: 0, Count: 1, Tabs: []TabInfo{{ID: "t2"}}}
+	if !s.handleKey(keyEvent{b: keyCtrlW}) {
+		t.Fatal("Ctrl+W on last tab did not request quit")
+	}
+	if eng.closes != 0 {
+		t.Fatalf("Ctrl+W on last tab called CloseTab %d times, want 0", eng.closes)
 	}
 }

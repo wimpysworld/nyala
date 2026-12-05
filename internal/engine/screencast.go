@@ -56,16 +56,23 @@ func (e *ChromiumEngine) handleScreencastFrameLive(q *rawFrameQueue, seq uint64,
 // ListenTarget event goroutine, so it does no PNG decode and no chromedp.Run: the ack
 // is enqueued for ackPump to run off this goroutine (the #920-safe off-goroutine ack).
 func (e *ChromiumEngine) receiveScreencastFrame(f *page.EventScreencastFrame, afterFCP ...bool) {
+	e.mu.Lock()
+	acks := e.acks
+	e.mu.Unlock()
+	count := len(afterFCP) == 0 || afterFCP[0]
+	e.receiveScreencastFrameTo(acks, f, count)
+}
+
+func (e *ChromiumEngine) receiveScreencastFrameTo(acks *ackQueue, f *page.EventScreencastFrame, count bool) {
 	// Count true ingest for every delivered frame, before any coalescing or drop.
 	// Gated behind the armed check so an off run pays one bool check and no clock read.
-	count := len(afterFCP) == 0 || afterFCP[0]
 	if count && e.ingest.armed() {
 		e.ingest.record(time.Now())
 	}
 	// Ack on receive, before any decode. The enqueue is #920-safe: ackPump runs the
 	// chromedp.Run off this event goroutine. Whether this frame is later decoded or
 	// dropped, it is acked exactly once, here.
-	e.ackFrame(f.SessionID)
+	acks.push(f.SessionID)
 }
 
 // registerScreencastListener registers the session listener that acknowledges each
@@ -195,6 +202,9 @@ func (e *ChromiumEngine) transitionScreencastLocked(ctx context.Context, change 
 		e.mu.Lock()
 		if sameScreencastSession(e.ctx, ctx) {
 			e.sizedSurfaceW, e.sizedSurfaceH, e.sizedScale = surfW, surfH, z
+			if tab := e.activeTabLocked(); tab != nil {
+				tab.sizedSurfaceW, tab.sizedSurfaceH, tab.sizedScale = surfW, surfH, z
+			}
 		}
 		e.mu.Unlock()
 	}
@@ -223,7 +233,7 @@ func (e *ChromiumEngine) recoverScreencastTransition(ctx context.Context, err er
 	}
 	e.mu.Lock()
 	var cancel context.CancelFunc
-	if sameScreencastSession(e.ctx, ctx) {
+	if sameScreencastSession(e.ctx, ctx) || sameScreencastSession(e.streamCtx, ctx) {
 		cancel = e.cancel
 		if e.sessionStreamErr == nil {
 			e.sessionStreamErr = err
@@ -374,6 +384,9 @@ func (e *ChromiumEngine) ackPump(ctx context.Context, acks *ackQueue) {
 				e.ingest.recordAck(float64(time.Since(start)) / float64(time.Millisecond))
 			}
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				// An acknowledgement command failure loses Chromium's screencast
 				// credit. Cancel this session so the supervisor rebuilds it; never
 				// retry the popped SessionID and risk a duplicate acknowledgement.
