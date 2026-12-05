@@ -211,7 +211,8 @@ func encodedJPEG(t *testing.T, img image.Image) string {
 // switch.
 func TestRenderStreamFrameITerm2PassthroughAndSwitch(t *testing.T) {
 	const cols, rows = 40, 20
-	img := paletteSolidImage(16, 12, color.RGBA{R: 20, G: 120, B: 200, A: 0xff})
+	wantColour := color.RGBA{R: 20, G: 120, B: 200, A: 0xff}
+	img := paletteSolidImage(16, 12, wantColour)
 	jpegData := encodedJPEG(t, img)
 	pngData := encodedPNG(t, img)
 
@@ -284,6 +285,20 @@ func TestRenderStreamFrameITerm2PassthroughAndSwitch(t *testing.T) {
 			}
 			if out.Len() == 0 {
 				t.Fatalf("RenderStreamFrame(%v, queued direct JPEG) wrote no output", target)
+			}
+			if target == BackendSixel {
+				decoded, err := renderdecode.DecodeSixel(out.Bytes())
+				if err != nil {
+					t.Fatalf("DecodeSixel(queued direct JPEG) = %v", err)
+				}
+				wantW, wantH := render.GraphicsCaptureSize(st.Cols, engineRows(st.Rows), st.W, st.H)
+				if b := decoded.Bounds(); b.Dx() != wantW || b.Dy() != wantH {
+					t.Fatalf("decoded sixel bounds = %dx%d, want %dx%d", b.Dx(), b.Dy(), wantW, wantH)
+				}
+				got := decoded.RGBAAt(wantW/2, wantH/2)
+				if dr, dg, db := int(got.R)-int(wantColour.R), int(got.G)-int(wantColour.G), int(got.B)-int(wantColour.B); dr < -6 || dr > 6 || dg < -6 || dg > 6 || db < -6 || db > 6 {
+					t.Fatalf("decoded sixel pixel = %+v, want near %+v", got, wantColour)
+				}
 			}
 		}
 	})
