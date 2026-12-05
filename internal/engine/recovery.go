@@ -305,7 +305,9 @@ func (e *ChromiumEngine) attachAndStartCapture(ctx, waitCtx, browserCtx context.
 		return fmt.Errorf("engine: enable attached target lifecycle: %w", err)
 	}
 	if tab0 != nil {
-		frameURL, docTitle, err := inspectAttachedTab(ctx, tab0)
+		inspectCtx, inspectCancel := context.WithTimeout(waitCtx, tabOpTimeout)
+		frameURL, docTitle, err := inspectAttachedTab(inspectCtx, tab0)
+		inspectCancel()
 		if err != nil {
 			return fmt.Errorf("engine: inspect attached target: %w", err)
 		}
