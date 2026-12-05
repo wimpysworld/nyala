@@ -18,7 +18,7 @@ import (
 // exactly cols cells wide, and spanAt resolving clicks to items.
 func TestRenderBarMenuLayout(t *testing.T) {
 	const cols = 40
-	content, spans := renderBarMenu(cols, []string{"About", "Quit"})
+	content, spans := renderBarMenu(cols, []string{"About", "Quit"}, 0)
 	if w := runewidth.StringWidth(content); w != cols {
 		t.Fatalf("menu row width = %d, want %d", w, cols)
 	}
@@ -431,8 +431,8 @@ func TestFPSCommandLabelReflectsState(t *testing.T) {
 
 	// The menu row and its spans are identical apart from the one word, so a
 	// click lands on the same item in either state.
-	shown, shownSpans := renderBarMenu(60, barCommandNames(true, false, 0))
-	hidden, hiddenSpans := renderBarMenu(60, barCommandNames(false, false, 0))
+	shown, shownSpans := renderBarMenu(60, barCommandNames(true, false, 0), 0)
+	hidden, hiddenSpans := renderBarMenu(60, barCommandNames(false, false, 0), 0)
 	if len(shownSpans) != len(hiddenSpans) {
 		t.Fatalf("menu spans = %d shown and %d hidden, want the same", len(shownSpans), len(hiddenSpans))
 	}
@@ -1132,5 +1132,74 @@ func TestBarTabClicksMenuAndSwitchReset(t *testing.T) {
 	}
 	if eng.closes != 0 {
 		t.Fatalf("Ctrl+W on last tab called CloseTab %d times, want 0", eng.closes)
+	}
+}
+
+// TestRenderBarMenuNarrowWindow pins narrow-pane menu windowing for multi-tab
+// sessions: when the full command list exceeds the terminal width, every item
+// remains reachable with its real command index, its highlight stays visible,
+// overflow markers indicate hidden sides, and the ✕ close button stays anchored.
+func TestRenderBarMenuNarrowWindow(t *testing.T) {
+	names := barCommandNames(false, true, 2)
+	for _, cols := range []int{55, 35} {
+		for sel, name := range names {
+			content, spans := renderBarMenu(cols, names, sel)
+			if w := runewidth.StringWidth(content); w != cols {
+				t.Fatalf("cols=%d sel=%d (%s) width = %d, want %d", cols, sel, name, w, cols)
+			}
+			if !strings.Contains(content, " "+name+" ") {
+				t.Fatalf("cols=%d sel=%d (%s) row %q missing selected item", cols, sel, name, content)
+			}
+			sp, ok := menuSpan(spans, sel)
+			if !ok {
+				t.Fatalf("cols=%d sel=%d (%s) missing click span in %+v", cols, sel, name, spans)
+			}
+			if got, ok := spanAt(spans, sp.col); !ok || got != sel {
+				t.Fatalf("cols=%d sel=%d spanAt(%d) = (%d, %v), want (%d, true)", cols, sel, sp.col, got, ok, sel)
+			}
+			closeSpan, ok := menuSpan(spans, barSpanClose)
+			if !ok || closeSpan.col+closeSpan.width-1 != cols {
+				t.Fatalf("cols=%d sel=%d close span = (%+v, %v), want anchored at %d", cols, sel, closeSpan, ok, cols)
+			}
+		}
+	}
+
+	// At 35 cols with 2 tabs, a middle selection shows overflow markers on both
+	// sides and neither marker resolves as a command span.
+	mid, midSpans := renderBarMenu(35, names, 3)
+	if !strings.HasPrefix(mid, " "+barEllipsis+" "+barSeparator) {
+		t.Fatalf("middle window %q missing left overflow marker", mid)
+	}
+	if !strings.Contains(mid, barSeparator+" "+barEllipsis+" ") {
+		t.Fatalf("middle window %q missing right overflow marker", mid)
+	}
+	if _, ok := spanAt(midSpans, 2); ok {
+		t.Fatal("left overflow marker resolved to a clickable span")
+	}
+
+	// End-to-end session check on a 55-column split with two tabs: wrapping Left
+	// from item 0 highlights Quit visibly and clicking its span quits.
+	eng := &tabTestEngine{
+		state: TabState{
+			Active: 0,
+			Count:  2,
+			Tabs:   []TabInfo{{ID: "t1"}, {ID: "t2"}},
+		},
+	}
+	st := NewState(55, 24)
+	out := &bytes.Buffer{}
+	s := &streamSession{eng: eng, st: &st, tty: out}
+	s.handleKey(keyEvent{act: actionOpenMenu})
+	out.Reset()
+	s.handleKey(keyEvent{scroll: ScrollLeft})
+	if !strings.Contains(out.String(), "\x1b[1m Quit \x1b[22m") {
+		t.Fatalf("wrapping Left on 55-col menu did not bold Quit: %q", out.String())
+	}
+	quitSpan, ok := menuSpan(s.modeSpans, len(names)-1)
+	if !ok {
+		t.Fatalf("Quit span missing after wrap on 55-col menu: %+v", s.modeSpans)
+	}
+	if quit := s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: quitSpan.col - 1, Row: st.Rows - 1}); !quit {
+		t.Fatal("clicking windowed Quit span did not quit")
 	}
 }

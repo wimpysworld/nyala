@@ -158,24 +158,121 @@ func closeAnchoredRow(cols int, left string, spans []barSpan) (string, []barSpan
 	return content, spans
 }
 
+// menuWindow picks the inclusive [start, end] item range to display in a menu
+// row of avail cells before the close button, together with whether left and
+// right overflow markers are shown. All items are returned when they fit.
+// Otherwise the window always includes sel: anchored at the start when a prefix
+// reaches sel, anchored at the end when a suffix reaches sel, or around sel
+// with both overflow markers when neither end reaches it. When even sel and its
+// markers exceed avail, it returns [sel, sel] without markers so the caller can
+// let closeAnchoredRow fit or truncate it.
+func menuWindow(widths []int, sepW, leftW, rightW, avail, sel int) (start, end int, leftMark, rightMark bool) {
+	n := len(widths)
+	total := (n - 1) * sepW
+	for _, w := range widths {
+		total += w
+	}
+	if total <= avail {
+		return 0, n - 1, false, false
+	}
+
+	prefixEnd := -1
+	for w, i := 0, 0; i < n-1; i++ {
+		if i > 0 {
+			w += sepW
+		}
+		w += widths[i]
+		if w+rightW > avail {
+			break
+		}
+		prefixEnd = i
+	}
+	if prefixEnd >= sel {
+		return 0, prefixEnd, false, true
+	}
+
+	suffixStart := n
+	for w, i := 0, n-1; i > 0; i-- {
+		if i < n-1 {
+			w += sepW
+		}
+		w += widths[i]
+		if leftW+w > avail {
+			break
+		}
+		suffixStart = i
+	}
+	if suffixStart <= sel {
+		return suffixStart, n - 1, true, false
+	}
+
+	if sel > 0 && sel < n-1 && leftW+widths[sel]+rightW <= avail {
+		start, end = sel, sel
+		w := leftW + widths[sel] + rightW
+		for end+1 < n-1 && w+sepW+widths[end+1] <= avail {
+			end++
+			w += sepW + widths[end]
+		}
+		for start-1 > 0 && w+sepW+widths[start-1] <= avail {
+			start--
+			w += sepW + widths[start]
+		}
+		return start, end, true, true
+	}
+
+	return sel, sel, false, false
+}
+
 // renderBarMenu lays out the in-bar menu row `Show FPS │ About │ Quit │ ✕` for
 // a cols-wide terminal: each command name is a padded click target, and the
-// close button anchors to the right corner. It returns the plain row content
-// and the click spans; the caller bolds the highlighted item with boldSpan.
-func renderBarMenu(cols int, names []string) (string, []barSpan) {
-	var left strings.Builder
-	var spans []barSpan
-	col := 1
+// close button anchors to the right corner. When the full list does not fit
+// beside the close button, the row windows around sel with ellipsis overflow
+// markers so the highlighted command stays visible and clickable. It returns
+// the plain row content and the click spans; the caller bolds the highlighted
+// item with boldSpan.
+func renderBarMenu(cols int, names []string, sel int) (string, []barSpan) {
+	if cols <= 0 || len(names) == 0 {
+		return closeAnchoredRow(cols, "", nil)
+	}
+	if sel < 0 {
+		sel = 0
+	} else if sel >= len(names) {
+		sel = len(names) - 1
+	}
+
+	sepW := runewidth.StringWidth(barSeparator)
+	closeW := runewidth.StringWidth(" " + barGlyphClose + " ")
+	leftOverflow := " " + barEllipsis + " " + barSeparator
+	rightOverflow := barSeparator + " " + barEllipsis + " "
+	leftOverflowW := runewidth.StringWidth(leftOverflow)
+	rightOverflowW := runewidth.StringWidth(rightOverflow)
+
+	widths := make([]int, len(names))
 	for i, n := range names {
-		if i > 0 {
+		widths[i] = runewidth.StringWidth(" " + n + " ")
+	}
+	start, end, leftMark, rightMark := menuWindow(widths, sepW, leftOverflowW, rightOverflowW, cols-closeW, sel)
+
+	var left strings.Builder
+	spans := make([]barSpan, 0, end-start+2)
+	col := 1
+	if leftMark {
+		left.WriteString(leftOverflow)
+		col += leftOverflowW
+	}
+	for i := start; i <= end; i++ {
+		if i > start {
 			left.WriteString(barSeparator)
-			col += runewidth.StringWidth(barSeparator)
+			col += sepW
 		}
-		text := " " + n + " "
-		w := runewidth.StringWidth(text)
+		text := " " + names[i] + " "
+		w := widths[i]
 		spans = append(spans, barSpan{item: i, col: col, width: w})
 		left.WriteString(text)
 		col += w
+	}
+	if rightMark {
+		left.WriteString(rightOverflow)
 	}
 	return closeAnchoredRow(cols, left.String(), spans)
 }
@@ -592,7 +689,7 @@ func (s *streamSession) appendBarMode(buf *bytes.Buffer) {
 		fmt.Fprintf(buf, "\x1b[%d;1H%s%s\x1b[0m\x1b[%d;%dH", row, s.st.barStyle(), content, row, cursorCol)
 	case barModeMenu:
 		hasTabs, tabCount := s.tabMenuState()
-		content, spans := renderBarMenu(s.st.Cols, barCommandNames(s.fpsBadgeShown(), hasTabs, tabCount))
+		content, spans := renderBarMenu(s.st.Cols, barCommandNames(s.fpsBadgeShown(), hasTabs, tabCount), s.menuSel)
 		s.modeSpans = spans
 		if sp, ok := menuSpan(spans, s.menuSel); ok {
 			content = boldSpan(content, sp.col, sp.width)
