@@ -781,10 +781,10 @@ func (e *ChromiumEngine) SetBackend(backend render.Backend) {
 	}
 }
 
-// SetITerm2Format selects the screencast capture format for the iTerm2
+// SetITerm2CaptureFormat selects the screencast capture format for the iTerm2
 // backend. render.CapturePNG requests lossless PNG passthrough; any other value
 // selects the default JPEG quality 90 passthrough.
-func (e *ChromiumEngine) SetITerm2Format(format render.CaptureFormat) {
+func (e *ChromiumEngine) SetITerm2CaptureFormat(format render.CaptureFormat) {
 	if format != render.CapturePNG {
 		format = render.CaptureJPEG
 	}

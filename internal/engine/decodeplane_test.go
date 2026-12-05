@@ -365,7 +365,7 @@ func TestBackendCycleLeavesSessionSummaryClean(t *testing.T) {
 
 // TestITerm2DirectPassthroughAndDrops checks the live decode pool for
 // BackendITerm2: valid JPEG (default, unaffected by a stale kittyDecode flag)
-// or PNG (when SetITerm2Format(CapturePNG) is active) passes straight into
+// or PNG (when SetITerm2CaptureFormat(CapturePNG) is active) passes straight into
 // Frame.EncodedPNG with Frame.Img == nil and zero pixel-decoder calls, a stale
 // opposite-format frame drops silently with DecodeDrops == 0, and a corrupt
 // payload counts a decode drop without invoking a pixel decoder or emitting a
@@ -425,7 +425,7 @@ func TestITerm2DirectPassthroughAndDrops(t *testing.T) {
 				return seqImage(1), nil
 			},
 		}
-		e.SetITerm2Format(render.CapturePNG)
+		e.SetITerm2CaptureFormat(render.CapturePNG)
 		rawQ, frames, stop := drivePool(t, e, 1)
 		defer stop()
 

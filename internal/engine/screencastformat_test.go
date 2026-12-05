@@ -12,7 +12,7 @@ import (
 // kitty-shm decode mode, and iTerm2 capture format override: Block and Sixel
 // run JPEG q90 regardless of overrides, Kitty runs JPEG q90 in shm mode and
 // PNG in direct mode, and iTerm2 runs JPEG q90 by default (unaffected by a
-// stale kittyDecode flag) or PNG when SetITerm2Format(CapturePNG) is set.
+// stale kittyDecode flag) or PNG when SetITerm2CaptureFormat(CapturePNG) is set.
 func TestInitialScreencastFormatBackendMatrix(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -37,7 +37,7 @@ func TestInitialScreencastFormatBackendMatrix(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := &ChromiumEngine{backend: tc.backend, kittyDecode: tc.kittyDecode}
-			e.SetITerm2Format(tc.iterm2Format)
+			e.SetITerm2CaptureFormat(tc.iterm2Format)
 			got := e.initialScreencastFormat()
 			if got.format != tc.wantFormat || got.quality != tc.wantQual {
 				t.Fatalf("format = {%s %d}, want {%s %d}", got.format, got.quality, tc.wantFormat, tc.wantQual)
