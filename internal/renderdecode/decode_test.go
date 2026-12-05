@@ -2,6 +2,8 @@ package renderdecode
 
 import (
 	"bytes"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/wimpysworld/nyala/internal/render"
+	"github.com/wimpysworld/nyala/internal/render/iterm2"
 	"github.com/wimpysworld/nyala/internal/render/kitty"
 	"github.com/wimpysworld/nyala/internal/render/sixel"
 )
@@ -252,6 +255,138 @@ func TestDecodeSixelAcceptsLegacyUnparameterisedDCS(t *testing.T) {
 	}
 	if got, want := decoded.Bounds(), frameFixture().Img.Bounds(); !got.Eq(want) {
 		t.Fatalf("decoded bounds = %v, want %v", got, want)
+	}
+}
+
+func TestDecodeITerm2RoundTripPNGAndST(t *testing.T) {
+	f := frameFixture()
+	in := f.Img.(*image.RGBA)
+	var buf bytes.Buffer
+	r := iterm2.Renderer{Format: iterm2.FormatPNG}
+	if err := r.Render(f, &buf); err != nil {
+		t.Fatalf("iterm2 PNG Render: %v", err)
+	}
+
+	belPayload := buf.Bytes()
+	stPayload := append(append([]byte(nil), belPayload[:len(belPayload)-1]...), "\x1b\\"...)
+
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "BEL terminator", payload: belPayload},
+		{name: "ST terminator", payload: stPayload},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := DecodeITerm2(tc.payload)
+			if err != nil {
+				t.Fatalf("DecodeITerm2: %v", err)
+			}
+			if got.Bounds() != in.Bounds() {
+				t.Fatalf("decoded bounds = %v, want %v", got.Bounds(), in.Bounds())
+			}
+			if mse := mseRGBA(in, got); mse != 0 {
+				t.Fatalf("iterm2 PNG round-trip MSE = %v, want 0", mse)
+			}
+		})
+	}
+}
+
+func TestDecodeITerm2RGBAOrder(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	green := color.RGBA{R: 0x00, G: 0x80, B: 0x00, A: 0xff}
+	for y := range 4 {
+		for x := range 4 {
+			img.SetRGBA(x, y, green)
+		}
+	}
+
+	t.Run("png exact", func(t *testing.T) {
+		var buf bytes.Buffer
+		r := iterm2.Renderer{Format: iterm2.FormatPNG}
+		if err := r.Render(render.Frame{Img: img}, &buf); err != nil {
+			t.Fatalf("iterm2 PNG Render: %v", err)
+		}
+		got, err := DecodeITerm2(buf.Bytes())
+		if err != nil {
+			t.Fatalf("DecodeITerm2: %v", err)
+		}
+		i := got.PixOffset(0, 0)
+		r0, g0, b0, a0 := got.Pix[i], got.Pix[i+1], got.Pix[i+2], got.Pix[i+3]
+		if r0 != 0x00 || g0 != 0x80 || b0 != 0x00 || a0 != 0xff {
+			t.Errorf("pixel bytes = R%02X G%02X B%02X A%02X, want R00 G80 B00 AFF", r0, g0, b0, a0)
+		}
+	})
+
+	t.Run("jpeg bounds and green dominance", func(t *testing.T) {
+		var buf bytes.Buffer
+		var r iterm2.Renderer
+		if err := r.Render(render.Frame{Img: img}, &buf); err != nil {
+			t.Fatalf("iterm2 JPEG Render: %v", err)
+		}
+		got, err := DecodeITerm2(buf.Bytes())
+		if err != nil {
+			t.Fatalf("DecodeITerm2: %v", err)
+		}
+		if got.Bounds() != img.Bounds() {
+			t.Fatalf("decoded bounds = %v, want %v", got.Bounds(), img.Bounds())
+		}
+		i := got.PixOffset(0, 0)
+		r0, g0, b0 := got.Pix[i], got.Pix[i+1], got.Pix[i+2]
+		if g0 <= r0 || g0 <= b0 {
+			t.Errorf("pixel bytes = R%02X G%02X B%02X, want green channel dominant (RGBA order)", r0, g0, b0)
+		}
+	})
+}
+
+func TestDecodeITerm2RejectsMalformed(t *testing.T) {
+	var validBuf bytes.Buffer
+	r := iterm2.Renderer{Format: iterm2.FormatPNG}
+	if err := r.Render(frameFixture(), &validBuf); err != nil {
+		t.Fatalf("iterm2 Render: %v", err)
+	}
+	valid := validBuf.String()
+	colon := bytes.IndexByte(validBuf.Bytes(), ':')
+	validB64 := valid[colon+1 : len(valid)-1]
+	validRaw, err := base64.StdEncoding.DecodeString(validB64)
+	if err != nil {
+		t.Fatalf("decode valid fixture base64: %v", err)
+	}
+	validSize := len(validRaw)
+
+	cases := []struct {
+		name          string
+		payload       string
+		wantFormatErr bool
+	}{
+		{name: "missing prefix", payload: "inline=1:" + validB64 + "\x07"},
+		{name: "missing terminator", payload: "\x1b]1337;File=inline=1:" + validB64},
+		{name: "missing colon", payload: "\x1b]1337;File=inline=1\x07"},
+		{name: "missing inline", payload: "\x1b]1337;File=width=8px:" + validB64 + "\x07"},
+		{name: "inline zero", payload: "\x1b]1337;File=inline=0:" + validB64 + "\x07"},
+		{name: "mismatched size", payload: "\x1b]1337;File=inline=1;size=1:" + validB64 + "\x07"},
+		{name: "non-numeric size", payload: "\x1b]1337;File=inline=1;size=abc:" + validB64 + "\x07"},
+		{name: "empty parameter segment", payload: "\x1b]1337;File=inline=1;;width=8px:" + validB64 + "\x07"},
+		{name: "parameter missing equals", payload: "\x1b]1337;File=inline=1;width:" + validB64 + "\x07"},
+		{name: "empty parameter key", payload: "\x1b]1337;File=inline=1;=1:" + validB64 + "\x07"},
+		{name: "duplicate inline", payload: "\x1b]1337;File=inline=0;inline=1:" + validB64 + "\x07"},
+		{name: "duplicate size", payload: fmt.Sprintf("\x1b]1337;File=inline=1;size=1;size=%d:%s\x07", validSize, validB64)},
+		{name: "signed size", payload: fmt.Sprintf("\x1b]1337;File=inline=1;size=+%d:%s\x07", validSize, validB64)},
+		{name: "empty payload", payload: "\x1b]1337;File=inline=1;size=0:\x07"},
+		{name: "invalid base64", payload: "\x1b]1337;File=inline=1:!!!not-base64!!!\x07"},
+		{name: "corrupt image bytes", payload: "\x1b]1337;File=inline=1;size=4:bm9wZQ==\x07", wantFormatErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeITerm2([]byte(tc.payload))
+			if err == nil {
+				t.Fatalf("DecodeITerm2(%s) succeeded, want error", tc.name)
+			}
+			if got := errors.Is(err, image.ErrFormat); got != tc.wantFormatErr {
+				t.Errorf("DecodeITerm2(%s) error %v: errors.Is(image.ErrFormat) = %t, want %t", tc.name, err, got, tc.wantFormatErr)
+			}
+		})
 	}
 }
 

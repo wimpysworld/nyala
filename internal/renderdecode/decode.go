@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
+	_ "image/jpeg" // Register JPEG decoder for image.Decode.
+	_ "image/png"  // Register PNG decoder for image.Decode.
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi/kitty"
@@ -21,10 +24,14 @@ import (
 const dcsPrefix = "\x1bP"
 
 // apcIntro opens a Kitty graphics Application Programming Command: ESC _ G.
-// st is the String Terminator, ESC backslash, that closes both envelopes.
+// osc1337FilePrefix opens an iTerm2 inline-image OSC sequence.
+// st is the String Terminator, ESC backslash, and bel is the single-byte BEL
+// terminator alternative accepted by OSC 1337.
 const (
-	apcIntro = "\x1b_G"
-	st       = "\x1b\\"
+	apcIntro          = "\x1b_G"
+	osc1337FilePrefix = "\x1b]1337;File="
+	st                = "\x1b\\"
+	bel               = "\x07"
 )
 
 // DecodeSixel decodes a complete Sixel DCS payload back to an *image.RGBA. It
@@ -187,6 +194,93 @@ func frameHasMore(control string) bool {
 		}
 	}
 	return false
+}
+
+// DecodeITerm2 decodes a complete iTerm2 OSC 1337 File= payload back to an
+// *image.RGBA. It accepts either BEL (0x07) or ST (ESC backslash) as the
+// sequence terminator, requires inline=1, verifies any declared size=<n>
+// parameter against the decoded raw byte count, decodes the embedded JPEG or
+// PNG image, and returns RGBA channel order.
+func DecodeITerm2(payload []byte) (*image.RGBA, error) {
+	s := string(payload)
+	if !strings.HasPrefix(s, osc1337FilePrefix) {
+		return nil, errors.New("renderdecode: iterm2 payload missing OSC 1337 File= prefix")
+	}
+	s = s[len(osc1337FilePrefix):]
+
+	switch {
+	case strings.HasSuffix(s, bel):
+		s = s[:len(s)-len(bel)]
+	case strings.HasSuffix(s, st):
+		s = s[:len(s)-len(st)]
+	default:
+		return nil, errors.New("renderdecode: iterm2 payload missing BEL or ST terminator")
+	}
+
+	params, b64, ok := strings.Cut(s, ":")
+	if !ok {
+		return nil, errors.New("renderdecode: iterm2 payload missing parameters/payload separator")
+	}
+
+	hasInline := false
+	inline := false
+	hasSize := false
+	var wantSize uint64
+	for _, field := range strings.Split(params, ";") {
+		if field == "" {
+			return nil, errors.New("renderdecode: iterm2 payload contains empty parameter")
+		}
+		k, v, ok := strings.Cut(field, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("renderdecode: invalid iterm2 parameter %q", field)
+		}
+		switch k {
+		case "inline":
+			if hasInline {
+				return nil, errors.New("renderdecode: duplicate iterm2 inline parameter")
+			}
+			hasInline = true
+			inline = v == "1"
+		case "size":
+			if hasSize {
+				return nil, errors.New("renderdecode: duplicate iterm2 size parameter")
+			}
+			if v == "" {
+				return nil, fmt.Errorf("renderdecode: invalid iterm2 size %q", v)
+			}
+			for i := range len(v) {
+				if v[i] < '0' || v[i] > '9' {
+					return nil, fmt.Errorf("renderdecode: invalid iterm2 size %q", v)
+				}
+			}
+			n, err := strconv.ParseUint(v, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("renderdecode: invalid iterm2 size %q: %w", v, err)
+			}
+			hasSize = true
+			wantSize = n
+		}
+	}
+	if !inline {
+		return nil, errors.New("renderdecode: iterm2 payload missing inline=1")
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, fmt.Errorf("renderdecode: decode iterm2 base64: %w", err)
+	}
+	if hasSize && uint64(len(raw)) != wantSize {
+		return nil, fmt.Errorf("renderdecode: iterm2 size mismatch: header %d, decoded %d", wantSize, len(raw))
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("renderdecode: iterm2 payload is empty")
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("renderdecode: decode iterm2 image: %w", err)
+	}
+	return toRGBA(img), nil
 }
 
 // toRGBA returns img as an *image.RGBA. If img already is one it is returned

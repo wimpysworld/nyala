@@ -12,6 +12,8 @@ const (
 	BackendSixel
 	// BackendKitty renders the captured image through the Kitty graphics protocol.
 	BackendKitty
+	// BackendITerm2 renders the captured image through the iTerm2 inline-image protocol.
+	BackendITerm2
 )
 
 // CaptureFormat identifies the image encoding requested from the browser.
@@ -33,6 +35,8 @@ func ParseBackend(name string) (Backend, error) {
 		return BackendSixel, nil
 	case BackendKitty.String():
 		return BackendKitty, nil
+	case BackendITerm2.String():
+		return BackendITerm2, nil
 	default:
 		return BackendBlock, fmt.Errorf("render: unknown backend %q", name)
 	}
@@ -45,15 +49,17 @@ func (b Backend) String() string {
 		return "sixel"
 	case BackendKitty:
 		return "kitty"
+	case BackendITerm2:
+		return "iterm2"
 	default:
 		return "block"
 	}
 }
 
 // CaptureFormat returns the browser screencast encoding for the backend.
-// Block and Sixel decode every frame, so they capture JPEG; Kitty captures
-// PNG for its direct pass-through (its shm transport overrides to JPEG at
-// the engine seam).
+// Block and Sixel decode every frame, so they capture JPEG; iTerm2 captures
+// JPEG; Kitty captures PNG for its direct pass-through (its shm transport
+// overrides to JPEG at the engine seam).
 func (b Backend) CaptureFormat() CaptureFormat {
 	switch b {
 	case BackendKitty:
@@ -63,22 +69,26 @@ func (b Backend) CaptureFormat() CaptureFormat {
 	}
 }
 
+func (b Backend) isGraphics() bool {
+	return b == BackendSixel || b == BackendKitty || b == BackendITerm2
+}
+
 // UsesTextOverlay reports whether the backend consumes the DOM text overlay.
 func (b Backend) UsesTextOverlay() bool {
-	return b != BackendSixel && b != BackendKitty
+	return !b.isGraphics()
 }
 
 // UsesDirectPayload reports whether encoded screencast data can bypass decoding.
 func (b Backend) UsesDirectPayload() bool {
-	return b == BackendKitty
+	return b == BackendKitty || b == BackendITerm2
 }
 
 // UsesLayoutScaling reports whether the backend applies the block layout scale.
 func (b Backend) UsesLayoutScaling() bool {
-	return b != BackendSixel && b != BackendKitty
+	return !b.isGraphics()
 }
 
 // QuantisesScroll reports whether vertical scrolling snaps to whole cells.
 func (b Backend) QuantisesScroll() bool {
-	return b != BackendSixel && b != BackendKitty
+	return !b.isGraphics()
 }

@@ -42,6 +42,18 @@
       }
     },
     {
+      "page": "linuxmatters",
+      "mode": "iterm2",
+      "metrics": {
+        "ssim": 0.9939593513925924,
+        "msssim": 0.9995763568903865,
+        "psnr": 43.462689707059994,
+        "deltaE2000Mean": 1.1652572440557363,
+        "histDivergence": 0.17456542968749955,
+        "bytesPerFrame": 162941
+      }
+    },
+    {
       "page": "testpage-01-grayscale",
       "mode": "block",
       "metrics": {
@@ -75,6 +87,18 @@
         "deltaE2000Mean": 0,
         "histDivergence": 0,
         "bytesPerFrame": 154678
+      }
+    },
+    {
+      "page": "testpage-01-grayscale",
+      "mode": "iterm2",
+      "metrics": {
+        "ssim": 0.9980824202342921,
+        "msssim": 0.9997905308655142,
+        "psnr": 46.13331698908774,
+        "deltaE2000Mean": 0.1043633647479585,
+        "histDivergence": 0.07230143229166652,
+        "bytesPerFrame": 120276
       }
     },
     {
@@ -114,6 +138,18 @@
       }
     },
     {
+      "page": "testpage-02-basic",
+      "mode": "iterm2",
+      "metrics": {
+        "ssim": 0.9966098206074256,
+        "msssim": 0.9993013006503628,
+        "psnr": 42.517192995480656,
+        "deltaE2000Mean": 0.828887102779653,
+        "histDivergence": 0.11758463541666675,
+        "bytesPerFrame": 137993
+      }
+    },
+    {
       "page": "testpage-03-cmyk",
       "mode": "block",
       "metrics": {
@@ -150,6 +186,18 @@
       }
     },
     {
+      "page": "testpage-03-cmyk",
+      "mode": "iterm2",
+      "metrics": {
+        "ssim": 0.9950410535054119,
+        "msssim": 0.9989003920785187,
+        "psnr": 42.52531307065425,
+        "deltaE2000Mean": 1.1388184450196837,
+        "histDivergence": 0.1466715494791666,
+        "bytesPerFrame": 125720
+      }
+    },
+    {
       "page": "testpage-04-color",
       "mode": "block",
       "metrics": {
@@ -183,6 +231,18 @@
         "deltaE2000Mean": 0,
         "histDivergence": 0,
         "bytesPerFrame": 650579
+      }
+    },
+    {
+      "page": "testpage-04-color",
+      "mode": "iterm2",
+      "metrics": {
+        "ssim": 0.9934547565612099,
+        "msssim": 0.9990628798354255,
+        "psnr": 42.232857541304995,
+        "deltaE2000Mean": 1.5642372163126443,
+        "histDivergence": 0.11111436631944438,
+        "bytesPerFrame": 159425
       }
     },
     {
