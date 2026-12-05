@@ -24,12 +24,14 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	emmb64 "github.com/emmansun/base64"
+	"github.com/gen2brain/jpegn"
 	"github.com/wimpysworld/nyala/internal/cellraster"
 	"github.com/wimpysworld/nyala/internal/metrics"
 	"github.com/wimpysworld/nyala/internal/palette"
 	"github.com/wimpysworld/nyala/internal/pngdecode"
 	"github.com/wimpysworld/nyala/internal/render"
 	"github.com/wimpysworld/nyala/internal/render/block"
+	"github.com/wimpysworld/nyala/internal/render/iterm2"
 	"github.com/wimpysworld/nyala/internal/render/kitty"
 	"github.com/wimpysworld/nyala/internal/render/sixel"
 	"github.com/wimpysworld/nyala/internal/rowband"
@@ -48,6 +50,9 @@ const (
 	// BackendKitty is the Kitty graphics backend. It ignores the scheme and
 	// colour mode, which apply only to the block backend.
 	BackendKitty = render.BackendKitty
+	// BackendITerm2 is the iTerm2 inline-image graphics backend. It ignores the
+	// scheme and colour mode, which apply only to the block backend.
+	BackendITerm2 = render.BackendITerm2
 )
 
 // ColourMode selects the block backend's colour depth, resolved once from the
@@ -125,6 +130,17 @@ type State struct {
 	// first kitty frame and driven from the single draw goroutine, so it never
 	// aliases. It stays nil on the block and sixel paths.
 	kittyEnc *kitty.LiveEncoder
+
+	// itermEnc is the reused iTerm2 live encoder. It holds the OSC 1337 frame
+	// assembly buffer across direct JPEG and PNG frames. It is lazily built on
+	// the first iTerm2 frame and driven from the single draw goroutine, so it
+	// never aliases.
+	itermEnc *iterm2.LiveEncoder
+
+	// iterm2Format selects the browser screencast format requested when
+	// BackendITerm2 is active. The zero value is render.CaptureJPEG (quality 90);
+	// render.CapturePNG selects lossless PNG passthrough.
+	iterm2Format render.CaptureFormat
 
 	// kittySHM creates the shared-memory objects the Kitty t=s fast path
 	// transmits. It is lazily built on the first shm frame and driven from the
@@ -262,6 +278,24 @@ type State struct {
 // configureBackends: direct or shm, never auto.
 func (s *State) KittyTransport() KittyTransport {
 	return s.kittyTransport
+}
+
+// ITerm2CaptureFormat returns the browser screencast format configured for the
+// iTerm2 backend (render.CaptureJPEG by default, or render.CapturePNG).
+func (s *State) ITerm2CaptureFormat() render.CaptureFormat {
+	if s.iterm2Format == render.CapturePNG {
+		return render.CapturePNG
+	}
+	return render.CaptureJPEG
+}
+
+// SetITerm2CaptureFormat sets the browser screencast format requested for the
+// iTerm2 backend. Non-PNG values normalise to render.CaptureJPEG.
+func (s *State) SetITerm2CaptureFormat(format render.CaptureFormat) {
+	if format != render.CapturePNG {
+		format = render.CaptureJPEG
+	}
+	s.iterm2Format = format
 }
 
 // frameScratch is the Block path's reusable per-frame buffers. Each draw
@@ -564,6 +598,15 @@ func (s *State) renderStreamFrame(frame render.Frame, w io.Writer, kittyBelowTex
 		}
 		return s.encodeKittyPNG(frame.EncodedPNG, w, kittyBelowText)
 	}
+	if s.Backend == BackendITerm2 {
+		if frame.EncodedPNG == "" {
+			return nil
+		}
+		if s.itermEnc == nil {
+			s.itermEnc = &iterm2.LiveEncoder{}
+		}
+		return s.itermEnc.EncodeDirect(w, frame.EncodedPNG, s.Cols, engineRows(s.Rows))
+	}
 	img := frame.Img
 	if img == nil {
 		var err error
@@ -632,13 +675,24 @@ func (s *State) ensureScratchPool() {
 	}
 }
 
-// decodeFramePNG materialises a retained CDP PNG only when a non-Kitty consumer
-// receives a frame queued before a backend switch. Normal settled Kitty frames
-// never call it.
+// jpegSOI is the two-byte JPEG start-of-image marker decodeFramePNG sniffs to
+// route a queued direct iTerm2 JPEG frame through jpegn after a backend switch.
+var jpegSOI = []byte{0xff, 0xd8}
+
+// decodeFramePNG materialises a retained CDP PNG or JPEG payload only when a
+// decoded-pixel consumer (Block or Sixel) receives a direct frame queued before
+// a backend switch. Normal settled Kitty and iTerm2 frames never call it.
 func decodeFramePNG(data string) (image.Image, error) {
 	raw, err := emmb64.StdEncoding.DecodeString(data)
 	if err != nil {
 		return nil, fmt.Errorf("viewer: decode retained PNG base64: %w", err)
+	}
+	if bytes.HasPrefix(raw, jpegSOI) {
+		img, err := jpegn.Decode(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("viewer: decode retained JPEG: %w", err)
+		}
+		return img, nil
 	}
 	img, err := pngdecode.Decode(bytes.NewReader(raw))
 	if err != nil {

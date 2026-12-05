@@ -317,6 +317,9 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	_, forced := forcedBackend(mode)
 	applyForcedBackend(st, mode)
 	defer st.closeKittySHM()
+	if setter, ok := eng.(iterm2FormatSetter); ok {
+		setter.SetITerm2CaptureFormat(st.ITerm2CaptureFormat())
+	}
 	if err := captureConfigFor(st).apply(eng); err != nil {
 		return err
 	}
@@ -3024,6 +3027,15 @@ type ingestReporter interface {
 type webGLReporter interface {
 	// WebGL returns the cached WebGL probe snapshot for the session.
 	WebGL() render.WebGLState
+}
+
+// iterm2FormatSetter is the optional engine capability the viewer configures at
+// startup to select the iTerm2 screencast encoding (JPEG q90 default or PNG
+// fallback). ChromiumEngine implements it; fakes that do not leave the engine
+// default untouched. The viewer type-asserts the Engine against it, so the
+// Engine seam and all fakes stay unchanged.
+type iterm2FormatSetter interface {
+	SetITerm2CaptureFormat(format render.CaptureFormat)
 }
 
 // tabController is the optional engine capability the viewer reads and drives
