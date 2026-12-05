@@ -212,10 +212,11 @@ func handleFatalSignal(sig os.Signal, restore func(), closeEngine func() error, 
 // and quadrant forces quadrant.
 // kittyTransport is the --kitty-transport intent (auto, direct, or shm).
 // configureBackends resolves it against the probe result and the allow and
-// deny lists. version is the Nyala build version (main.version, ldflags-set)
-// the bar's About mode shows.
-func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string) error {
-	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, version, nil)
+// deny lists. iterm2Format is the --iterm2-format intent (jpeg or png), which
+// sets the browser screencast format for BackendITerm2. version is the Nyala
+// build version (main.version, ldflags-set) the bar's About mode shows.
+func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string) error {
+	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, iterm2Format, version, nil)
 }
 
 // StreamWithFatalSignals runs Stream while taking ownership of fatal, a signal
@@ -223,11 +224,21 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 // channel on entry. Callers that pass a non-nil channel should still defer
 // signal.Stop(fatal) so early errors before the watcher starts do not leave
 // the channel registered.
-func StreamWithFatalSignals(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string, fatal chan os.Signal) error {
-	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, version, fatal)
+func StreamWithFatalSignals(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string, fatal chan os.Signal) error {
+	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, iterm2Format, version, fatal)
 }
 
-func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string, fatal chan os.Signal) error {
+// parseITerm2Format maps the --iterm2-format flag value to the browser
+// screencast capture format. "png" selects lossless PNG passthrough; any other
+// value defaults to JPEG q90.
+func parseITerm2Format(flag string) render.CaptureFormat {
+	if flag == "png" {
+		return render.CapturePNG
+	}
+	return render.CaptureJPEG
+}
+
+func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string, fatal chan os.Signal) error {
 	if fatal == nil {
 		fatal = NotifyFatalSignals()
 		defer signal.Stop(fatal)
@@ -317,6 +328,7 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	_, forced := forcedBackend(mode)
 	applyForcedBackend(st, mode)
 	defer st.closeKittySHM()
+	st.SetITerm2CaptureFormat(parseITerm2Format(iterm2Format))
 	if setter, ok := eng.(iterm2FormatSetter); ok {
 		setter.SetITerm2CaptureFormat(st.ITerm2CaptureFormat())
 	}
@@ -1900,6 +1912,7 @@ func (s *streamSession) resize() error {
 		return nil
 	}
 	derived, derivedOK := winsizeCellPixels(s.fd, nc, nr)
+	derived, derivedOK = scaleWinsizeCellPx(derived, derivedOK, s.st.cellPxWinScale)
 	px, changed := resizeCellPx(s.st.cellPxForced, s.st.cellPx, derived, derivedOK)
 	if changed {
 		s.st.cellPx = px

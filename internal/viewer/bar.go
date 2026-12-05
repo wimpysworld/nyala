@@ -36,6 +36,7 @@ const (
 	barGlyphBlockQuadrant = "⬒" // ⬒ U+2B12 Block quadrant scheme
 	barGlyphBlockSextant  = "⬢" // ⬢ U+2B22 Block sextant scheme
 	barGlyphSixel         = "🅢" // 🅢 U+1F162 Sixel
+	barGlyphITerm2        = "🅸" // 🅸 U+1F178 iTerm2
 	barGlyphKitty         = "🅺" // 🅺 U+1F17A Kitty
 	barGlyphClose         = "✕" // ✕ close (menu, About, and find modes)
 	barGlyphPrompt        = "❯" // ❯ URL edit prompt
@@ -119,6 +120,8 @@ func backendGlyph(backend Backend, scheme block.Scheme) string {
 	switch backend {
 	case BackendSixel:
 		return barGlyphSixel
+	case BackendITerm2:
+		return barGlyphITerm2
 	case BackendKitty:
 		return barGlyphKitty
 	default:
@@ -134,7 +137,7 @@ func backendGlyph(backend Backend, scheme block.Scheme) string {
 // mode and effective adaptive or static palette path.
 func colourBadge(s *State) string {
 	switch s.Backend {
-	case BackendKitty:
+	case BackendKitty, BackendITerm2:
 		return "RGB "
 	case BackendSixel:
 		return "256a"

@@ -1039,7 +1039,7 @@ profiles (`!Private && SSH == "" && RemoteDebuggingURL == ""`) with zero
 multiplexer plugins and no background daemon or IPC socket. `NewMuxHandoff`
 reuses `detectMultiplexer()` and spawns a child Nyala with `--target <id>` plus
 propagated explicit non-default flags (`--profile`, `--browser`, `--backend`,
-`--blocks`, `--color`, `--kitty-transport`, and `--mux-tabs`), bounded by a
+`--blocks`, `--color`, `--kitty-transport`, `--iterm2-format`, and `--mux-tabs`), bounded by a
 5-second command timeout (`muxHandoffTimeout`):
 
 - **tmux**: `tmux new-window -- <exe> --target <id> [flags...]`

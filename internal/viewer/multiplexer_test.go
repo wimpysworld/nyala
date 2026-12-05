@@ -97,6 +97,9 @@ func TestMultiplexerSixelPassesForcedBackend(t *testing.T) {
 	if err := ValidateForcedBackend(ModeKitty, enabled); err == nil {
 		t.Fatalf("ValidateForcedBackend(kitty, %v) = nil, want error", enabled)
 	}
+	if err := ValidateForcedBackend(ModeITerm2, enabled); err == nil {
+		t.Fatalf("ValidateForcedBackend(iterm2, %v) = nil, want error", enabled)
+	}
 	withoutHost := multiplexerBackends(muxTmux, "tmux 3.7b", true, true, false, terminalCompatibility{})
 	if err := ValidateForcedBackend(ModeSixel, withoutHost); err == nil {
 		t.Fatalf("ValidateForcedBackend(sixel, %v) = nil without Sixel host", withoutHost)

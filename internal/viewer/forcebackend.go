@@ -19,6 +19,9 @@ const (
 	// ModeKitty starts on the Kitty graphics backend; the validator passes it
 	// only when detection confirmed Kitty.
 	ModeKitty = "kitty"
+	// ModeITerm2 starts on the iTerm2 inline-image graphics backend; the
+	// validator passes it only when detection confirmed iTerm2.
+	ModeITerm2 = "iterm2"
 	// ModeSixel starts on the Sixel graphics backend; the validator passes it
 	// only when detection confirmed Sixel.
 	ModeSixel = "sixel"
@@ -28,10 +31,10 @@ const (
 // given the resolved detection result. It is pure and touches no terminal: it
 // reads only the enabled set (post-configureBackends), the resolved decision the
 // drawing path already uses. ModeAuto and ModeBlock always pass, since block is
-// the floor backend present in every enabled set. ModeKitty and ModeSixel pass
-// only when enabled lists that backend, that is when detection confirmed it;
-// otherwise it returns an unsupported-backend error naming the backend. An
-// unknown mode is an unsupported-backend error.
+// the floor backend present in every enabled set. ModeKitty, ModeITerm2, and
+// ModeSixel pass only when enabled lists that backend, that is when detection
+// confirmed it; otherwise it returns an unsupported-backend error naming the
+// backend. An unknown mode is an unsupported-backend error.
 func ValidateForcedBackend(mode string, enabled []Backend) error {
 	if mode == ModeAuto || mode == ModeBlock {
 		return nil
@@ -45,7 +48,7 @@ func ValidateForcedBackend(mode string, enabled []Backend) error {
 
 // forcedBackend maps a named --backend mode to the Backend the session starts
 // on. It returns ok=false for ModeAuto and any unnamed mode, meaning no forced
-// start: auto leaves the detected nomination in charge. The three named modes
+// start: auto leaves the detected nomination in charge. The four named modes
 // map to their backend.
 func forcedBackend(mode string) (Backend, bool) {
 	if mode == ModeAuto {

@@ -54,7 +54,9 @@ func tmuxSixelSupported(termID string) bool {
 // Native Sixel requires tmux 3.6+, DA1 attribute 4, real cell geometry,
 // terminal compatibility and a verified Sixel-capable host. tmux's DA1
 // describes its own decoder, not the capability of its attached clients.
-// Zellij stays on Block because of image id reuse and scroll redraw defects.
+// Both Kitty and iTerm2 are excluded from this native policy under tmux and
+// zellij. Zellij stays on Block because of image id reuse and scroll redraw
+// defects.
 func multiplexerBackends(mux multiplexerKind, termID string, sixelDA1, realGeometry, hostSixel bool, compat terminalCompatibility) []Backend {
 	if mux == muxTmux && tmuxSixelSupported(termID) && sixelDA1 && realGeometry && hostSixel && compat.sixelAllowed() {
 		return []Backend{BackendSixel, BackendBlock}
