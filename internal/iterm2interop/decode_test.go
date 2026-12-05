@@ -156,3 +156,34 @@ func TestDecodeTextColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeBareEraseDisplayDoesNotClearScreen(t *testing.T) {
+	_, _, pngB64 := testPNG(t)
+	stream := []byte(
+		"keep" +
+			"\x1b[2;1H\x1b]1337;File=inline=1:" + pngB64 + "\x07" +
+			"\x1b[3;1H\x1b[J",
+	)
+	term, err := Decode(stream)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	if term.Clears != 0 {
+		t.Errorf("Clears = %d, want 0", term.Clears)
+	}
+	if term.Visible == nil {
+		t.Errorf("Visible = nil, want placement preserved")
+	}
+	if got := term.TextRows[1]; got != "keep" {
+		t.Errorf("TextRows[1] = %q, want %q", got, "keep")
+	}
+
+	cleared, err := Decode(append(stream, "\x1b[2J"...))
+	if err != nil {
+		t.Fatalf("Decode(with CSI 2J) error = %v", err)
+	}
+	if cleared.Clears != 1 || cleared.Visible != nil || len(cleared.TextRows) != 0 {
+		t.Errorf("after CSI 2J: clears=%d visible=%v textRows=%v, want clears=1 visible=nil textRows=empty",
+			cleared.Clears, cleared.Visible != nil, cleared.TextRows)
+	}
+}
