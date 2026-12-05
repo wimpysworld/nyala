@@ -142,6 +142,9 @@ const (
 	// actionPrevTab switches to the previous owned tab (Ctrl+Shift+Tab,
 	// Ctrl+PageUp, or Alt+Shift+N).
 	actionPrevTab
+	// actionDetachTab hands the active owned tab off to the host terminal
+	// multiplexer (Alt+D) when hand-off is configured and multiple tabs exist.
+	actionDetachTab
 )
 
 // byteKeyAction maps a single key byte to its viewer command. A printable byte
@@ -211,6 +214,8 @@ func altKeyAction(b byte) (keyAction, bool) {
 		return actionNextTab, true
 	case 'N':
 		return actionPrevTab, true
+	case 'd':
+		return actionDetachTab, true
 	default:
 		return actionNone, false
 	}

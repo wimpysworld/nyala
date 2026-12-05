@@ -2108,7 +2108,7 @@ func globalAltAction(act keyAction) bool {
 		actionCycleBlocks, actionCycleBlocksReverse,
 		actionCycleColour, actionCycleColourReverse,
 		actionTogglePalette, actionOpenMenu, actionCopySelection,
-		actionNextTab, actionPrevTab:
+		actionNextTab, actionPrevTab, actionDetachTab:
 		return true
 	default:
 		return false
@@ -2184,6 +2184,8 @@ func (s *streamSession) handleAction(act keyAction) (quit bool) {
 		s.switchTab(1)
 	case actionPrevTab:
 		s.switchTab(-1)
+	case actionDetachTab:
+		s.detachTab()
 	}
 	return false
 }
@@ -2198,15 +2200,30 @@ func (s *streamSession) tabController() (tabController, bool) {
 	return tc, ok
 }
 
-// tabMenuState reports whether the engine supports tab control and how many
-// owned tabs currently exist, for building the bar's command menu.
-func (s *streamSession) tabMenuState() (hasTabs bool, tabCount int) {
+// tabDetacher returns the engine's optional multiplexer tab detacher when
+// implemented and available for this session.
+func (s *streamSession) tabDetacher() (tabDetacher, bool) {
+	if s.eng == nil {
+		return nil, false
+	}
+	td, ok := s.eng.(tabDetacher)
+	if !ok || !td.CanDetachTab() {
+		return nil, false
+	}
+	return td, true
+}
+
+// tabMenuState reports whether the engine supports tab control, how many owned
+// tabs currently exist, and whether multiplexer tab detach is available, for
+// building the bar's command menu.
+func (s *streamSession) tabMenuState() (hasTabs bool, tabCount int, canDetach bool) {
 	tc, ok := s.tabController()
 	if !ok {
-		return false, 0
+		return false, 0, false
 	}
 	_, _, count := tc.TabSummary()
-	return true, count
+	_, canDetach = s.tabDetacher()
+	return true, count, canDetach
 }
 
 // tabIndicator returns the single-row bottom-bar tab badge ([active/count])
@@ -2353,6 +2370,28 @@ func (s *streamSession) switchTab(delta int) {
 		return
 	}
 	_ = tc.SwitchTab(delta)
+}
+
+// detachTab hands the active owned tab off to the host terminal multiplexer
+// through the serialised input worker when at least two tabs exist and
+// multiplexer hand-off is available.
+func (s *streamSession) detachTab() {
+	td, ok := s.tabDetacher()
+	if !ok {
+		return
+	}
+	tc, ok := s.tabController()
+	if !ok {
+		return
+	}
+	if _, _, count := tc.TabSummary(); count <= 1 {
+		return
+	}
+	if s.keySender != nil {
+		s.keySender.sendDetachTab(td)
+		return
+	}
+	_ = td.DetachTab()
 }
 
 // applyColourScheme deduplicates a DEC 2031 colour-scheme notification against
@@ -2703,6 +2742,13 @@ func (s *keySender) sendSwitchTab(tc tabController, delta int) {
 	s.enqueue(func(Engine) { _ = tc.SwitchTab(delta) })
 }
 
+// sendDetachTab queues detaching the active owned tab on the same worker as
+// keys, so multiplexer hand-off stays ordered with input and never stalls the
+// draw loop.
+func (s *keySender) sendDetachTab(td tabDetacher) {
+	s.enqueue(func(Engine) { _ = td.DetachTab() })
+}
+
 // enqueue appends one forward closure with a non-blocking wake, so the input
 // loop never blocks on a stalled browser. A queued event is never dropped: a
 // burst accumulates and the worker forwards every one, so the engine sums the
@@ -2876,6 +2922,21 @@ type tabController interface {
 	CloseTab() error
 	// SwitchTab moves active focus by delta tabs, wrapping at both ends.
 	SwitchTab(delta int) error
+}
+
+// tabDetacher is the optional engine capability the viewer uses to hand the
+// active tab off to a new Nyala instance inside a supported terminal
+// multiplexer. Only sessions configured with --mux-tabs on a shared persistent
+// profile inside a supported multiplexer report CanDetachTab true; single-tab
+// fakes and non-mux sessions keep detach controls absent and inert.
+type tabDetacher interface {
+	// CanDetachTab reports whether multiplexer tab hand-off is available for
+	// this session.
+	CanDetachTab() bool
+	// DetachTab hands the active owned tab off without closing its Chromium
+	// target and switches to a surviving tab. It returns false when refused or
+	// when hand-off fails, leaving the tab in Layer 1.
+	DetachTab() bool
 }
 
 // newFPSMeter returns a meter when NYALA_FPS_TIMING is set in env, or nil

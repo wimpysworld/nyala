@@ -894,6 +894,12 @@ var errProfileInUse = errors.New("profile is already in use by another Nyala ses
 // returns the target context, a raw cancel that cancels the target then the
 // websocket, and the sharedCloseOp graceful close.
 func (e *ChromiumEngine) launchShared(cfg allocatorConfig) (context.Context, context.CancelFunc, func(context.Context) error, error) {
+	e.mu.Lock()
+	attachID := e.attachTargetID
+	e.mu.Unlock()
+	if attachID != "" {
+		return e.attachSharedTarget(cfg, attachID)
+	}
 	if err := e.openProfileGuard(); err != nil {
 		return nil, nil, nil, err
 	}
@@ -943,6 +949,93 @@ func (e *ChromiumEngine) launchShared(cfg allocatorConfig) (context.Context, con
 		}
 	}
 	return nil, nil, nil, fmt.Errorf("launch shared browser after %d attempts: %w", maxLaunchAttempts, errors.Join(errs...))
+}
+
+// attachSharedTarget connects to an already-running shared browser under
+// LOCK_SH and attaches to targetID without spawning a browser or creating a
+// target. It fails fast when no live browser holds the profile or targetID is
+// not among the browser's live page targets.
+func (e *ChromiumEngine) attachSharedTarget(cfg allocatorConfig, targetID target.ID) (context.Context, context.CancelFunc, func(context.Context) error, error) {
+	if err := e.openExistingProfileGuard(); err != nil {
+		return nil, nil, nil, fmt.Errorf("attach target %q: %w", targetID, err)
+	}
+	e.mu.Lock()
+	guard := e.profileGuard
+	connect := e.connectSharedOp
+	e.mu.Unlock()
+	customConnect := connect != nil
+	if connect == nil {
+		connect = connectShared
+	}
+	lockCtx, stopLock := context.WithTimeout(context.Background(), sharedConnectTimeout)
+	err := guard.acquireShared(lockCtx)
+	stopLock()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("attach target %q: %w", targetID, err)
+	}
+	fail := func(err error) (context.Context, context.CancelFunc, func(context.Context) error, error) {
+		_ = guard.unlock()
+		return nil, nil, nil, err
+	}
+	if !customConnect {
+		if pid, ok := guard.readPID(); !ok || !processAlive(pid) {
+			return fail(fmt.Errorf("attach target %q: no live browser for profile %q", targetID, cfg.profileDir))
+		}
+		if err := checkProfileBrowser(guard, cfg, false); err != nil {
+			return fail(err)
+		}
+	}
+	wsURL, err := readDevToolsActivePort(cfg.profileDir)
+	if err != nil {
+		return fail(fmt.Errorf("attach target %q: no live browser for profile %q: %w", targetID, cfg.profileDir, err))
+	}
+	holder, closeSocket, err := connect(context.Background(), wsURL, sharedConnectTimeout)
+	if err != nil {
+		return fail(fmt.Errorf("attach target %q: %w", targetID, err))
+	}
+	c := chromedp.FromContext(holder)
+	if c == nil || c.Browser == nil {
+		closeSocket()
+		return fail(fmt.Errorf("attach target %q: shared browser connection has no executor", targetID))
+	}
+	probeCtx, probeCancel := context.WithTimeout(holder, tabOpTimeout)
+	infos, err := target.GetTargets().Do(cdp.WithExecutor(probeCtx, c.Browser))
+	probeCancel()
+	if err != nil {
+		closeSocket()
+		return fail(fmt.Errorf("attach target %q: list targets: %w", targetID, err))
+	}
+	found := false
+	for _, info := range infos {
+		if info != nil && info.TargetID == targetID && info.Type == "page" && info.Subtype == "" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		closeSocket()
+		return fail(fmt.Errorf("attach target %q: live page target not found in profile %q", targetID, cfg.profileDir))
+	}
+	targetCtx, targetCancel := chromedp.NewContext(holder, chromedp.WithTargetID(targetID))
+	cancel := func() {
+		targetCancel()
+		closeSocket()
+	}
+	closeTarget := func(context.Context) error {
+		if targetCtx.Err() != nil {
+			return nil
+		}
+		return chromedp.Cancel(targetCtx)
+	}
+	terminate := func(ctx context.Context, pid int) error {
+		return terminateOwnedBrowser(ctx, pid, cfg.profileDir)
+	}
+	e.mu.Lock()
+	e.browserCtx = holder
+	e.browserCancel = closeSocket
+	e.initialTabCancel = targetCancel
+	e.mu.Unlock()
+	return targetCtx, cancel, sharedCloseOp(guard, closeTarget, terminate, closeSocket), nil
 }
 
 // attachShared runs one lock-and-connect attempt. The LOCK_EX winner is the
@@ -1215,9 +1308,13 @@ func (e *ChromiumEngine) launch(flag string) error {
 	disableNonProxiedUDP := e.disableNonProxiedUDP
 	exclusiveProfile := e.exclusiveProfile
 	remoteURL := e.remoteURL
+	attachTargetID := e.attachTargetID
 	e.mu.Unlock()
 	if proxyErr != nil {
 		return proxyErr
+	}
+	if attachTargetID != "" && (remoteURL != "" || exclusiveProfile) {
+		return fmt.Errorf("engine: --target requires a shared persistent profile")
 	}
 	var (
 		ctx           context.Context
@@ -1257,6 +1354,9 @@ func (e *ChromiumEngine) launch(flag string) error {
 			exclusiveProfile:      exclusiveProfile,
 		}
 		if profileDir == "" {
+			if attachTargetID != "" {
+				return fmt.Errorf("engine: --target requires a shared persistent profile")
+			}
 			ctx, cancel, closeBrowser = launchPrivate(cfg)
 			isPrivateRoot = true
 		} else if ctx, cancel, closeBrowser, err = e.launchShared(cfg); err != nil {
@@ -1308,24 +1408,26 @@ func (e *ChromiumEngine) launch(flag string) error {
 	e.tabByID = map[target.ID]*tabEntry{tabID: tab0}
 	e.activeTabID = tabID
 	e.mu.Unlock()
-	if err := enableLifecycle(ctx); err != nil {
-		e.teardownSession()
-		return wrap(err)
-	}
-	// Force the page onto the monospace grid only for the block backend, which folds
-	// the crisp text overlay onto its cell grid. The graphics backends draw the
-	// bitmap alone, so forcing the font would distort a page they render faithfully.
-	if forcing {
-		if err := e.injectFontStylesheet(ctx); err != nil {
+	if attachTargetID == "" {
+		if err := enableLifecycle(ctx); err != nil {
 			e.teardownSession()
 			return wrap(err)
 		}
-		// Register the layout-shift observer and its binding on the block backend, so a
-		// reflow after the last navigation, resize, scroll, or networkAlmostIdle trigger
-		// re-decodes the text and the overlay tracks the final layout. It shares
-		// syncFontForcing's enable path, so a cycle away and back reconciles it with the
-		// font forcing. A CDP miss degrades the trigger rather than the launch.
-		e.enableLayoutShift(ctx)
+		// Force the page onto the monospace grid only for the block backend, which folds
+		// the crisp text overlay onto its cell grid. The graphics backends draw the
+		// bitmap alone, so forcing the font would distort a page they render faithfully.
+		if forcing {
+			if err := e.injectFontStylesheet(ctx); err != nil {
+				e.teardownSession()
+				return wrap(err)
+			}
+			// Register the layout-shift observer and its binding on the block backend, so a
+			// reflow after the last navigation, resize, scroll, or networkAlmostIdle trigger
+			// re-decodes the text and the overlay tracks the final layout. It shares
+			// syncFontForcing's enable path, so a cycle away and back reconciles it with the
+			// font forcing. A CDP miss degrades the trigger rather than the launch.
+			e.enableLayoutShift(ctx)
+		}
 	}
 	if err := applySizing(ctx, windowID, surfW, surfH, z); err != nil {
 		e.teardownSession()

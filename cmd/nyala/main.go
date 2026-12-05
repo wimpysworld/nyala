@@ -24,6 +24,7 @@ func main() {
 		kong.Description("A browser for the terminal."),
 		kong.UsageOnError(),
 		kong.Vars{"version": version},
+		kong.Help(app.HelpPrinter),
 	)
 
 	if err := run(ctx, cli); err != nil {

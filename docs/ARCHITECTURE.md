@@ -911,8 +911,8 @@ flight, is under Rendering and input below.
 
 `ChromiumEngine` owns a list of `tabEntry` records (`tabs.go`) alongside one
 browser-level `browserCtx`. To keep `viewer.Engine` and single-tab test fakes
-unchanged, `internal/viewer/stream.go` defines an optional `tabController`
-interface that `app.engineAdapter` wires to `ChromiumEngine`.
+unchanged, `internal/viewer/stream.go` defines optional `tabController` and
+`tabDetacher` interfaces that `app.engineAdapter` wires to `ChromiumEngine`.
 
 At session startup, `launch` calls `Target.setDiscoverTargets(true)` on
 `browserCtx` and `watchBrowserTargets` subscribes via `chromedp.ListenBrowser`
@@ -967,6 +967,90 @@ teardown, `closeRemainingTabs` detaches and closes every remaining non-root
 owned target before `closeBrowserOp` runs, preserving `sharedCloseOp`'s
 last-client Chromium shutdown contract and `remoteCloseOp`'s non-terminating
 remote close.
+
+Shared-profile target attach (`--target <id>`) joins an existing live page
+target without spawning Chromium or calling `Target.createTarget`.
+`validateOpen` (`internal/app/app.go`) requires positional `<url>` or
+`--target <id>`, never both. It validates the target ID as 1 to 128 ASCII
+letters, digits, hyphens, or underscores, and rejects `--target` with
+`--private`, `--ssh`, `--remote-debugging-url`, or `nyala targets`
+(`validateTargetsMode` ignores `--mux-tabs` and `NYALA_MUX_TABS` so ambient
+viewer environment variables do not break target discovery).
+
+Before `Navigate`, `app.Run` calls `SetAttachTargetID`. In `launchShared`
+(`internal/engine/launch.go`), a non-empty `attachTargetID` routes to
+`attachSharedTarget`. That path opens `.nyala.lock` through
+`openExistingProfileGuard` (`internal/engine/profile.go`), which never creates
+the profile directory or lock file, then acquires `LOCK_SH` via
+`acquireShared` bounded by `sharedConnectTimeout`. It checks that the recorded
+browser PID is alive (`processAlive`) and matches the browser family
+(`checkProfileBrowser`), reads `DevToolsActivePort`, connects via
+`connectShared`, and calls `target.GetTargets()` on the browser executor to
+verify that `targetID` is a live `page` target with `Subtype == ""`. If no live
+browser holds the profile or the target is absent, `attachSharedTarget` fails
+fast. Otherwise it attaches with
+`chromedp.NewContext(holder, chromedp.WithTargetID(targetID))` and returns the
+normal `sharedCloseOp` graceful close.
+
+In `launch`, `attachTargetID != ""` defers `enableLifecycle` and font forcing
+until `startSession` registers tab 0 listeners. `startSession` then calls
+`attachAndStartCapture` instead of `navigateAndStartCapture`. That path runs
+`enableLifecycle` and `inspectAttachedTab` without calling `Page.navigate`: it
+seeds `mainFrame`, `currentURL`, `launchURL`, and `currentTitle` from
+`Page.getFrameTree` and `document.readyState`/FCP inspection, and latches
+`domReady` and `fcp` when the page is already loaded. It then reconciles Block
+font forcing via `syncFontForcing`, activates the target with
+`Target.activateTarget`, and starts capture.
+
+`ChromiumEngine.DetachTab` (`internal/engine/tabs.go`) hands the active owned
+tab to another process without closing its Chromium page target. It refuses
+when the hand-off callback is nil, fewer than two tabs are owned, or the engine
+is not on a shared persistent profile (`isSharedPersistentProfileLocked`). On
+the serialised tab worker, `handleDetachTab` calls `stopActiveStream(true)` and
+invokes the hand-off callback before changing tab ownership. If the callback
+returns false, `activateTabOnWorker` resumes streaming on the same tab in
+Layer 1. When the callback returns true, `handleDetachTab` removes the tab from
+`e.tabs` and `e.tabByID`, runs `detachTabTarget`, and switches to the surviving
+tab picked by `nextFocusTabIndex`. Cancelling a non-first
+`chromedp.NewContext(holder, chromedp.WithTargetID(id))` sends both
+`Target.detachFromTarget` and `Target.closeTarget` unless `Context.Target` is
+nil, so `detachTabTarget` cancels `tab.listenerCancel`, issues
+`target.DetachFromTarget().WithSessionID(sessionID)` on `browserCtx`'s browser
+executor, sets `chromedp.FromContext(tab.ctx).Target = nil`, and then calls
+`tab.cancel()`. The Chromium page target stays open for the child Nyala
+instance.
+
+Opt-in multiplexer hand-off (`--mux-tabs` / `NYALA_MUX_TABS`) uses
+`viewer.MuxHandoff` (`internal/viewer/muxhandoff.go`) on shared persistent
+profiles (`!Private && SSH == "" && RemoteDebuggingURL == ""`) with zero
+multiplexer plugins and no background daemon or IPC socket. `NewMuxHandoff`
+reuses `detectMultiplexer()` and spawns a child Nyala with `--target <id>` plus
+propagated explicit non-default flags (`--profile`, `--browser`, `--backend`,
+`--blocks`, `--color`, `--kitty-transport`, and `--mux-tabs`), bounded by a
+5-second command timeout (`muxHandoffTimeout`):
+
+- **tmux**: `tmux new-window -- <exe> --target <id> [flags...]`
+- **Zellij**: `zellij action new-tab --close-on-exit -- <exe> --target <id> [flags...]`
+- **Herdr**: Step 1 runs `herdr tab create [--workspace $HERDR_WORKSPACE_ID] --focus`
+  and parses `.result.root_pane.pane_id` and `.result.tab.tab_id` from JSON.
+  Step 2 runs `herdr pane run <pane_id> <posixSingleQuoted "exec <exe> --target <id> [flags...]">`
+  (rejecting arguments with CR, LF, or NUL bytes). If Step 2 fails or Step 1
+  omits a pane ID, `closeHerdrTab` calls `herdr tab close <tab_id>` best-effort
+  before returning an error.
+
+Two paths trigger `MuxHandoff`. For automatic hand-off, `app.Run` registers
+`SetNewTargetHandler`: in `handleTargetCreated`, before adopting a child target
+with `!info.CanAccessOpener` on a shared persistent profile, the worker calls
+the handler, skips local adoption when it returns true, and falls through to
+Layer 1 adoption when it returns false. Transient `window.open` popups
+(`info.CanAccessOpener == true`) never invoke hand-off and always stay in
+Layer 1. For user-triggered detach, `Alt+D` and `Detach Tab` in the `☰` menu
+call `tabDetacher.DetachTab()` through `keySender` when `CanDetachTab()` is
+true and more than one tab is owned. Outside a multiplexer, under GNU Screen,
+on a missing, timed-out, or failing multiplexer CLI (or invalid Herdr JSON), or
+in non-shared modes (`--private`, `--ssh`, `--remote-debugging-url`), hand-off
+is unavailable or returns an error and Layer 1 in-Nyala tabs handle the
+navigation.
 
 ### Crash recovery and concurrency
 
@@ -2104,7 +2188,8 @@ the prompt width it drew and the session keeps it, so a click maps against the
 row as drawn: a row too narrow for the prompt gives every cell to the text,
 which a recomputed layout could get wrong by two cells. Menu mode opens via ☰
 or Alt+F (F10 is avoided; terminals grab it) and offers Show FPS or Hide FPS,
-Copy, New Tab (plus Next Tab and Close Tab when more than one tab is open),
+Copy, New Tab (plus Next Tab, Detach Tab when multiplexer hand-off is
+available, and Close Tab when more than one tab is open),
 About, and Quit from a command registry. The fps item names the action rather
 than the state, so the label says what activating it does; both labels are four
 letters wide, so the menu row and its click spans hold their columns across a
@@ -2229,7 +2314,9 @@ Navigation: Alt+Left and Alt+Right step history, and Alt+Home opens the launch
 URL. Tabs: in chrome, Ctrl+T opens a new tab and Ctrl+W closes the active tab
 (or quits cleanly when one tab remains). Tab cycling (Alt+N and Alt+Shift+N,
 Ctrl+PageDown and Ctrl+PageUp, and Ctrl+Tab and Ctrl+Shift+Tab under the Kitty
-keyboard protocol) runs before bar modes through `globalAltAction`. In chrome,
+keyboard protocol) and Alt+D (detaching the active tab to the host multiplexer
+when `--mux-tabs` is active and more than one tab is open) run before bar modes
+through `globalAltAction`. In chrome,
 Ctrl+R and F5 reload, Ctrl+L edits the URL, Ctrl+F opens find,
 and Ctrl+A selects the page. Alt+F opens the menu, and Alt+W copies the page
 selection. Ctrl+Q or Ctrl+C quits from every mode. Page keys: Tab, Shift+Tab,
@@ -2241,7 +2328,7 @@ Render actions keep the active bar mode and repaint its row. Alt+F closes the
 active mode and opens the menu. Alt+W closes a temporary mode so the chrome row
 can report the copy result. Alt+Left, Alt+Right, and Alt+Home close a temporary
 mode before navigation. When they close find, they clear its page highlights
-first. Switching between multiple tabs closes any active bar mode without
+first. Switching or detaching among multiple tabs closes any active bar mode without
 clearing find highlights. The Block-only render cycles and the Alt+P capability
 checks still apply in every bar mode.
 
@@ -2509,10 +2596,14 @@ decode-every-frame consumer streams JPEG q90.
   fork, publish a versioned fork with a module replacement; never vendor or
   patch in Nix only.
 - Block screencast quality is fixed at JPEG q90; no runtime quality knob.
-- Multi-target tabs live inside `ChromiumEngine` behind an optional viewer
-  `tabController` interface, keeping the single-row bottom bar (no permanent
-  tab strip) and isolating each instance's owned targets on shared profiles
-  (details under Tabs and multi-target ownership).
+- Multi-target tabs live inside `ChromiumEngine` behind optional viewer
+  `tabController` and `tabDetacher` interfaces, keeping the single-row bottom
+  bar (no permanent tab strip) and isolating each instance's owned targets on
+  shared profiles (details under Tabs and multi-target ownership).
+- Optional multiplexer tab hand-off (`--mux-tabs`) spawns a child Nyala with
+  `--target <id>` using bare CLI commands for Herdr, tmux, and Zellij with zero
+  plugins and no background daemon, falling back to in-Nyala tabs when
+  unavailable (details under Tabs and multi-target ownership).
 - Remote attach (`--remote-debugging-url`) reuses the shared-profile connect
   path through `connectBrowser` and adds no discovery, lock, pid, or retry
   loop; the launch flags it cannot apply are rejected at the CLI by

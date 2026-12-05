@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -46,6 +47,9 @@ const (
 // tabOpTimeout bounds browser-level CDP commands during tab creation,
 // activation, capture readiness wait, and explicit target close.
 var tabOpTimeout = 5 * time.Second
+
+// errDetachRefused reports that DetachTab did not hand off the active tab.
+var errDetachRefused = errors.New("engine: detach tab refused")
 
 // tabEntry holds per-tab CDP context and page state for one owned page target.
 // All mutable fields are guarded by ChromiumEngine.mu.
@@ -118,6 +122,7 @@ const (
 	tabOpNewTab
 	tabOpCloseTab
 	tabOpSwitchTab
+	tabOpDetachTab
 )
 
 type tabOp struct {
@@ -126,6 +131,7 @@ type tabOp struct {
 	targetID   target.ID
 	url        string
 	delta      int
+	handoff    func(targetID string) bool
 	reply      chan error
 }
 
@@ -376,6 +382,24 @@ func (e *ChromiumEngine) SwitchTab(delta int) error {
 	return e.submitTabOp(tabOp{kind: tabOpSwitchTab, delta: delta})
 }
 
+// DetachTab hands the active owned tab off to handoff without closing its
+// Chromium target, then switches this engine to a surviving owned tab. It
+// returns false without modifying tab ownership when handoff is nil, fewer than
+// two tabs are owned, or the engine is not running on a shared persistent
+// profile. If handoff returns false, streaming resumes on the tab in Layer 1.
+func (e *ChromiumEngine) DetachTab(handoff func(targetID string) bool) bool {
+	if handoff == nil {
+		return false
+	}
+	e.mu.Lock()
+	canDetach := e.sessionActive && !channelClosed(e.closing) && len(e.tabs) > 1 && e.isSharedPersistentProfileLocked()
+	e.mu.Unlock()
+	if !canDetach {
+		return false
+	}
+	return e.submitTabOp(tabOp{kind: tabOpDetachTab, handoff: handoff}) == nil
+}
+
 func (e *ChromiumEngine) submitTabOp(op tabOp) error {
 	reply := make(chan error, 1)
 	op.reply = reply
@@ -557,6 +581,8 @@ func (e *ChromiumEngine) processTabOp(browserCtx context.Context, op tabOp) (shu
 		return e.handleCloseTab(browserCtx)
 	case tabOpSwitchTab:
 		return false, e.handleSwitchTab(op.delta)
+	case tabOpDetachTab:
+		return false, e.handleDetachTab(browserCtx, op.handoff)
 	default:
 		return false, nil
 	}
@@ -750,15 +776,71 @@ func (e *ChromiumEngine) startTabCapture(ctx, waitCtx context.Context, lifecycle
 	return start()
 }
 
+// inspectAttachedTab reads the main frame tree, document readiness, title, and
+// FCP timing of an already-existing target after enableLifecycle has run. It
+// seeds tab.lifecycle with the main frame and latches domReady/fcp when the
+// document has progressed past "loading" or already painted FCP.
+func inspectAttachedTab(ctx context.Context, tab *tabEntry) (frameURL, docTitle string, err error) {
+	var (
+		frameTree  *page.FrameTree
+		readyState string
+		fcpPainted bool
+	)
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(runCtx context.Context) error {
+		var runErr error
+		frameTree, runErr = page.GetFrameTree().Do(runCtx)
+		if runErr != nil {
+			return runErr
+		}
+		if frameTree != nil && frameTree.Frame != nil {
+			tab.lifecycle.seedFrame(frameTree.Frame)
+			frameURL = frameTree.Frame.URL
+		}
+		if res, exc, evalErr := runtime.Evaluate("({rs: document.readyState || '', title: document.title || '', fcp: typeof performance !== 'undefined' && performance.getEntriesByName('first-contentful-paint').length > 0})").
+			WithReturnByValue(true).Do(runCtx); evalErr == nil && exc == nil && res != nil && len(res.Value) > 0 {
+			var snap struct {
+				RS    string `json:"rs"`
+				Title string `json:"title"`
+				FCP   bool   `json:"fcp"`
+			}
+			if json.Unmarshal(res.Value, &snap) == nil {
+				readyState = snap.RS
+				docTitle = snap.Title
+				fcpPainted = snap.FCP
+			}
+		}
+		return nil
+	})); err != nil {
+		return "", "", err
+	}
+	if (readyState != "" && readyState != "loading") || fcpPainted {
+		tab.lifecycle.latchReady()
+	}
+	return frameURL, docTitle, nil
+}
+
 func (e *ChromiumEngine) handleTargetCreated(browserCtx context.Context, info *target.Info) {
 	e.mu.Lock()
 	if !e.sessionActive || channelClosed(e.closing) || !shouldAdoptTarget(info, e.tabByID) {
 		e.mu.Unlock()
 		return
 	}
+	handler := e.newTargetHandler
+	canHandoff := handler != nil && e.isSharedPersistentProfileLocked() && !info.CanAccessOpener
 	proxy := e.proxy
 	crashed := e.sessionCrashed
 	crashedOnce := e.sessionCrashedOnce
+	e.mu.Unlock()
+
+	if canHandoff && handler(string(info.TargetID), info.CanAccessOpener) {
+		return
+	}
+
+	e.mu.Lock()
+	if !e.sessionActive || channelClosed(e.closing) || !shouldAdoptTarget(info, e.tabByID) {
+		e.mu.Unlock()
+		return
+	}
 	e.mu.Unlock()
 
 	tabCtx, tabCancel := chromedp.NewContext(browserCtx, chromedp.WithTargetID(info.TargetID))
@@ -787,43 +869,11 @@ func (e *ChromiumEngine) handleTargetCreated(browserCtx context.Context, info *t
 		return
 	}
 
-	var (
-		frameTree  *page.FrameTree
-		readyState string
-		docTitle   string
-		fcpPainted bool
-	)
-	if err := chromedp.Run(tabCtx, chromedp.ActionFunc(func(runCtx context.Context) error {
-		var err error
-		frameTree, err = page.GetFrameTree().Do(runCtx)
-		if err != nil {
-			return err
-		}
-		if frameTree != nil && frameTree.Frame != nil {
-			tab.lifecycle.seedFrame(frameTree.Frame)
-		}
-		if res, exc, evalErr := runtime.Evaluate("({rs: document.readyState || '', title: document.title || '', fcp: typeof performance !== 'undefined' && performance.getEntriesByName('first-contentful-paint').length > 0})").
-			WithReturnByValue(true).Do(runCtx); evalErr == nil && exc == nil && res != nil && len(res.Value) > 0 {
-			var snap struct {
-				RS    string `json:"rs"`
-				Title string `json:"title"`
-				FCP   bool   `json:"fcp"`
-			}
-			if json.Unmarshal(res.Value, &snap) == nil {
-				readyState = snap.RS
-				docTitle = snap.Title
-				fcpPainted = snap.FCP
-			}
-		}
-		return nil
-	})); err != nil {
+	frameURL, docTitle, err := inspectAttachedTab(tabCtx, tab)
+	if err != nil {
 		tab.listenerCancel()
 		tabCancel()
 		return
-	}
-
-	if (readyState != "" && readyState != "loading") || fcpPainted {
-		tab.lifecycle.latchReady()
 	}
 
 	_ = e.applyUserAgentOverride(tabCtx)
@@ -843,10 +893,10 @@ func (e *ChromiumEngine) handleTargetCreated(browserCtx context.Context, info *t
 		return
 	}
 	tab.windowID = windowID
-	if frameTree != nil && frameTree.Frame != nil && frameTree.Frame.URL != "" && (tab.currentURL == "" || tab.currentURL == "about:blank") {
-		tab.currentURL = frameTree.Frame.URL
+	if frameURL != "" && (tab.currentURL == "" || tab.currentURL == "about:blank") {
+		tab.currentURL = frameURL
 		if tab.launchURL == "" || tab.launchURL == "about:blank" {
-			tab.launchURL = frameTree.Frame.URL
+			tab.launchURL = frameURL
 		}
 	}
 	if docTitle != "" && tab.currentTitle == "" {
@@ -1058,6 +1108,90 @@ func (e *ChromiumEngine) handleSwitchTab(delta int) error {
 
 	e.stopActiveStream(true)
 	return e.activateTabOnWorker(next, "")
+}
+
+func (e *ChromiumEngine) handleDetachTab(browserCtx context.Context, handoff func(targetID string) bool) error {
+	if handoff == nil {
+		return errDetachRefused
+	}
+	e.mu.Lock()
+	if !e.sessionActive || channelClosed(e.closing) || len(e.tabs) <= 1 || !e.isSharedPersistentProfileLocked() {
+		e.mu.Unlock()
+		return errDetachRefused
+	}
+	var tab *tabEntry
+	for _, candidate := range e.tabs {
+		if candidate.id == e.activeTabID {
+			tab = candidate
+			break
+		}
+	}
+	if tab == nil || tab.id == "" {
+		e.mu.Unlock()
+		return errDetachRefused
+	}
+	targetID := string(tab.id)
+	e.mu.Unlock()
+
+	e.stopActiveStream(true)
+	if !handoff(targetID) {
+		_ = e.activateTabOnWorker(tab, "")
+		return errDetachRefused
+	}
+
+	e.mu.Lock()
+	if !e.sessionActive || channelClosed(e.closing) || e.tabByID[tab.id] != tab {
+		e.mu.Unlock()
+		return nil
+	}
+	detachedIdx := -1
+	for i, candidate := range e.tabs {
+		if candidate == tab {
+			detachedIdx = i
+			e.tabs = append(e.tabs[:i], e.tabs[i+1:]...)
+			break
+		}
+	}
+	delete(e.tabByID, tab.id)
+	var next *tabEntry
+	if len(e.tabs) > 0 {
+		next = e.tabs[nextFocusTabIndex(e.tabs, detachedIdx, tab.openerID)]
+	}
+	e.mu.Unlock()
+
+	detachTabTarget(browserCtx, tab)
+	if next != nil {
+		_ = e.activateTabOnWorker(next, "")
+	}
+	return nil
+}
+
+// detachTabTarget detaches this engine's CDP session from tab without closing
+// the Chromium page target. It clears chromedp's Context.Target before calling
+// tab.cancel so chromedp's cancellation goroutine skips Target.closeTarget.
+func detachTabTarget(browserCtx context.Context, tab *tabEntry) {
+	if tab == nil {
+		return
+	}
+	if tab.listenerCancel != nil {
+		tab.listenerCancel()
+	}
+	if tab.ctx != nil && tab.ctx.Err() == nil {
+		if tc := chromedp.FromContext(tab.ctx); tc != nil && tc.Target != nil {
+			sessionID := tc.Target.SessionID
+			if sessionID != "" && browserCtx != nil && browserCtx.Err() == nil {
+				if bc := chromedp.FromContext(browserCtx); bc != nil && bc.Browser != nil {
+					detachCtx, cancel := context.WithTimeout(browserCtx, tabOpTimeout)
+					_ = target.DetachFromTarget().WithSessionID(sessionID).Do(cdp.WithExecutor(detachCtx, bc.Browser))
+					cancel()
+				}
+			}
+			tc.Target = nil
+		}
+	}
+	if tab.cancel != nil {
+		tab.cancel()
+	}
 }
 
 // closeTabTarget closes one owned tab without cancelling the root browser

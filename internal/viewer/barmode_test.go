@@ -419,10 +419,10 @@ func TestFPSCommandTogglesSegment(t *testing.T) {
 // hidden segment offers to show it and a shown segment offers to hide it, and
 // both labels are the same width so the menu row keeps its columns.
 func TestFPSCommandLabelReflectsState(t *testing.T) {
-	if got := barCommandNames(false, false, 0)[0]; got != barCommandShowFPS {
+	if got := barCommandNames(false, false, 0, false)[0]; got != barCommandShowFPS {
 		t.Fatalf("hidden-state label = %q, want %q", got, barCommandShowFPS)
 	}
-	if got := barCommandNames(true, false, 0)[0]; got != barCommandHideFPS {
+	if got := barCommandNames(true, false, 0, false)[0]; got != barCommandHideFPS {
 		t.Fatalf("shown-state label = %q, want %q", got, barCommandHideFPS)
 	}
 	if a, b := runewidth.StringWidth(barCommandShowFPS), runewidth.StringWidth(barCommandHideFPS); a != b {
@@ -431,8 +431,8 @@ func TestFPSCommandLabelReflectsState(t *testing.T) {
 
 	// The menu row and its spans are identical apart from the one word, so a
 	// click lands on the same item in either state.
-	shown, shownSpans := renderBarMenu(60, barCommandNames(true, false, 0), 0)
-	hidden, hiddenSpans := renderBarMenu(60, barCommandNames(false, false, 0), 0)
+	shown, shownSpans := renderBarMenu(60, barCommandNames(true, false, 0, false), 0)
+	hidden, hiddenSpans := renderBarMenu(60, barCommandNames(false, false, 0, false), 0)
 	if len(shownSpans) != len(hiddenSpans) {
 		t.Fatalf("menu spans = %d shown and %d hidden, want the same", len(shownSpans), len(hiddenSpans))
 	}
@@ -583,12 +583,12 @@ func TestEditModePasteAndRunes(t *testing.T) {
 // registry gains an entry.
 func menuIndex(t *testing.T, fpsShown bool, name string) int {
 	t.Helper()
-	for i, n := range barCommandNames(fpsShown, false, 0) {
+	for i, n := range barCommandNames(fpsShown, false, 0, false) {
 		if n == name {
 			return i
 		}
 	}
-	t.Fatalf("menu has no %q command: %v", name, barCommandNames(fpsShown, false, 0))
+	t.Fatalf("menu has no %q command: %v", name, barCommandNames(fpsShown, false, 0, false))
 	return 0
 }
 
@@ -598,7 +598,7 @@ func menuIndex(t *testing.T, fpsShown bool, name string) int {
 // quits through the command registry.
 func TestMenuModeKeyboard(t *testing.T) {
 	s, _ := modeSession(t, streamTestEngine{browserVersion: "Chromium 138.0.7204.49"})
-	n := len(barCommandNames(false, false, 0))
+	n := len(barCommandNames(false, false, 0, false))
 
 	s.handleKey(keyEvent{act: actionOpenMenu})
 	if s.barMode != barModeMenu || s.menuSel != 0 {
@@ -1052,11 +1052,14 @@ type TabState struct {
 
 type tabTestEngine struct {
 	streamTestEngine
-	state    TabState
-	events   chan struct{}
-	newTabs  int
-	closes   int
-	switches []int
+	state     TabState
+	events    chan struct{}
+	newTabs   int
+	closes    int
+	switches  []int
+	canDetach bool
+	detaches  int
+	detachOK  bool
 }
 
 func (e *tabTestEngine) TabSummary() (activeID string, activeIndex, count int) {
@@ -1071,6 +1074,11 @@ func (e *tabTestEngine) CloseTab() error            { e.closes++; return nil }
 func (e *tabTestEngine) SwitchTab(delta int) error {
 	e.switches = append(e.switches, delta)
 	return nil
+}
+func (e *tabTestEngine) CanDetachTab() bool { return e.canDetach }
+func (e *tabTestEngine) DetachTab() bool {
+	e.detaches++
+	return e.detachOK
 }
 
 // TestBarTabClicksMenuAndSwitchReset guards multi-tab viewer controls:
@@ -1095,12 +1103,15 @@ func TestBarTabClicksMenuAndSwitchReset(t *testing.T) {
 		},
 	}
 
-	// Menu commands keep Show FPS at index 0 and gate Next/Close Tab on count > 1.
-	if got := barCommandNames(false, true, 1); got[0] != barCommandShowFPS || !strings.Contains(strings.Join(got, ","), "New Tab") || strings.Contains(strings.Join(got, ","), "Next Tab") {
+	// Menu commands keep Show FPS at index 0 and gate Next/Detach/Close Tab on count > 1.
+	if got := barCommandNames(false, true, 1, true); got[0] != barCommandShowFPS || !strings.Contains(strings.Join(got, ","), "New Tab") || strings.Contains(strings.Join(got, ","), "Next Tab") || strings.Contains(strings.Join(got, ","), "Detach Tab") {
 		t.Fatalf("1-tab menu = %v, want Show FPS at 0 and New Tab only", got)
 	}
-	if got := barCommandNames(false, true, 2); got[0] != barCommandShowFPS || !strings.Contains(strings.Join(got, ","), "Next Tab,Close Tab") {
-		t.Fatalf("2-tab menu = %v, want Show FPS at 0 plus Next Tab and Close Tab", got)
+	if got := barCommandNames(false, true, 2, false); got[0] != barCommandShowFPS || !strings.Contains(strings.Join(got, ","), "Next Tab,Close Tab") || strings.Contains(strings.Join(got, ","), "Detach Tab") {
+		t.Fatalf("2-tab menu without detach = %v, want Show FPS at 0 plus Next Tab and Close Tab", got)
+	}
+	if got := barCommandNames(false, true, 2, true); got[0] != barCommandShowFPS || !strings.Contains(strings.Join(got, ","), "Next Tab,Detach Tab,Close Tab") {
+		t.Fatalf("2-tab menu with detach = %v, want Show FPS at 0 plus Next Tab, Detach Tab, Close Tab", got)
 	}
 
 	st := NewState(80, 24)
@@ -1158,6 +1169,26 @@ func TestBarTabClicksMenuAndSwitchReset(t *testing.T) {
 	if eng.closes != 0 {
 		t.Fatalf("Ctrl+W on last tab called CloseTab %d times, want 0", eng.closes)
 	}
+
+	// Alt+D detaches only when canDetach is true and at least two tabs exist.
+	twoTabs := TabState{Active: 0, Count: 2, Tabs: []TabInfo{{ID: "t1"}, {ID: "t2"}}}
+	eng.state = twoTabs
+	eng.canDetach = false
+	s.handleKey(keyEvent{act: actionDetachTab})
+	if eng.detaches != 0 {
+		t.Fatalf("Alt+D with canDetach=false called DetachTab %d times, want 0", eng.detaches)
+	}
+	eng.canDetach = true
+	eng.state = TabState{Active: 0, Count: 1, Tabs: []TabInfo{{ID: "t2"}}}
+	s.handleKey(keyEvent{act: actionDetachTab})
+	if eng.detaches != 0 {
+		t.Fatalf("Alt+D with 1 tab called DetachTab %d times, want 0", eng.detaches)
+	}
+	eng.state = twoTabs
+	s.handleKey(keyEvent{act: actionDetachTab})
+	if eng.detaches != 1 {
+		t.Fatalf("Alt+D with 2 tabs called DetachTab %d times, want 1", eng.detaches)
+	}
 }
 
 // TestRenderBarMenuNarrowWindow pins narrow-pane menu windowing for multi-tab
@@ -1165,7 +1196,7 @@ func TestBarTabClicksMenuAndSwitchReset(t *testing.T) {
 // remains reachable with its real command index, its highlight stays visible,
 // overflow markers indicate hidden sides, and the ✕ close button stays anchored.
 func TestRenderBarMenuNarrowWindow(t *testing.T) {
-	names := barCommandNames(false, true, 2)
+	names := barCommandNames(false, true, 2, false)
 	for _, cols := range []int{55, 35} {
 		for sel, name := range names {
 			content, spans := renderBarMenu(cols, names, sel)

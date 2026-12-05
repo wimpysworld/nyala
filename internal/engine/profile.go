@@ -49,6 +49,31 @@ func (e *ChromiumEngine) openProfileGuard() error {
 	return nil
 }
 
+// openExistingProfileGuard opens an existing .nyala.lock beneath e.profileDir
+// without creating the profile directory or lock file. Shared-profile --target
+// attach uses it so attaching to an absent profile fails fast without spawning
+// or creating profile files.
+func (e *ChromiumEngine) openExistingProfileGuard() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.profileDir == "" {
+		return fmt.Errorf("profile directory is not configured")
+	}
+	if e.profileGuard != nil {
+		return nil
+	}
+	lockPath := filepath.Join(e.profileDir, profileLockName)
+	file, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("no live browser for profile %q", e.profileDir)
+		}
+		return fmt.Errorf("open profile guard %q: %w", lockPath, err)
+	}
+	e.profileGuard = &profileGuard{file: file}
+	return nil
+}
+
 // tryExclusive attempts LOCK_EX|LOCK_NB. It returns true immediately when this
 // guard already holds the exclusive lock, false when another process holds the
 // lock in any mode, and true when this engine now holds the exclusive lock and

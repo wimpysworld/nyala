@@ -37,7 +37,7 @@ type ChromiumEngine struct {
 	// sessionCrashedOnce, frames, rawQ, acks, ackPumpDone, text, reSnap, reflow,
 	// scroll, reEmit, framePublisherDone, lifecycle, cols, rows, scrollX,
 	// scrollY, scrollYTarget, click, backend, cellW, cellH, profileDir,
-	// remoteURL, profileGuard, connectSharedOp, windowID, inputFailures,
+	// remoteURL, attachTargetID, newTargetHandler, profileGuard, connectSharedOp, windowID, inputFailures,
 	// fontForcingID, forcedCellW, forcedCellH, layoutShiftID, layoutShiftCtxID,
 	// layoutShiftActive, sessionActive, cursorCtxID, loadState, screencastFmt,
 	// screencastStarted, sizedSurfaceW, sizedSurfaceH, sizedScale, and
@@ -153,13 +153,15 @@ type ChromiumEngine struct {
 	// colourScheme holds the terminal's DEC 2031 prefers-color-scheme preference
 	// ("dark" or "light"), or empty when unset. Guarded by e.mu and preserved
 	// across teardownSession so crash recovery reapplies it automatically.
-	colourScheme   string
-	browserFlag    string        // --browser value, empty for env/PATH discovery
-	execPath       string        // selected public launcher, retained across recovery
-	defaultProfile bool          // profile has no flag or environment override
-	profileDir     string        // resolved profile directory, empty until configured
-	remoteURL      string        // running Chromium to attach to, empty for a managed launch
-	profileGuard   *profileGuard // held for the engine lifetime, including recovery
+	colourScheme     string
+	browserFlag      string                                           // --browser value, empty for env/PATH discovery
+	execPath         string                                           // selected public launcher, retained across recovery
+	defaultProfile   bool                                             // profile has no flag or environment override
+	profileDir       string                                           // resolved profile directory, empty until configured
+	remoteURL        string                                           // running Chromium to attach to, empty for a managed launch
+	attachTargetID   target.ID                                        // existing shared-profile target to attach to instead of creating one
+	newTargetHandler func(targetID string, canAccessOpener bool) bool // optional external hand-off for non-popup child targets
+	profileGuard     *profileGuard                                    // held for the engine lifetime, including recovery
 	// disableFrameRateLimit passes Chromium's launch-time
 	// --disable-frame-rate-limit switch. It is set before Navigate and remains
 	// false by default, preserving Chromium's normal frame scheduling.
@@ -474,6 +476,32 @@ func (e *ChromiumEngine) SetRemoteDebuggingURL(url string) {
 	e.mu.Lock()
 	e.remoteURL = url
 	e.mu.Unlock()
+}
+
+// SetAttachTargetID configures the engine to attach to an existing page target
+// in the shared persistent profile instead of creating a new target or
+// navigating. Call it before Navigate.
+func (e *ChromiumEngine) SetAttachTargetID(id string) {
+	e.mu.Lock()
+	e.attachTargetID = target.ID(id)
+	e.mu.Unlock()
+}
+
+// SetNewTargetHandler registers an optional callback invoked on the serialised
+// tab worker before adopting a non-popup child target on a shared persistent
+// profile. Returning true hands the target off externally and skips local
+// adoption; returning false falls back to Layer 1 adoption. Call it before
+// Navigate.
+func (e *ChromiumEngine) SetNewTargetHandler(fn func(targetID string, canAccessOpener bool) bool) {
+	e.mu.Lock()
+	e.newTargetHandler = fn
+	e.mu.Unlock()
+}
+
+// isSharedPersistentProfileLocked reports whether the engine is configured for
+// a shared persistent browser profile (not private, remote, or exclusive SSH).
+func (e *ChromiumEngine) isSharedPersistentProfileLocked() bool {
+	return e.profileDir != "" && e.remoteURL == "" && !e.exclusiveProfile
 }
 
 // SetDisableFrameRateLimit controls Chromium's launch-time

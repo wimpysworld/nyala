@@ -270,6 +270,7 @@ func TestNextEventActions(t *testing.T) {
 		{"alt-c", "\x1bc", actionCycleColour},
 		{"alt-shift-c", "\x1bC", actionCycleColourReverse},
 		{"alt-f", "\x1bf", actionOpenMenu},
+		{"alt-d", "\x1bd", actionDetachTab},
 		{"backtab", "\x1b[Z", actionFocusPrev},
 		{"delete", "\x1b[3~", actionDelete},
 		{"f5", "\x1b[15~", actionReload},
@@ -502,6 +503,7 @@ func TestDecodeKittyKey(t *testing.T) {
 		{"alt p toggles the palette policy", "112;3u", actionTogglePalette, cdpModAlt, true},
 		{"alt shift p toggles the palette policy", "112;4u", actionTogglePalette, cdpModAlt | cdpModShift, true},
 		{"alt f opens the menu", "102;3u", actionOpenMenu, cdpModAlt, true},
+		{"alt d detaches the active tab", "100;3u", actionDetachTab, cdpModAlt, true},
 		{"upper-case key code lower-cases", "82;3u", actionCycleBackend, cdpModAlt, true},
 		{"sub-parameters are cut", "13:65;2:1u", actionActivate, cdpModShift, true},
 		// Unbound and malformed reports are refused, so nextEvent drops them.
