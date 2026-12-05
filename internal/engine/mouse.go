@@ -235,8 +235,9 @@ func isContextLostErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "Cannot find context")
 }
 
-// mainFrameID returns the committed main frame id of the live session, empty
-// before the first commit or when no session is live.
+// mainFrameIDForTab returns the committed main frame id for tab, falling back
+// to the engine's lifecycle when tab is nil. It returns "" before the first
+// commit or when no session is live.
 func (e *ChromiumEngine) mainFrameIDForTab(tab *tabEntry) cdp.FrameID {
 	e.mu.Lock()
 	lc := e.lifecycle
