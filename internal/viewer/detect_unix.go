@@ -14,6 +14,12 @@ import (
 // uses Poll rather than SetReadDeadline because SetReadDeadline returns
 // ErrNoDeadline on stdin.
 func readUntilDA1(fd int) []byte {
+	return readUntil(fd, hasDA1Terminator)
+}
+
+// readUntil reads bytes from the tty fd with unix.Poll until stop reports that
+// the expected reply is complete or the cumulative probeTimeout deadline passes.
+func readUntil(fd int, stop func([]byte) bool) []byte {
 	if fd < 0 || fd > math.MaxInt32 {
 		return nil
 	}
@@ -41,7 +47,7 @@ func readUntilDA1(fd int) []byte {
 		rn, rerr := unix.Read(fd, chunk)
 		if rn > 0 {
 			buf = append(buf, chunk[:rn]...)
-			if hasDA1Terminator(buf) {
+			if stop(buf) {
 				return buf
 			}
 		}

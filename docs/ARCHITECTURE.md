@@ -1882,23 +1882,50 @@ nor calls a Herdr-specific API. Herdr owns image placement within the pane.
 
 ### Experimental Kitty passthrough in tmux
 
-This path uses Kitty Unicode placeholders and direct PNG, not shared
+This path uses Kitty Unicode placeholders (`U=1`) and direct PNG, not shared
 memory. It applies to passthrough on tmux 3.6 and later, including tmux 3.8.
 It does not use native Kitty graphics from development versions of tmux.
-tmux does not forward replies to wrapped Kitty probes, so
-`NYALA_TMUX_KITTY=1` is the user's assertion that the outer terminal supports
-Kitty Unicode placeholders.
+`NYALA_TMUX_KITTY=1` remains the user's assertion that the outer terminal
+supports Kitty Unicode placeholders, because a Kitty graphics query reply
+alone cannot distinguish placeholder-capable terminals from non-placeholder
+Kitty terminals.
 
 Nyala checks the pane against the current terminal device, requires valid
-cell pixel geometry, and rejects known nested multiplexer sessions. It
-requires one attached client that can see the pane's window, with UTF-8 and
-truecolour. The pane's effective `allow-passthrough` must be `on`, not `all`.
-The server's `input-buffer-size` must be at least 8192 bytes to accept a
-wrapped 4096-byte Kitty chunk and its framing.
+cell pixel geometry and a page grid of at most 297 by 297 cells, and rejects
+known nested multiplexer sessions and `--kitty-transport shm`. It requires
+one attached client that can see the pane's window, with UTF-8 and
+truecolour. The pane's effective `allow-passthrough` must be `on`, not `all`,
+because `all` forwards Kitty graphics sequences from hidden windows into the
+host terminal. The server's `input-buffer-size` must be at least 8192 bytes
+to accept a wrapped 4096-byte Kitty chunk and its framing.
 
-Nyala checks those conditions at startup and does not monitor client changes.
-Restart Nyala after reattaching or changing clients. Nested tmux and
-concurrent Kitty applications are outside this experimental setup. If a
+After those static checks pass, Nyala sends one wrapped Kitty direct graphics
+probe (`WrapTmuxAPC(kittyDirectQuery())`) and enables Kitty only on an `;OK`
+reply. Both the startup probe parser and the runtime key decoder recognise
+standard APC framing (`\x1b_G` ... `\x1b\\`) and tmux `extended-keys`
+rewritten introducers and terminators (`\x1b[27;3;95~`, `\x1b[95;3u`,
+`\x1b[27;3;92~`, and `\x1b[92;3u`). When an eligible pane's startup probe
+goes unanswered, such as an unfocused split pane (where tmux routes the host
+reply to the active pane) or a background window (where `allow-passthrough
+on` drops passthrough), Nyala starts on the fallback backend (Sixel or Block)
+and arms DEC mode `1004` focus reporting only for that pending state. On the
+first `CSI I` focus-in event (requiring tmux `focus-events on`), Nyala sends
+one wrapped probe retry, promotes Kitty on `;OK` when started in automatic
+mode, and always disarms mode `1004` on resolution or teardown.
+
+Each instance derives its two double-buffer image IDs deterministically from
+`os.Getpid()` in `[0x800000, 0xffffff]` (`base = 0x800000 | ((pid &
+0x3fffff) << 1)` and `base | 1`, above the 256-colour indexed range) and
+emits only per-ID `d=I` deletes across frame replacement, resize, backend
+switch, tab switch, error return, and clean or signal teardown through
+`tmuxKittyTTY`, never global `d=a`. Concurrent Nyala panes therefore keep
+disjoint host image IDs without disturbing sibling panes.
+
+Nyala checks client state at startup and does not monitor later client
+changes. Restart Nyala after reattaching or changing clients. Under
+`allow-passthrough on`, repaints in a hidden tmux window drop their DCS
+transmits while updating the pane's placeholder cells, so returning to that
+window can show unmatched placeholders until the next visible repaint. If a
 check fails, automatic selection still considers native Sixel and Block.
 
 ### zellij and screen

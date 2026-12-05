@@ -521,6 +521,7 @@ type keyEvent struct {
 	scroll       ScrollKey   // the recognised scroll key, or ScrollNone for a byte
 	act          keyAction   // the decoded escape-sequence command, or actionNone
 	mod          int         // CDP modifier bits a kitty key report carried; 0 on the legacy path
+	focusIn      bool        // DEC mode 1004 focus-in report (CSI I)
 	apc          string      // Kitty graphics response body after ESC _ G, e.g. "i=1;OK"; "" otherwise
 	osc          string      // consumed OSC reply body, carried for a future handler; "" means unset
 	dcs          string      // consumed DCS reply body, carried for a future handler; "" means unset
@@ -668,6 +669,16 @@ func (d *keyDecoder) nextEvent(b byte) (keyEvent, bool) {
 			return keyEvent{}, false
 		}
 		return keyEvent{paste: paste}, true
+	}
+	if string(body) == "I" {
+		return keyEvent{focusIn: true}, true
+	}
+	if isRewrittenAPCIntro(body) && d.kittyAPCReplyFollows() {
+		apc, ok := readAPCBody(br)
+		if !ok || len(apc) == 0 || apc[0] != 'G' {
+			return keyEvent{}, false
+		}
+		return keyEvent{apc: string(apc[1:])}, true
 	}
 	if m, ok := decodeSGRMouse(body); ok {
 		return keyEvent{mouse: &m}, true
@@ -827,9 +838,73 @@ const maxCSIBody = 256
 // response, fits, and colour and title replies are under 100 bytes.
 const maxAPCBody = 4096
 
-// readAPCBody reads an APC body up to its String Terminator (ESC backslash)
-// and returns the bytes between the introducer and the terminator. ok is false
-// on a read error or an over-long body, and the event is dropped.
+const (
+	rewrittenSTXTerm = "27;3;92~"
+	rewrittenSTCSIu  = "92;3u"
+)
+
+func isRewrittenAPCIntro(body []byte) bool {
+	s := string(body)
+	return s == "27;3;95~" || s == "95;3u"
+}
+
+// kittyAPCReplyFollows reports whether a Kitty graphics APC payload
+// ("G<key>=<digit>...") immediately follows a tmux extended-keys rewritten
+// APC introducer, without consuming any bytes when the user typed Alt+_.
+func (d *keyDecoder) kittyAPCReplyFollows() bool {
+	if d.setDeadline != nil {
+		d.setDeadline(time.Now().Add(escapeLookahead))
+		defer d.setDeadline(time.Time{})
+	}
+	p, err := d.Peek(1)
+	if err != nil || p[0] != 'G' {
+		return false
+	}
+	p, err = d.Peek(2)
+	if err != nil || (p[1] != 'i' && p[1] != 'I' && p[1] != 'p') {
+		return false
+	}
+	p, err = d.Peek(3)
+	if err != nil || p[2] != '=' {
+		return false
+	}
+	p, err = d.Peek(4)
+	return err == nil && p[3] >= '0' && p[3] <= '9'
+}
+
+// readRewrittenST tries to consume the tail of a tmux extended-keys rewritten
+// String Terminator after ESC [. When it matches, matched is true. Otherwise
+// it returns any non-matching bytes already consumed, leaving a mismatching
+// ESC unread so a following terminator is not skipped. ok is false only on a
+// read error.
+func readRewrittenST(br *bufio.Reader) (matched bool, consumed []byte, ok bool) {
+	var seq [len(rewrittenSTXTerm)]byte
+	n := 0
+	for {
+		c, err := br.ReadByte()
+		if err != nil {
+			return false, nil, false
+		}
+		seq[n] = c
+		n++
+		s := string(seq[:n])
+		if s == rewrittenSTXTerm || s == rewrittenSTCSIu {
+			return true, nil, true
+		}
+		if !strings.HasPrefix(rewrittenSTXTerm, s) && !strings.HasPrefix(rewrittenSTCSIu, s) {
+			if c == keyEsc {
+				_ = br.UnreadByte()
+				n--
+			}
+			return false, seq[:n], true
+		}
+	}
+}
+
+// readAPCBody reads an APC body up to its String Terminator (ESC backslash, or
+// its tmux extended-keys rewrite) and returns the bytes between the introducer
+// and the terminator. ok is false on a read error or an over-long body, and the
+// event is dropped.
 func readAPCBody(br *bufio.Reader) ([]byte, bool) {
 	var body []byte
 	for len(body) <= maxAPCBody {
@@ -848,6 +923,23 @@ func readAPCBody(br *bufio.Reader) ([]byte, bool) {
 		if n == '\\' {
 			return body, true
 		}
+		if n == '[' {
+			matched, consumed, ok := readRewrittenST(br)
+			if !ok {
+				return nil, false
+			}
+			if matched {
+				return body, true
+			}
+			body = append(body, c, n)
+			body = append(body, consumed...)
+			continue
+		}
+		if n == keyEsc {
+			_ = br.UnreadByte()
+			body = append(body, c)
+			continue
+		}
 		body = append(body, c, n)
 	}
 	// Over-long body: drain to the terminator without buffering, so the
@@ -857,9 +949,10 @@ func readAPCBody(br *bufio.Reader) ([]byte, bool) {
 }
 
 // drainToTerminator consumes bytes without buffering until the sequence's
-// terminator: the String Terminator (ESC backslash), and BEL too when
-// allowBEL is set (an OSC accepts both). The caller drops the event whole,
-// so an over-long sequence costs bounded memory.
+// terminator: the String Terminator (ESC backslash, plus its tmux extended-keys
+// rewrite when allowBEL is false), and BEL when allowBEL is set (an OSC accepts
+// BEL or standard ST). The caller drops the event whole, so an over-long
+// sequence costs bounded memory.
 func drainToTerminator(br *bufio.Reader, allowBEL bool) {
 	esc := false
 	for {
@@ -869,6 +962,14 @@ func drainToTerminator(br *bufio.Reader, allowBEL bool) {
 		}
 		if esc && c == '\\' {
 			return
+		}
+		if !allowBEL && esc && c == '[' {
+			matched, _, ok := readRewrittenST(br)
+			if !ok || matched {
+				return
+			}
+			esc = false
+			continue
 		}
 		if allowBEL && c == '\x07' {
 			return

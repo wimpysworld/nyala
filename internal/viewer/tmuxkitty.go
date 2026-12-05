@@ -6,10 +6,12 @@ import (
 	"strings"
 )
 
-// configureTmuxKitty accepts a user's assertion that the outer terminal can
-// display Kitty placeholders. tmux does not relay replies to wrapped Kitty
-// probes, so a normal terminal handshake cannot establish this capability.
-func configureTmuxKitty(st *State, session tmuxSession, verified bool, termID string, realGeometry bool, transportFlag string) bool {
+// configureTmuxKitty verifies the static tmux eligibility gates for Kitty
+// passthrough and runs the wrapped direct probe. When the probe succeeds it
+// enables tmux Kitty immediately; when an eligible pane goes unanswered (for
+// example because it started unfocused) it arms tmuxKittyProbePending for one
+// focus-in retry.
+func configureTmuxKitty(st *State, session tmuxSession, verified bool, termID string, realGeometry bool, transportFlag string, probe func() bool) bool {
 	if os.Getenv("NYALA_TMUX_KITTY") != "1" || !verified || !realGeometry ||
 		transportFlag == string(KittyTransportSHM) || !tmuxSixelSupported(termID) ||
 		!tmuxKittyGridFits(st.Cols, engineRows(st.Rows)) {
@@ -29,9 +31,13 @@ func configureTmuxKitty(st *State, session tmuxSession, verified bool, termID st
 	if err != nil || parseErr != nil || bytes < 8192 {
 		return false
 	}
-	st.kittyTmux = true
-	st.kittyTransport = KittyTransportDirect
-	return true
+	if probe != nil && probe() {
+		st.kittyTmux = true
+		st.kittyTransport = KittyTransportDirect
+		return true
+	}
+	st.tmuxKittyProbePending = true
+	return false
 }
 
 func tmuxKittyClientOK(session tmuxSession, environ []string) bool {

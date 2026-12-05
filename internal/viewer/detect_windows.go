@@ -13,6 +13,12 @@ import (
 // WaitForSingleObject bounds each wait, so a terminal that never answers cannot
 // hold the read past the deadline.
 func readUntilDA1(fd int) []byte {
+	return readUntil(fd, hasDA1Terminator)
+}
+
+// readUntil reads bytes from the console input handle until stop reports that
+// the expected reply is complete or the cumulative probeTimeout deadline passes.
+func readUntil(fd int, stop func([]byte) bool) []byte {
 	if fd < 0 {
 		return nil
 	}
@@ -36,7 +42,7 @@ func readUntilDA1(fd int) []byte {
 		rerr := windows.ReadFile(h, chunk, &rn, nil)
 		if rn > 0 {
 			buf = append(buf, chunk[:rn]...)
-			if hasDA1Terminator(buf) {
+			if stop(buf) {
 				return buf
 			}
 		}

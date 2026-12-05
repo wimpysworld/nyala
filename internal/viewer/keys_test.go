@@ -51,6 +51,43 @@ func TestReadKeysAcrossReadBoundaries(t *testing.T) {
 	}
 }
 
+// TestReadKeysTmuxExtendedKeysAPCAndFocus catches dropped Kitty probe replies,
+// leaked reply bytes under tmux extended-keys, missed CSI I focus-in events,
+// and swallowed typing after a standalone Alt+_ chord.
+func TestReadKeysTmuxExtendedKeysAPCAndFocus(t *testing.T) {
+	cases := []struct {
+		name string
+		data string
+		want []keyEvent
+	}{
+		{"APC with xterm ST", "\x1b_Gi=31;OK\x1b[27;3;92~", []keyEvent{{apc: "i=31;OK"}}},
+		{"APC with csi-u ST", "\x1b_Gi=31;OK\x1b[92;3u", []keyEvent{{apc: "i=31;OK"}}},
+		{"APC xterm introducer and ST", "\x1b[27;3;95~Gi=31;OK\x1b[27;3;92~", []keyEvent{{apc: "i=31;OK"}}},
+		{"APC csi-u introducer and ST", "\x1b[95;3uGi=31;OK\x1b[92;3u", []keyEvent{{apc: "i=31;OK"}}},
+		{"APC xterm introducer standard ST", "\x1b[27;3;95~Gi=31;OK\x1b\\", []keyEvent{{apc: "i=31;OK"}}},
+		{"focus-in CSI I", "\x1b[I", []keyEvent{{focusIn: true}}},
+		{"focus-out CSI O dropped", "\x1b[O", nil},
+		{"Alt+_ xterm followed by text", "\x1b[27;3;95~Go", []keyEvent{{b: 'G'}, {b: 'o'}}},
+		{"Alt+_ csi-u followed by Git", "\x1b[95;3uGit", []keyEvent{{b: 'G'}, {b: 'i'}, {b: 't'}}},
+	}
+	for _, tc := range cases {
+		for split := 1; split < len(tc.data); split++ {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, split), func(t *testing.T) {
+				r := io.MultiReader(strings.NewReader(tc.data[:split]), strings.NewReader(tc.data[split:]+"x"))
+				events, _ := readKeys(newKeyDecoder(r, nil), t.Context().Done())
+				want := append(append([]keyEvent(nil), tc.want...), keyEvent{b: 'x'})
+				var got []keyEvent
+				for event := range events {
+					got = append(got, event)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("events after split in %q: got %+v, want %+v", tc.data, got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestReadKeysEscapeAtBufferEnd(t *testing.T) {
 	d := newKeyDecoder(strings.NewReader(""), nil)
 	plain := d.Size() - 1
@@ -721,6 +758,7 @@ func TestNextEventOSCBodyBounded(t *testing.T) {
 		in   string
 	}{
 		{"osc bel", "\x1b]11;" + long + "\x07" + "\x1b[A"},
+		{"osc bel after csi prefix", "\x1b]11;" + long + "\x1b[27\x07" + "\x1b[A"},
 		{"osc st", "\x1b]11;" + long + "\x1b\\" + "\x1b[A"},
 		{"dcs st", "\x1bP1$r" + long + "\x1b\\" + "\x1b[A"},
 	}
