@@ -4,6 +4,7 @@ package viewer
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"math"
@@ -26,6 +28,7 @@ import (
 	"github.com/wimpysworld/nyala/internal/blockinterop"
 	"github.com/wimpysworld/nyala/internal/cellraster"
 	"github.com/wimpysworld/nyala/internal/engine"
+	"github.com/wimpysworld/nyala/internal/iterm2interop"
 	"github.com/wimpysworld/nyala/internal/kittyinterop"
 	"github.com/wimpysworld/nyala/internal/metrics"
 	"github.com/wimpysworld/nyala/internal/render"
@@ -80,6 +83,8 @@ type cdpInteropResult struct {
 	CellModelExact        bool     `json:"cell_model_exact,omitempty"`
 	ExactPixels           bool     `json:"exact_pixels,omitempty"`
 	PNGPayloadExact       bool     `json:"png_payload_exact,omitempty"`
+	PayloadExact          bool     `json:"payload_exact,omitempty"`
+	PayloadFormat         string   `json:"payload_format,omitempty"`
 	DecoderMaxRGBDelta    int      `json:"decoder_max_rgb_delta,omitempty"`
 	GoDecoderPSNR         float64  `json:"go_decoder_psnr,omitempty"`
 	GoDecoderSSIM         float64  `json:"go_decoder_ssim,omitempty"`
@@ -198,6 +203,8 @@ func TestCDPInteropMatrix(t *testing.T) {
 		{fixture: "layout-13-linuxmatters", backend: "block", visible: "Linux Matters"},
 		{fixture: "layout-06-overlap-abspos", backend: "kitty", visible: "Offset label"},
 		{fixture: "layout-13-linuxmatters", backend: "kitty", visible: "DOSing about"},
+		{fixture: "layout-06-overlap-abspos", backend: "iterm2", visible: "Offset label"},
+		{fixture: "layout-13-linuxmatters", backend: "iterm2", visible: "DOSing about"},
 		{fixture: "layout-06-overlap-abspos", backend: "sixel", visible: "Offset label"},
 		{fixture: "layout-13-linuxmatters", backend: "sixel", visible: "DOSing about"},
 	}
@@ -654,6 +661,8 @@ func runCDPInteropCase(tc cdpInteropCase, caseDir string, result *cdpInteropResu
 		return runCDPInteropBlock(state, frames, tc, caseDir, result, &terminal)
 	case "kitty":
 		return runCDPInteropKitty(state, frame, source, sourcePNG, caseDir, result, &terminal)
+	case "iterm2":
+		return runCDPInteropITerm2(state, frame, source, sourcePNG, caseDir, result, &terminal)
 	case "sixel":
 		sixel2png, err := exec.LookPath("sixel2png")
 		if err != nil {
@@ -736,7 +745,7 @@ func describeCDPInteropFrame(frame render.Frame) string {
 	if frame.Img != nil {
 		return fmt.Sprintf("image %v with %d text runs", frame.Img.Bounds(), len(frame.Text))
 	}
-	return fmt.Sprintf("encoded PNG bytes %d with %d text runs", len(frame.EncodedPNG), len(frame.Text))
+	return fmt.Sprintf("encoded payload bytes %d with %d text runs", len(frame.EncodedPNG), len(frame.Text))
 }
 
 func validCDPInteropFrame(frame render.Frame, backend string) bool {
@@ -871,6 +880,46 @@ func runCDPInteropKitty(state State, frame render.Frame, source *image.RGBA, sou
 	return nil
 }
 
+func runCDPInteropITerm2(state State, frame render.Frame, source *image.RGBA, sourcePayload []byte, caseDir string, result *cdpInteropResult, terminal *bytes.Buffer) error {
+	if err := state.RenderStreamFrame(frame, terminal); err != nil {
+		return fmt.Errorf("render iTerm2 frame: %w", err)
+	}
+	decoded, err := iterm2interop.Decode(terminal.Bytes())
+	if err != nil {
+		return fmt.Errorf("decode iTerm2 terminal stream: %w", err)
+	}
+	if len(decoded.Placements) != 1 || decoded.Visible == nil {
+		return fmt.Errorf("iTerm2 stream produced %d placements (visible=%t), want one visible placement", len(decoded.Placements), decoded.Visible != nil)
+	}
+	placement := decoded.Visible
+	if placement.Row != 1 || placement.Col != 1 {
+		return fmt.Errorf("iTerm2 placement landed at (%d,%d), want (1,1)", placement.Row, placement.Col)
+	}
+	if placement.Cols != cdpInteropCols || placement.Rows != cdpInteropRows {
+		return fmt.Errorf("iTerm2 placement size = %dx%d cells, want %dx%d", placement.Cols, placement.Rows, cdpInteropCols, cdpInteropRows)
+	}
+	if !placement.Inline || placement.PreserveAspectRatio {
+		return fmt.Errorf("iTerm2 placement inline=%t preserveAspectRatio=%t, want inline=true preserveAspectRatio=false", placement.Inline, placement.PreserveAspectRatio)
+	}
+	if placement.DeclaredSize != len(placement.Payload) {
+		return fmt.Errorf("iTerm2 declared size = %d, want payload length %d", placement.DeclaredSize, len(placement.Payload))
+	}
+	if placement.Format != "jpeg" {
+		return fmt.Errorf("iTerm2 payload format = %q, want %q", placement.Format, "jpeg")
+	}
+	if err := writeCDPInteropPNG(filepath.Join(caseDir, "decoded-terminal.png"), placement.Image); err != nil {
+		return err
+	}
+	result.DecodedWidth, result.DecodedHeight = placement.Width, placement.Height
+	result.PayloadFormat = placement.Format
+	result.PayloadExact = bytes.Equal(placement.Payload, sourcePayload)
+	result.ExactPixels = equalCDPInteropImages(placement.Image, source)
+	if !result.PayloadExact || !result.ExactPixels {
+		return errors.New("iTerm2 payload or decoded pixels differ from the retained CDP JPEG")
+	}
+	return nil
+}
+
 func runCDPInteropSixel(state State, frame render.Frame, source *image.RGBA, sixel2png, caseDir string, result *cdpInteropResult, terminal *bytes.Buffer) error {
 	if err := state.RenderStreamFrame(frame, terminal); err != nil {
 		return fmt.Errorf("render Sixel frame: %w", err)
@@ -921,9 +970,17 @@ func materialiseCDPInteropFrame(frame render.Frame) (*image.RGBA, []byte, error)
 		if err != nil {
 			return nil, nil, fmt.Errorf("decode retained CDP base64: %w", err)
 		}
-		decoded, err := png.Decode(bytes.NewReader(raw))
+		// Decode explicitly with stdlib decoders rather than image.Decode:
+		// viewer.go imports jpegn, which registers a JPEG format decoder whose
+		// rounding differs from stdlib image/jpeg used by iterm2interop.
+		var decoded image.Image
+		if bytes.HasPrefix(raw, jpegSOI) {
+			decoded, err = jpeg.Decode(bytes.NewReader(raw))
+		} else {
+			decoded, err = png.Decode(bytes.NewReader(raw))
+		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("decode retained CDP PNG: %w", err)
+			return nil, nil, fmt.Errorf("decode retained CDP image: %w", err)
 		}
 		return opaqueCDPInteropRGBA(decoded), raw, nil
 	}
@@ -960,7 +1017,7 @@ func decodeCDPInteropLibsixel(tool string, payload []byte) (*image.RGBA, error) 
 	if err := os.WriteFile(input, payload, 0o600); err != nil {
 		return nil, err
 	}
-	if combined, err := exec.Command(tool, "-i", input, "-o", output).CombinedOutput(); err != nil {
+	if combined, err := exec.CommandContext(context.Background(), tool, "-i", input, "-o", output).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("sixel2png: %w: %s", err, combined)
 	}
 	f, err := os.Open(output)
@@ -1043,6 +1100,8 @@ func cdpInteropBackend(name string) Backend {
 	switch name {
 	case "kitty":
 		return BackendKitty
+	case "iterm2":
+		return BackendITerm2
 	case "sixel":
 		return BackendSixel
 	default:

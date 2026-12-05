@@ -42,10 +42,10 @@ The `.envrc` file watches `nix/`, `nix/hooks/`, and their Nix files before `use 
 just diagnostics
 ```
 
-`just diagnostics` runs the browser-free image-quality harness, independent Block, Kitty, and Sixel protocol checks, and Chromium-fed corpus placement, paint, and scroll checks. It writes gitignored evidence to `testdata/diagnostics/` and exits non-zero when a required leg fails.
+`just diagnostics` runs the browser-free image-quality harness, independent Block, Kitty, iTerm2, and Sixel protocol checks, and Chromium-fed corpus placement, paint, and scroll checks. It writes gitignored evidence to `testdata/diagnostics/` and exits non-zero when a required leg fails.
 
 > [!TIP]
-> `just diagnostics` is the single correctness gate. The four `*-interop` recipes below are development selectors for working on one leg. They do not replace it.
+> `just diagnostics` is the single correctness gate. The five `*-interop` recipes below are development selectors for working on one leg. They do not replace it.
 
 ### Interop selectors
 
@@ -53,8 +53,9 @@ just diagnostics
 |---|---|
 | `just block-interop` | Two frames through the production Block compose and live cell-diff encoder. An independent VT emulator decodes the CUP, SGR, and UTF-8 byte stream, then its final cell model is compared with the grid the compose seam returned. |
 | `just kitty-interop` | PNG and RGB frames through the production viewer and Kitty encoder, read back by an offline terminal model: control fields, 4096-byte chunk ordering and continuation, base64 reconstruction, PNG and zlib decoding, dimensions, exact pixels, double-buffer image IDs, and replacement deletes. |
+| `just iterm2-interop` | PNG and JPEG q90 frames through the production viewer and iTerm2 OSC 1337 encoder, read back by an offline terminal model: cursor re-anchoring, inline image parameters, BEL termination, strict base64 reconstruction, exact payload passthrough, decoded pixels, multi-frame replacement, and bottom bar preservation. |
 | `just sixel-interop` | Nyala's complete production DCS output decoded by both go-sixel and libsixel's `sixel2png`, compared on dimensions and pixels. The flake exposes this gate for every supported system. Libsixel is a test tool only, not part of Nyala's package or runtime closure. |
-| `just cdp-interop` | Representative local HTML fixtures loaded in Chromium. Settled production frames go through Block, Kitty, and Sixel, and the independently decoded terminal output is checked. Evidence lands in `testdata/diagnostics/cdp-interop/`. No timing assertions. |
+| `just cdp-interop` | Representative local HTML fixtures loaded in Chromium. Settled production frames go through Block, Kitty, iTerm2, and Sixel, and the independently decoded terminal output is checked. Evidence lands in `testdata/diagnostics/cdp-interop/`. No timing assertions. |
 
 ### Physical terminal caveat
 

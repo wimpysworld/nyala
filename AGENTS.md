@@ -41,11 +41,12 @@ then `NYALA_BROWSER`, `CHROME_PATH`, and `PATH`.
   `NYALA_DEBUG_TIMING=1`. It requires a TTY.
 - `just test` runs full standalone vet, then the normal test suite once with console coverage.
 - `just diagnostics` is the single correctness workflow. It runs the
-  browser-free harness, independent Block, Kitty, and Sixel protocol checks,
-  and Chromium-fed corpus placement, paint, and scroll checks. Evidence goes to
-  gitignored `testdata/diagnostics/`.
-- `just block-interop`, `just kitty-interop`, `just sixel-interop`, and
-  `just cdp-interop` are focused development selectors, not replacement gates.
+  browser-free harness, independent Block, Kitty, iTerm2, and Sixel protocol
+  checks, and Chromium-fed corpus placement, paint, and scroll checks. Evidence
+  goes to gitignored `testdata/diagnostics/`.
+- `just block-interop`, `just kitty-interop`, `just iterm2-interop`,
+  `just sixel-interop`, and `just cdp-interop` are focused development
+  selectors, not replacement gates.
 - `just live` runs the live Chromium integration tests.
 - `just update-golden` regenerates committed bitmap and overlay goldens.
 - `just genruns` rewrites only the foreground colours in
@@ -99,7 +100,7 @@ Never set `FENCE_SANDBOX` by hand.
   decode. On the frame hot path, decode through the pooled wrapper in
   `internal/engine`. The standard library `encoding/base64` is acceptable
   only in the test-support decoders (`internal/kittyinterop`,
-  `internal/renderdecode`).
+  `internal/iterm2interop`, `internal/renderdecode`).
 - Keep `internal/ocr` pure Go and cgo-free.
 - Use epsilon comparisons for floating-point image metrics. amd64 and arm64 can
   differ below 1e-12 because arm64 contracts operations to FMA.

@@ -259,6 +259,8 @@ jobs:
             go test -count=1 -tags blockinterop ./internal/viewer/ -run '^TestBlockTerminalRoundTrip$'
           run_leg 'Kitty protocol interop' \
             go test -count=1 -tags kittyinterop ./internal/viewer/ -run '^TestKittyTerminalRoundTrip$'
+          run_leg 'iTerm2 protocol interop' \
+            go test -count=1 -tags iterm2interop ./internal/viewer/ -run '^TestITerm2TerminalRoundTrip$'
           exit "${fail}"
 
   build:
