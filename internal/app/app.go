@@ -74,6 +74,16 @@ type CLI struct {
 	// --profile, because validateLaunchMode checks the flag here in app.
 	RemoteDebuggingURL string `help:"Attach to a running Chromium at http://host:port or ws://host:port/devtools/browser/<id> instead of launching one. Excludes --browser, --profile, --private, and --ssh." name:"remote-debugging-url" env:"NYALA_REMOTE_DEBUGGING_URL"`
 
+	// Target attaches to an existing page target ID in the shared persistent
+	// profile instead of opening a URL. It excludes <url>, --private, --ssh,
+	// --remote-debugging-url, and targets.
+	Target string `help:"Attach to an existing page target ID in the shared persistent profile instead of opening a URL. Excludes <url>, --private, --ssh, --remote-debugging-url, and targets." name:"target"`
+
+	// MuxTabs enables bare-CLI multiplexer hand-off for non-popup new tabs and
+	// user-triggered detach (Alt+D) on a shared persistent profile, falling back
+	// to Layer 1 in-Nyala tabs when unavailable.
+	MuxTabs bool `help:"Hand off new tabs to the host terminal multiplexer (Herdr, tmux, or Zellij) on a shared persistent profile, falling back to in-Nyala tabs." name:"mux-tabs" env:"NYALA_MUX_TABS"`
+
 	// DisableFrameRateLimit removes Chromium's browser frame-rate limit. It does
 	// not control terminal or display synchronisation.
 	DisableFrameRateLimit bool `help:"Disable Chromium's browser frame-rate limit." name:"disable-frame-rate-limit"`
@@ -90,6 +100,46 @@ type CLI struct {
 	Open OpenCmd `arg:"" name:"url" help:"URL to open."`
 }
 
+// HelpPrinter prints kong help while omitting hidden positional arguments.
+// Kong's default Node.Summary and positional-argument table ignore hidden:""
+// on positional fields, so filtering them before delegating keeps --help
+// showing only <url> while ExtraURLs still catches multiple URL arguments.
+func HelpPrinter(options kong.HelpOptions, ctx *kong.Context) error {
+	type savedPositionals struct {
+		node *kong.Node
+		pos  []*kong.Positional
+	}
+	var restore []savedPositionals
+	_ = kong.Visit(ctx.Model.Node, func(n kong.Visitable, next kong.Next) error {
+		if node, ok := n.(*kong.Node); ok && len(node.Positional) > 0 {
+			visible := make([]*kong.Positional, 0, len(node.Positional))
+			for _, arg := range node.Positional {
+				if !arg.Tag.Hidden {
+					visible = append(visible, arg)
+				}
+			}
+			if len(visible) != len(node.Positional) {
+				restore = append(restore, savedPositionals{node: node, pos: node.Positional})
+				node.Positional = visible
+			}
+		}
+		return next(nil)
+	})
+	defer func() {
+		for _, s := range restore {
+			s.node.Positional = s.pos
+		}
+	}()
+	return kong.DefaultHelpPrinter(options, ctx)
+}
+
+// Run dispatches the parsed CLI on the given tty. Defining Run on *CLI also
+// tells kong that root invocations without a subcommand or positional <url>
+// (such as --target <id>) may run directly and proceed to AfterApply.
+func (c *CLI) Run(version string, tty *os.File) error {
+	return Run(*c, version, tty)
+}
+
 // TargetsCmd holds the flags for the read-only targets subcommand.
 type TargetsCmd struct {
 	// JSON outputs live target metadata as machine-readable JSON.
@@ -100,10 +150,12 @@ type TargetsCmd struct {
 type OpenCmd struct {
 	// URL is the page or local file to open. An existing local path resolves to
 	// an absolute file:// URL, a bare host gains an https:// scheme, http,
-	// https, and file schemes are accepted, and others are rejected.
-	URL string `arg:"" help:"URL to open."`
+	// https, and file schemes are accepted, and others are rejected. It is
+	// optional in Kong so --target <id> can attach without a URL; AfterApply and
+	// Run require exactly one of <url> or --target <id>.
+	URL string `arg:"" optional:"" help:"URL to open."`
 
-	// ExtraURLs captures any trailing positional arguments so Validate and Run
+	// ExtraURLs captures any trailing positional arguments so AfterApply and Run
 	// can reject multiple URL arguments with a clear single-URL error while
 	// keeping --help showing only <url>.
 	ExtraURLs []string `arg:"" optional:"" hidden:""`
@@ -135,17 +187,19 @@ func (c *ColorFlag) UnmarshalText(text []byte) error {
 // executable or profile. version is the build version main plumbs through for
 // the viewer's About line.
 func Run(cli CLI, version string, tty *os.File) error {
-	if err := validateExtraURLs(cli.Open); err != nil {
+	if err := validateOpen(cli); err != nil {
 		return err
 	}
-	if err := validateLaunchMode(cli); err != nil {
-		return err
-	}
-	target, err := normaliseURL(cli.Open.URL)
-	if err != nil {
-		return err
+	var targetURL string
+	if cli.Target == "" {
+		var err error
+		targetURL, err = normaliseURL(cli.Open.URL)
+		if err != nil {
+			return err
+		}
 	}
 	chromium := engine.New(cli.Browser)
+	sharedProfile := false
 	switch {
 	case cli.RemoteDebuggingURL != "":
 		chromium.SetRemoteDebuggingURL(cli.RemoteDebuggingURL)
@@ -158,6 +212,25 @@ func Run(cli CLI, version string, tty *os.File) error {
 	case !cli.Private:
 		if err := chromium.SetProfileDir(cli.Profile); err != nil {
 			return err
+		}
+		sharedProfile = true
+	}
+	if cli.Target != "" {
+		chromium.SetAttachTargetID(cli.Target)
+	}
+	var muxHandoff *viewer.MuxHandoff
+	if cli.MuxTabs && sharedProfile {
+		h := viewer.NewMuxHandoff(viewer.MuxHandoffConfig{
+			PropagatedFlags: propagatedMuxFlags(cli),
+		})
+		if h.Available() {
+			muxHandoff = h
+			chromium.SetNewTargetHandler(func(targetID string, canAccessOpener bool) bool {
+				if canAccessOpener {
+					return false
+				}
+				return h.OpenTarget(targetID) == nil
+			})
 		}
 	}
 	var (
@@ -182,8 +255,36 @@ func Run(cli CLI, version string, tty *os.File) error {
 		onClose = tunnel.Close
 	}
 	chromium.SetDisableFrameRateLimit(cli.DisableFrameRateLimit)
-	eng := engineAdapter{ChromiumEngine: chromium, onClose: onClose}
-	return viewer.StreamWithFatalSignals(eng, target, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version, fatal)
+	eng := engineAdapter{ChromiumEngine: chromium, onClose: onClose, muxHandoff: muxHandoff}
+	return viewer.StreamWithFatalSignals(eng, targetURL, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version, fatal)
+}
+
+// propagatedMuxFlags builds the explicit, non-default CLI flags forwarded to
+// child Nyala processes spawned via multiplexer tab hand-off.
+func propagatedMuxFlags(cli CLI) []string {
+	var flags []string
+	if cli.Profile != "" {
+		flags = append(flags, "--profile", cli.Profile)
+	}
+	if cli.Browser != "" {
+		flags = append(flags, "--browser", cli.Browser)
+	}
+	if cli.Backend != "" && cli.Backend != "auto" {
+		flags = append(flags, "--backend", cli.Backend)
+	}
+	if cli.Blocks != "" && cli.Blocks != "auto" {
+		flags = append(flags, "--blocks", cli.Blocks)
+	}
+	if cli.Color != "" && cli.Color != "auto" {
+		flags = append(flags, "--color", string(cli.Color))
+	}
+	if cli.KittyTransport != "" && cli.KittyTransport != "auto" {
+		flags = append(flags, "--kitty-transport", cli.KittyTransport)
+	}
+	if cli.MuxTabs {
+		flags = append(flags, "--mux-tabs")
+	}
+	return flags
 }
 
 // watchStartupSignal bridges fatal signals into a context for pre-viewer
@@ -295,7 +396,25 @@ func sanitiseTerminalText(s string) string {
 // through.
 type engineAdapter struct {
 	*engine.ChromiumEngine
-	onClose func() error
+	onClose    func() error
+	muxHandoff *viewer.MuxHandoff
+}
+
+// CanDetachTab reports whether multiplexer tab hand-off is configured and
+// available for this session.
+func (a engineAdapter) CanDetachTab() bool {
+	return a.muxHandoff != nil && a.muxHandoff.Available()
+}
+
+// DetachTab hands the active owned tab off to the configured host terminal
+// multiplexer without closing its Chromium target.
+func (a engineAdapter) DetachTab() bool {
+	if a.ChromiumEngine == nil || a.muxHandoff == nil || !a.muxHandoff.Available() {
+		return false
+	}
+	return a.ChromiumEngine.DetachTab(func(targetID string) bool {
+		return a.muxHandoff.OpenTarget(targetID) == nil
+	})
 }
 
 // Close tears down the Chromium engine and then runs any post-close teardown
@@ -417,25 +536,16 @@ func mouseButton(b viewer.MouseButton) engine.MouseButton {
 	}
 }
 
-// AfterApply is kong's post-apply hook, so conflicting launch flags fail at
-// parse time when opening a page while allowing the targets subcommand to run
-// even when NYALA_REMOTE_DEBUGGING_URL is set in the environment and rejecting
-// --private on targets.
+// AfterApply is kong's post-apply hook, so conflicting launch flags, invalid
+// URLs, and invalid --target combinations fail at parse time when opening or
+// attaching while allowing the targets subcommand to run even when
+// NYALA_REMOTE_DEBUGGING_URL or NYALA_MUX_TABS is set in the environment and
+// rejecting incompatible flags on targets.
 func (c *CLI) AfterApply(ctx *kong.Context) error {
 	if ctx.Command() == "targets" {
 		return validateTargetsMode(*c)
 	}
-	return validateLaunchMode(*c)
-}
-
-// Validate is kong's post-parse hook for opening a page, so extra URL arguments
-// and invalid URLs fail at parse time before Run or terminal setup.
-func (o *OpenCmd) Validate() error {
-	if err := validateExtraURLs(*o); err != nil {
-		return err
-	}
-	_, err := normaliseURL(o.URL)
-	return err
+	return validateOpen(*c)
 }
 
 func validateExtraURLs(open OpenCmd) error {
@@ -445,15 +555,72 @@ func validateExtraURLs(open OpenCmd) error {
 	return nil
 }
 
-// validateTargetsMode rejects --private and --ssh on the targets subcommand:
-// disposable profiles are excluded from persistent-profile discovery, and
-// host-scoped SSH profiles are inspected by passing --profile explicitly.
+// maxTargetIDLen caps --target values to a safe CDP target identifier bound.
+const maxTargetIDLen = 128
+
+// validateTargetID checks that id contains only safe ASCII CDP target ID
+// characters (letters, digits, hyphens, and underscores) within maxTargetIDLen.
+func validateTargetID(id string) error {
+	if len(id) == 0 || len(id) > maxTargetIDLen {
+		return fmt.Errorf("invalid --target %q: target ID must be 1 to %d ASCII letters, digits, hyphens, or underscores", id, maxTargetIDLen)
+	}
+	for i := range len(id) {
+		c := id[i]
+		ok := (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '_' || c == '-'
+		if !ok {
+			return fmt.Errorf("invalid --target %q: target ID must be 1 to %d ASCII letters, digits, hyphens, or underscores", id, maxTargetIDLen)
+		}
+	}
+	return nil
+}
+
+// validateOpen requires exactly one of positional <url> or --target <id>,
+// validates target-attach exclusions and characters, and checks URL syntax and
+// launch-mode flags.
+func validateOpen(cli CLI) error {
+	if cli.Target != "" {
+		if cli.Open.URL != "" || len(cli.Open.ExtraURLs) > 0 {
+			return errors.New("--target cannot be combined with a positional <url>")
+		}
+		if cli.Private {
+			return errors.New("--target cannot be combined with --private: --target attaches to a shared persistent profile")
+		}
+		if cli.SSH != "" {
+			return errors.New("--target cannot be combined with --ssh: --ssh uses an exclusive browser profile")
+		}
+		if cli.RemoteDebuggingURL != "" {
+			return errors.New("--target cannot be combined with --remote-debugging-url: --target attaches to the shared managed profile")
+		}
+		return validateTargetID(cli.Target)
+	}
+	if cli.Open.URL == "" {
+		return errors.New("expected a <url> argument or --target <id>")
+	}
+	if err := validateExtraURLs(cli.Open); err != nil {
+		return err
+	}
+	if err := validateLaunchMode(cli); err != nil {
+		return err
+	}
+	_, err := normaliseURL(cli.Open.URL)
+	return err
+}
+
+// validateTargetsMode rejects --private, --ssh, and --target on the targets
+// subcommand. It ignores --mux-tabs and NYALA_MUX_TABS so ambient viewer
+// environment variables do not break target discovery.
 func validateTargetsMode(cli CLI) error {
 	if cli.Private {
 		return errors.New("targets cannot be combined with --private: disposable profiles are excluded")
 	}
 	if cli.SSH != "" {
 		return errors.New("targets cannot be combined with --ssh: pass --profile to inspect a host-scoped SSH profile")
+	}
+	if cli.Target != "" {
+		return errors.New("targets cannot be combined with --target: targets lists live page targets without attaching")
 	}
 	return nil
 }

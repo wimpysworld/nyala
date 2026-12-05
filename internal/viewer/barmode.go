@@ -56,7 +56,7 @@ const (
 // Copy is here as well as on Alt+W because the chord is the one page action a
 // reader cannot discover from the row. Opening the menu never touches the page,
 // so the selection the command copies is still there when it runs.
-func barCommands(fpsShown, hasTabs bool, tabCount int) []barCommand {
+func barCommands(fpsShown, hasTabs bool, tabCount int, canDetach bool) []barCommand {
 	fps := barCommandShowFPS
 	if fpsShown {
 		fps = barCommandHideFPS
@@ -71,22 +71,26 @@ func barCommands(fpsShown, hasTabs bool, tabCount int) []barCommand {
 			run:  func(s *streamSession) bool { s.leaveMode(); s.newTab(); return false },
 		})
 		if tabCount > 1 {
-			cmds = append(cmds,
-				barCommand{
-					name: "Next Tab",
-					run:  func(s *streamSession) bool { s.leaveMode(); s.switchTab(1); return false },
+			cmds = append(cmds, barCommand{
+				name: "Next Tab",
+				run:  func(s *streamSession) bool { s.leaveMode(); s.switchTab(1); return false },
+			})
+			if canDetach {
+				cmds = append(cmds, barCommand{
+					name: "Detach Tab",
+					run:  func(s *streamSession) bool { s.leaveMode(); s.detachTab(); return false },
+				})
+			}
+			cmds = append(cmds, barCommand{
+				name: "Close Tab",
+				run: func(s *streamSession) bool {
+					if s.closeTab() {
+						return true
+					}
+					s.leaveMode()
+					return false
 				},
-				barCommand{
-					name: "Close Tab",
-					run: func(s *streamSession) bool {
-						if s.closeTab() {
-							return true
-						}
-						s.leaveMode()
-						return false
-					},
-				},
-			)
+			})
 		}
 	}
 	cmds = append(cmds,
@@ -97,8 +101,8 @@ func barCommands(fpsShown, hasTabs bool, tabCount int) []barCommand {
 }
 
 // barCommandNames returns the registry names in menu order.
-func barCommandNames(fpsShown, hasTabs bool, tabCount int) []string {
-	cmds := barCommands(fpsShown, hasTabs, tabCount)
+func barCommandNames(fpsShown, hasTabs bool, tabCount int, canDetach bool) []string {
+	cmds := barCommands(fpsShown, hasTabs, tabCount, canDetach)
 	names := make([]string, len(cmds))
 	for i, c := range cmds {
 		names[i] = c.name
@@ -467,8 +471,8 @@ func (s *streamSession) exitBarModeIfHidden() {
 // activateMenu runs the registry command at index i and reports whether it
 // quits the session.
 func (s *streamSession) activateMenu(i int) bool {
-	hasTabs, tabCount := s.tabMenuState()
-	cmds := barCommands(s.fpsBadgeShown(), hasTabs, tabCount)
+	hasTabs, tabCount, canDetach := s.tabMenuState()
+	cmds := barCommands(s.fpsBadgeShown(), hasTabs, tabCount, canDetach)
 	if i < 0 || i >= len(cmds) {
 		return false
 	}
@@ -557,8 +561,8 @@ func (s *streamSession) handleEditKey(ev keyEvent) (quit bool) {
 // highlight with wrap, Enter activates the highlighted command, and Esc
 // closes back to chrome. Everything else except the quit keys is swallowed.
 func (s *streamSession) handleMenuKey(ev keyEvent) (quit bool) {
-	hasTabs, tabCount := s.tabMenuState()
-	n := len(barCommands(s.fpsBadgeShown(), hasTabs, tabCount))
+	hasTabs, tabCount, canDetach := s.tabMenuState()
+	n := len(barCommands(s.fpsBadgeShown(), hasTabs, tabCount, canDetach))
 	switch {
 	case ev.scroll == ScrollLeft:
 		s.menuSel = (s.menuSel + n - 1) % n
@@ -689,8 +693,8 @@ func (s *streamSession) appendBarMode(buf *bytes.Buffer) {
 		s.editPromptW, s.editFieldW, s.modeSpans = field.col-1, field.width, spans
 		fmt.Fprintf(buf, "\x1b[%d;1H%s%s\x1b[0m\x1b[%d;%dH", row, s.st.barStyle(), content, row, cursorCol)
 	case barModeMenu:
-		hasTabs, tabCount := s.tabMenuState()
-		content, spans := renderBarMenu(s.st.Cols, barCommandNames(s.fpsBadgeShown(), hasTabs, tabCount), s.menuSel)
+		hasTabs, tabCount, canDetach := s.tabMenuState()
+		content, spans := renderBarMenu(s.st.Cols, barCommandNames(s.fpsBadgeShown(), hasTabs, tabCount, canDetach), s.menuSel)
 		s.modeSpans = spans
 		if sp, ok := menuSpan(spans, s.menuSel); ok {
 			content = boldSpan(content, sp.col, sp.width)

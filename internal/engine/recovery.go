@@ -52,6 +52,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	ctx := e.ctx
 	browserCtx := e.browserCtx
 	tab0 := e.activeTabLocked()
+	attachTargetID := e.attachTargetID
 	url := e.url
 	frames := e.frames
 	closing := e.closing
@@ -186,7 +187,11 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// captive portal, a second renderer crash) would otherwise park the
 	// supervisor forever and deadlock Close on supDone.
 	navCtx, stopGuard := navGuard(ctx, crashed, closing)
-	err = e.navigateAndStartCapture(ctx, navCtx, lifecycle, url)
+	if attachTargetID != "" {
+		err = e.attachAndStartCapture(ctx, navCtx, browserCtx, tab0, lifecycle)
+	} else {
+		err = e.navigateAndStartCapture(ctx, navCtx, lifecycle, url)
+	}
 	stopGuard()
 	if err != nil {
 		// Teardown clears the load state, so record the failure after it, or
@@ -286,6 +291,48 @@ func navGuard(ctx context.Context, crashed, closing <-chan struct{}) (context.Co
 func (e *ChromiumEngine) navigateAndStartCapture(ctx, waitCtx context.Context, lifecycle *sessionLifecycle, url string) error {
 	if err := e.navigateToCommit(waitCtx, lifecycle, url); err != nil {
 		return err
+	}
+	return e.startCaptureAfterCommit(ctx, waitCtx, lifecycle)
+}
+
+// attachAndStartCapture finishes startup for a --target attach without calling
+// Page.navigate. Lifecycle listeners are already registered on tab0 before
+// enableLifecycle runs, so reading Page.getFrameTree, document.readyState, and
+// FCP state afterwards handles both already-loaded and still-loading targets
+// cleanly, then applies live Block font forcing and starts capture.
+func (e *ChromiumEngine) attachAndStartCapture(ctx, waitCtx, browserCtx context.Context, tab0 *tabEntry, lifecycle *sessionLifecycle) error {
+	if err := enableLifecycle(ctx); err != nil {
+		return fmt.Errorf("engine: enable attached target lifecycle: %w", err)
+	}
+	if tab0 != nil {
+		frameURL, docTitle, err := inspectAttachedTab(ctx, tab0)
+		if err != nil {
+			return fmt.Errorf("engine: inspect attached target: %w", err)
+		}
+		e.mu.Lock()
+		if frameURL != "" {
+			tab0.currentURL = frameURL
+			e.currentURL = frameURL
+			if tab0.launchURL == "" {
+				tab0.launchURL = frameURL
+			}
+			if e.url == "" {
+				e.url = frameURL
+			}
+		}
+		if docTitle != "" {
+			tab0.currentTitle = docTitle
+			e.currentTitle = docTitle
+		}
+		e.mu.Unlock()
+	}
+	e.syncFontForcing(ctx)
+	if tab0 != nil && browserCtx != nil && browserCtx.Err() == nil {
+		if c := chromedp.FromContext(browserCtx); c != nil && c.Browser != nil && tab0.id != "" {
+			actCtx, actCancel := context.WithTimeout(browserCtx, tabOpTimeout)
+			_ = target.ActivateTarget(tab0.id).Do(cdp.WithExecutor(actCtx, c.Browser))
+			actCancel()
+		}
 	}
 	return e.startCaptureAfterCommit(ctx, waitCtx, lifecycle)
 }
@@ -1237,6 +1284,11 @@ func (e *ChromiumEngine) supervise(crashed chan struct{}) {
 // in the right mode on the same guard fd, so it relaunches or reconnects.
 func (e *ChromiumEngine) rebuild() (chan struct{}, error) {
 	e.teardownSession()
+	// A dead browser's target ID does not survive a crash rebuild; clear it so
+	// recovery creates a fresh target and navigates to the held URL.
+	e.mu.Lock()
+	e.attachTargetID = ""
+	e.mu.Unlock()
 	if channelClosed(e.closing) {
 		return nil, context.Canceled
 	}

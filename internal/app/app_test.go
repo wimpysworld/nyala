@@ -27,6 +27,7 @@ func tryParse(args ...string) (CLI, error) {
 		&cli,
 		kong.Name("nyala"),
 		kong.Vars{"version": "test"},
+		kong.Help(HelpPrinter),
 	)
 	if err != nil {
 		return cli, err
@@ -42,6 +43,8 @@ func tryParse(args ...string) (CLI, error) {
 func isolateRemoteEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("NYALA_REMOTE_DEBUGGING_URL", "")
+	t.Setenv("NYALA_MUX_TABS", "")
+	_ = os.Unsetenv("NYALA_MUX_TABS")
 }
 
 // parse runs kong over args and fails the test if the parse errors. URL is a
@@ -597,19 +600,27 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 			&cli,
 			kong.Name("nyala"),
 			kong.Vars{"version": "test"},
+			kong.Help(HelpPrinter),
 			kong.Writers(&out, &out),
 			kong.Exit(func(int) {}),
 		)
 		if err != nil {
 			t.Fatalf("kong.New: %v", err)
 		}
-		_, _ = parser.Parse([]string{"--help"})
-		help := out.String()
-		if !strings.Contains(help, "<url>") {
-			t.Errorf("help missing <url>:\n%s", help)
-		}
-		if strings.Contains(help, "extra-urls") {
-			t.Errorf("help should hide extra-urls:\n%s", help)
+		for _, helpArgs := range [][]string{
+			{"--help"},
+			{"example.com", "--help"},
+			{"--target", "ABC123", "--help"},
+		} {
+			out.Reset()
+			_, _ = parser.Parse(helpArgs)
+			help := out.String()
+			if !strings.Contains(help, "<url>") {
+				t.Errorf("help for %v missing <url>:\n%s", helpArgs, help)
+			}
+			if strings.Contains(help, "extra-ur") || strings.Contains(help, "extra-urls") {
+				t.Errorf("help for %v leaked hidden positional arg:\n%s", helpArgs, help)
+			}
 		}
 	})
 }
@@ -1065,6 +1076,221 @@ func TestWatchStartupSignalHandoff(t *testing.T) {
 			}
 		case <-time.After(time.Second):
 			t.Fatal("fatal channel lost post-handoff signal")
+		}
+	})
+}
+
+// TestTargetAndMuxTabsFlagValidation guards the Layer 2 Kong CLI grammar and
+// validation boundaries: --target <id> parses without a positional <url>,
+// literal "open" parses as a URL rather than a reserved subcommand, missing
+// both <url> and --target is rejected, --target combined with <url>, --private,
+// --ssh, --remote-debugging-url, or targets is rejected, NYALA_MUX_TABS and
+// --mux-tabs are ignored on targets, unsafe target IDs are rejected, and
+// propagated mux flags include only explicit non-default values.
+func TestTargetAndMuxTabsFlagValidation(t *testing.T) {
+	t.Run("target_parses_without_url", func(t *testing.T) {
+		cli := parse(t, "--target", "TARGET_ID-123", "--mux-tabs")
+		if cli.Target != "TARGET_ID-123" {
+			t.Fatalf("Target = %q, want TARGET_ID-123", cli.Target)
+		}
+		if cli.Open.URL != "" {
+			t.Fatalf("Open.URL = %q, want empty", cli.Open.URL)
+		}
+		if !cli.MuxTabs {
+			t.Fatal("MuxTabs = false, want true")
+		}
+	})
+
+	t.Run("open_is_not_reserved_subcommand", func(t *testing.T) {
+		cli := parse(t, "open")
+		if cli.Open.URL != "open" {
+			t.Fatalf("Open.URL = %q, want %q", cli.Open.URL, "open")
+		}
+	})
+
+	t.Run("mux_tabs_env_parses", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		t.Setenv("NYALA_MUX_TABS", "1")
+		cli, err := tryParse("example.com")
+		if err != nil {
+			t.Fatalf("parse with NYALA_MUX_TABS=1: %v", err)
+		}
+		if !cli.MuxTabs {
+			t.Fatal("NYALA_MUX_TABS=1: MuxTabs = false, want true")
+		}
+	})
+
+	t.Run("rejects_missing_url_and_target", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		if _, err := tryParse(); err == nil {
+			t.Fatal("tryParse() with no url and no --target: want error, got nil")
+		}
+		if err := Run(CLI{}, "dev", nil); err == nil {
+			t.Fatal("Run with empty URL and Target: want error, got nil")
+		}
+	})
+
+	t.Run("rejects_target_conflicts", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		cases := []struct {
+			name string
+			args []string
+			cli  CLI
+			want string
+		}{
+			{
+				name: "with_url",
+				args: []string{"--target", "ABC123", "example.com"},
+				cli:  CLI{Target: "ABC123", Open: OpenCmd{URL: "example.com"}},
+				want: "--target",
+			},
+			{
+				name: "with_private",
+				args: []string{"--target", "ABC123", "--private"},
+				cli:  CLI{Target: "ABC123", Private: true},
+				want: "--private",
+			},
+			{
+				name: "with_ssh",
+				args: []string{"--target", "ABC123", "--ssh", "devbox"},
+				cli:  CLI{Target: "ABC123", SSH: "devbox"},
+				want: "--ssh",
+			},
+			{
+				name: "with_remote_debugging_url",
+				args: []string{"--target", "ABC123", "--remote-debugging-url", "http://127.0.0.1:9222"},
+				cli:  CLI{Target: "ABC123", RemoteDebuggingURL: "http://127.0.0.1:9222"},
+				want: "--remote-debugging-url",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := tryParse(tc.args...); err == nil {
+					t.Errorf("tryParse(%v): want error, got nil", tc.args)
+				} else if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("tryParse(%v): error = %q, want %q", tc.args, err, tc.want)
+				}
+				if err := Run(tc.cli, "dev", nil); err == nil {
+					t.Errorf("Run(%+v): want error, got nil", tc.cli)
+				} else if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("Run(%+v): error = %q, want %q", tc.cli, err, tc.want)
+				}
+			})
+		}
+
+		// Also verify NYALA_REMOTE_DEBUGGING_URL env conflict with --target.
+		t.Setenv("NYALA_REMOTE_DEBUGGING_URL", "http://127.0.0.1:9222")
+		if _, err := tryParse("--target", "ABC123"); err == nil {
+			t.Fatal("tryParse(--target with NYALA_REMOTE_DEBUGGING_URL): want error, got nil")
+		}
+	})
+
+	t.Run("rejects_target_with_targets_subcommand", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		for _, args := range [][]string{
+			{"targets", "--target", "ABC123"},
+			{"--target", "ABC123", "targets"},
+		} {
+			if _, err := tryParse(args...); err == nil {
+				t.Errorf("tryParse(%v): want error, got nil", args)
+			} else if !strings.Contains(err.Error(), "--target") {
+				t.Errorf("tryParse(%v): error = %q, want --target", args, err)
+			}
+		}
+
+		var out bytes.Buffer
+		if err := RunTargets(t.Context(), CLI{Target: "ABC123"}, &out); err == nil || !strings.Contains(err.Error(), "--target") {
+			t.Errorf("RunTargets(Target): err = %v, want --target rejection", err)
+		}
+	})
+
+	t.Run("targets_ignores_mux_tabs_env_and_flag", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		t.Setenv("NYALA_MUX_TABS", "1")
+		for _, args := range [][]string{
+			{"targets"},
+			{"targets", "--json"},
+			{"--profile", "/tmp/profile", "targets"},
+			{"targets", "--mux-tabs"},
+			{"--mux-tabs", "targets"},
+		} {
+			cli, err := tryParse(args...)
+			if err != nil {
+				t.Fatalf("tryParse(%v) with NYALA_MUX_TABS=1: %v", args, err)
+			}
+			if !cli.MuxTabs {
+				t.Errorf("tryParse(%v) with NYALA_MUX_TABS=1: MuxTabs = false, want true", args)
+			}
+		}
+
+		var out bytes.Buffer
+		profileDir := filepath.Join(t.TempDir(), "absent-profile")
+		if err := RunTargets(t.Context(), CLI{Profile: profileDir, MuxTabs: true}, &out); err != nil {
+			t.Fatalf("RunTargets(MuxTabs=true): %v", err)
+		}
+		if !strings.Contains(out.String(), "No live browser for profile") {
+			t.Errorf("RunTargets(MuxTabs=true) output = %q, want no-live-browser message", out.String())
+		}
+	})
+
+	t.Run("rejects_invalid_target_ids", func(t *testing.T) {
+		isolateRemoteEnv(t)
+		invalid := []string{
+			"bad id",
+			"bad/id",
+			"../id",
+			"id;rm",
+			"id$HOME",
+			"id'quote",
+			"id\nnewline",
+			strings.Repeat("A", maxTargetIDLen+1),
+		}
+		for _, id := range invalid {
+			if _, err := tryParse("--target=" + id); err == nil {
+				t.Errorf("tryParse(--target=%q): want error, got nil", id)
+			} else if !strings.Contains(err.Error(), "invalid --target") {
+				t.Errorf("tryParse(--target=%q): err = %q, want invalid --target", id, err)
+			}
+			if err := Run(CLI{Target: id}, "dev", nil); err == nil {
+				t.Errorf("Run(Target=%q): want error, got nil", id)
+			} else if !strings.Contains(err.Error(), "invalid --target") {
+				t.Errorf("Run(Target=%q): err = %q, want invalid --target", id, err)
+			}
+		}
+	})
+
+	t.Run("propagated_mux_flags", func(t *testing.T) {
+		defaults := CLI{
+			Color:          "auto",
+			Backend:        "auto",
+			Blocks:         "auto",
+			KittyTransport: "auto",
+			MuxTabs:        true,
+		}
+		if got := propagatedMuxFlags(defaults); strings.Join(got, " ") != "--mux-tabs" {
+			t.Fatalf("propagatedMuxFlags(defaults) = %v, want [--mux-tabs]", got)
+		}
+		explicit := CLI{
+			Profile:        "/tmp/my profile",
+			Browser:        "/usr/bin/chromium",
+			Backend:        "block",
+			Blocks:         "quadrant",
+			Color:          "256",
+			KittyTransport: "direct",
+			MuxTabs:        true,
+		}
+		want := []string{
+			"--profile", "/tmp/my profile",
+			"--browser", "/usr/bin/chromium",
+			"--backend", "block",
+			"--blocks", "quadrant",
+			"--color", "256",
+			"--kitty-transport", "direct",
+			"--mux-tabs",
+		}
+		got := propagatedMuxFlags(explicit)
+		if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+			t.Fatalf("propagatedMuxFlags(explicit) = %v, want %v", got, want)
 		}
 	})
 }
