@@ -507,7 +507,7 @@ func TestGlobalAltBindingsAcrossBarModes(t *testing.T) {
 					eng := streamTestEngine{
 						sendNav:   func(a NavAction) { navs = append(navs, a) },
 						findClear: func() { findClears++ },
-						selection: func() (string, bool) { return "selected", false },
+						selection: func() SelectionResult { return SelectionResult{Text: "selected"} },
 					}
 					st := NewState(80, 24)
 					st.SetEnabled([]Backend{BackendBlock, BackendKitty})

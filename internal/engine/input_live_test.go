@@ -736,12 +736,12 @@ func TestLiveSelectAllOverTheCopyBoundIsRefused(t *testing.T) {
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		got, over := e.Selection()
-		if over {
+		res := e.Selection()
+		if res.Over {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("selection read = %d bytes with no refusal after select-all, want the over-bound refusal", len(got))
+			t.Fatalf("selection read = %d bytes with no refusal after select-all, want the over-bound refusal", len(res.Text))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

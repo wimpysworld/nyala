@@ -468,6 +468,16 @@ func (a engineAdapter) FindState() viewer.FindState {
 	}
 }
 
+// Selection maps the engine's copy outcome to the viewer's SelectionResult.
+func (a engineAdapter) Selection() viewer.SelectionResult {
+	res := a.ChromiumEngine.Selection()
+	return viewer.SelectionResult{
+		Text:    res.Text,
+		Over:    res.Over,
+		Refused: res.Refused,
+	}
+}
+
 // SendNav maps a viewer navigation request to the engine's NavAction. The
 // engine owns the launch URL and the navigation path.
 func (a engineAdapter) SendNav(action viewer.NavAction) {

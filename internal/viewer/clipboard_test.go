@@ -11,27 +11,34 @@ import (
 	"time"
 )
 
+// clipSessionResult returns a browser-free session whose engine reports res as
+// the page copy outcome, plus the buffer standing in for the terminal.
+func clipSessionResult(t *testing.T, res SelectionResult) (*streamSession, *bytes.Buffer) {
+	t.Helper()
+	tty := &bytes.Buffer{}
+	st := NewState(80, 24)
+	s := &streamSession{
+		eng: streamTestEngine{selection: func() SelectionResult { return res }},
+		st:  &st,
+		tty: tty,
+	}
+	return s, tty
+}
+
 // clipSession returns a browser-free session whose engine reports selection as
 // the page's selected text, plus the buffer standing in for the terminal. It has
 // no key worker, so a copy reads and writes inline and the assertions read the
 // bytes the session emitted.
 func clipSession(t *testing.T, selection string) (*streamSession, *bytes.Buffer) {
 	t.Helper()
-	return clipSessionOver(t, selection, false)
+	return clipSessionResult(t, SelectionResult{Text: selection})
 }
 
 // clipSessionOver is clipSession with the over-bound flag the engine reports
 // beside the text, so a test can drive the refused-copy path as well.
 func clipSessionOver(t *testing.T, selection string, over bool) (*streamSession, *bytes.Buffer) {
 	t.Helper()
-	tty := &bytes.Buffer{}
-	st := NewState(80, 24)
-	s := &streamSession{
-		eng: streamTestEngine{selection: func() (string, bool) { return selection, over }},
-		st:  &st,
-		tty: tty,
-	}
-	return s, tty
+	return clipSessionResult(t, SelectionResult{Text: selection, Over: over})
 }
 
 // wroteClipboard reports whether buf carries an OSC 52 clipboard write.
@@ -326,15 +333,15 @@ func TestKeySenderPostsCopyOffTheInputLoop(t *testing.T) {
 	}
 }
 
-// selectionEngine reports a page selection and records forwarded keys, so a
-// worker test can order a copy against a key. over stands for a selection past
-// the copy bound, which the engine refuses rather than truncates.
+// selectionEngine reports a page copy outcome and records forwarded keys, so a
+// worker test can order a copy against a key.
 type selectionEngine struct {
 	*fakeEngine
-	mu   sync.Mutex
-	text string
-	over bool
-	keys chan string
+	mu      sync.Mutex
+	text    string
+	over    bool
+	refused bool
+	keys    chan string
 }
 
 func (e *selectionEngine) setText(text string) {
@@ -349,10 +356,16 @@ func (e *selectionEngine) setOver(over bool) {
 	e.mu.Unlock()
 }
 
-func (e *selectionEngine) Selection() (string, bool) {
+func (e *selectionEngine) setRefused(refused bool) {
+	e.mu.Lock()
+	e.refused = refused
+	e.mu.Unlock()
+}
+
+func (e *selectionEngine) Selection() SelectionResult {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.text, e.over
+	return SelectionResult{Text: e.text, Over: e.over, Refused: e.refused}
 }
 
 func (e *selectionEngine) SendKey(code string) { e.keys <- code }
