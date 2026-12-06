@@ -719,16 +719,10 @@ func normaliseURL(raw string) (string, error) {
 	}
 
 	candidate := "https://" + raw
-	parsed, err := url.Parse(candidate)
-	if err != nil {
+	if _, err := url.Parse(candidate); err != nil {
 		return "", fmt.Errorf("invalid URL %q: %w", candidate, err)
 	}
-	switch parsed.Scheme {
-	case "http", "https", "file":
-		return candidate, nil
-	default:
-		return "", fmt.Errorf("unsupported URL scheme %q (want http, https, or file)", parsed.Scheme)
-	}
+	return candidate, nil
 }
 
 func expandHome(raw string) string {
