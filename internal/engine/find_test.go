@@ -243,9 +243,9 @@ func TestFindOnStalledBrowserSettlesFailed(t *testing.T) {
 // tab's search untouched.
 func TestResetFindDropsStateOnCommit(t *testing.T) {
 	e := findEngine(backendBlock)
-	active := newTabEntry(nil, "active", "", nil, false, "")
+	active := newTabEntry(t.Context(), "active", "", nil, false, "")
 	active.find = FindState{Query: "needle", Total: 4, Current: 2}
-	bg := newTabEntry(nil, "bg", "", nil, false, "")
+	bg := newTabEntry(t.Context(), "bg", "", nil, false, "")
 	bg.find = FindState{Query: "other", Total: 1, Current: 1}
 	e.mu.Lock()
 	e.tabs = []*tabEntry{active, bg}
