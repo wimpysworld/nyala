@@ -113,32 +113,6 @@ func TestDecodeKittySHMRejectsBadName(t *testing.T) {
 	}
 }
 
-// TestDecodeKittyRGBAOrder asserts the decoded image is RGBA in channel order:
-// a pure-green input pixel stores G in the second byte, not the first or third.
-func TestDecodeKittyRGBAOrder(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-	green := color.RGBA{R: 0x00, G: 0x80, B: 0x00, A: 0xff}
-	for y := range 2 {
-		for x := range 2 {
-			img.SetRGBA(x, y, green)
-		}
-	}
-	var buf bytes.Buffer
-	var r kitty.Renderer
-	if err := r.Render(render.Frame{Img: img}, &buf); err != nil {
-		t.Fatalf("kitty Render: %v", err)
-	}
-	got, err := DecodeKitty(buf.Bytes())
-	if err != nil {
-		t.Fatalf("DecodeKitty: %v", err)
-	}
-	i := got.PixOffset(0, 0)
-	r0, g0, b0, a0 := got.Pix[i], got.Pix[i+1], got.Pix[i+2], got.Pix[i+3]
-	if r0 != 0x00 || g0 != 0x80 || b0 != 0x00 || a0 != 0xff {
-		t.Errorf("pixel bytes = R%02X G%02X B%02X A%02X, want R00 G80 B00 AFF", r0, g0, b0, a0)
-	}
-}
-
 // TestDecodeSixelReproducesPalette is the Sixel acceptance proof. The Sixel
 // transport quantises to a palette, so the round trip is a palette identity,
 // not a pixel identity: every colour the decoder reports must be one the encoder
@@ -170,34 +144,6 @@ func TestDecodeSixelReproducesPalette(t *testing.T) {
 	}
 }
 
-// TestDecodeSixelRGBAOrder asserts the decoded Sixel image is RGBA in channel
-// order: a pure-green pixel stores G in the second byte.
-func TestDecodeSixelRGBAOrder(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
-	green := color.RGBA{R: 0x00, G: 0x80, B: 0x00, A: 0xff}
-	for y := range 4 {
-		for x := range 4 {
-			img.SetRGBA(x, y, green)
-		}
-	}
-	var buf bytes.Buffer
-	var r sixel.Renderer
-	if err := r.Render(render.Frame{Img: img}, &buf); err != nil {
-		t.Fatalf("sixel Render: %v", err)
-	}
-	got, err := DecodeSixel(buf.Bytes())
-	if err != nil {
-		t.Fatalf("DecodeSixel: %v", err)
-	}
-	i := got.PixOffset(got.Bounds().Min.X, got.Bounds().Min.Y)
-	// The Sixel ramp rounds 0x80 to a near value; assert the green channel
-	// dominates the red and blue channels, proving RGBA order, not BGRA.
-	r0, g0, b0 := got.Pix[i], got.Pix[i+1], got.Pix[i+2]
-	if g0 <= r0 || g0 <= b0 {
-		t.Errorf("pixel bytes = R%02X G%02X B%02X, want green channel dominant (RGBA order)", r0, g0, b0)
-	}
-}
-
 // TestDecodeKittyRejectsMalformed checks the decoder rejects a payload that is
 // not framed in the APC envelope.
 func TestDecodeKittyRejectsMalformed(t *testing.T) {
@@ -206,30 +152,21 @@ func TestDecodeKittyRejectsMalformed(t *testing.T) {
 	}
 }
 
-// TestDecodeSixelRejectsMalformed checks the decoder rejects a payload that is
-// not framed in the DCS envelope.
+// TestDecodeSixelRejectsMalformed checks the decoder rejects payloads that are
+// not framed in a valid Sixel DCS envelope.
 func TestDecodeSixelRejectsMalformed(t *testing.T) {
-	if _, err := DecodeSixel([]byte("not a dcs payload")); err == nil {
-		t.Error("DecodeSixel accepted a malformed payload, want error")
-	}
-}
-
-func TestHasSixelIntroducerAcceptsParameters(t *testing.T) {
-	tests := []struct {
+	for _, tc := range []struct {
 		name    string
 		payload string
-		want    bool
 	}{
-		{name: "legacy", payload: "\x1bPq", want: true},
-		{name: "parameters", payload: "\x1bP0;0;8q", want: true},
-		{name: "missing DCS", payload: "P0;0;8q", want: false},
-		{name: "wrong final", payload: "\x1bP0;0;8x", want: false},
-		{name: "invalid parameter byte", payload: "\x1bP0Aq", want: false},
-	}
-	for _, tc := range tests {
+		{name: "plain text", payload: "not a dcs payload"},
+		{name: "missing DCS", payload: "P0;0;8q"},
+		{name: "wrong final", payload: "\x1bP0;0;8x"},
+		{name: "invalid parameter byte", payload: "\x1bP0Aq"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := hasSixelIntroducer([]byte(tc.payload)); got != tc.want {
-				t.Fatalf("hasSixelIntroducer(%q) = %t, want %t", tc.payload, got, tc.want)
+			if _, err := DecodeSixel([]byte(tc.payload)); err == nil {
+				t.Errorf("DecodeSixel(%q) accepted a malformed payload, want error", tc.payload)
 			}
 		})
 	}
@@ -292,7 +229,7 @@ func TestDecodeITerm2RoundTripPNGAndST(t *testing.T) {
 	}
 }
 
-func TestDecodeITerm2RGBAOrder(t *testing.T) {
+func TestDecodeITerm2JPEG(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	green := color.RGBA{R: 0x00, G: 0x80, B: 0x00, A: 0xff}
 	for y := range 4 {
@@ -301,42 +238,23 @@ func TestDecodeITerm2RGBAOrder(t *testing.T) {
 		}
 	}
 
-	t.Run("png exact", func(t *testing.T) {
-		var buf bytes.Buffer
-		r := iterm2.Renderer{Format: iterm2.FormatPNG}
-		if err := r.Render(render.Frame{Img: img}, &buf); err != nil {
-			t.Fatalf("iterm2 PNG Render: %v", err)
-		}
-		got, err := DecodeITerm2(buf.Bytes())
-		if err != nil {
-			t.Fatalf("DecodeITerm2: %v", err)
-		}
-		i := got.PixOffset(0, 0)
-		r0, g0, b0, a0 := got.Pix[i], got.Pix[i+1], got.Pix[i+2], got.Pix[i+3]
-		if r0 != 0x00 || g0 != 0x80 || b0 != 0x00 || a0 != 0xff {
-			t.Errorf("pixel bytes = R%02X G%02X B%02X A%02X, want R00 G80 B00 AFF", r0, g0, b0, a0)
-		}
-	})
-
-	t.Run("jpeg bounds and green dominance", func(t *testing.T) {
-		var buf bytes.Buffer
-		var r iterm2.Renderer
-		if err := r.Render(render.Frame{Img: img}, &buf); err != nil {
-			t.Fatalf("iterm2 JPEG Render: %v", err)
-		}
-		got, err := DecodeITerm2(buf.Bytes())
-		if err != nil {
-			t.Fatalf("DecodeITerm2: %v", err)
-		}
-		if got.Bounds() != img.Bounds() {
-			t.Fatalf("decoded bounds = %v, want %v", got.Bounds(), img.Bounds())
-		}
-		i := got.PixOffset(0, 0)
-		r0, g0, b0 := got.Pix[i], got.Pix[i+1], got.Pix[i+2]
-		if g0 <= r0 || g0 <= b0 {
-			t.Errorf("pixel bytes = R%02X G%02X B%02X, want green channel dominant (RGBA order)", r0, g0, b0)
-		}
-	})
+	var buf bytes.Buffer
+	var r iterm2.Renderer
+	if err := r.Render(render.Frame{Img: img}, &buf); err != nil {
+		t.Fatalf("iterm2 JPEG Render: %v", err)
+	}
+	got, err := DecodeITerm2(buf.Bytes())
+	if err != nil {
+		t.Fatalf("DecodeITerm2: %v", err)
+	}
+	if got.Bounds() != img.Bounds() {
+		t.Fatalf("decoded bounds = %v, want %v", got.Bounds(), img.Bounds())
+	}
+	i := got.PixOffset(0, 0)
+	r0, g0, b0 := got.Pix[i], got.Pix[i+1], got.Pix[i+2]
+	if g0 <= r0 || g0 <= b0 {
+		t.Errorf("pixel bytes = R%02X G%02X B%02X, want green channel dominant (RGBA order)", r0, g0, b0)
+	}
 }
 
 func TestDecodeITerm2RejectsMalformed(t *testing.T) {

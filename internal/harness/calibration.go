@@ -235,10 +235,7 @@ func measureSixelPSNRNoiseFloor(inputs []CalibInput) (float64, error) {
 // broken sixel encoder surfaces rather than yielding a clean empty slice that
 // computes a perfect zero floor.
 func collectSixelPSNRs(reference *image.RGBA) ([]float64, error) {
-	workers := runtime.NumCPU()
-	if workers > sixelNoiseFloorRuns {
-		workers = sixelNoiseFloorRuns
-	}
+	workers := min(runtime.NumCPU(), sixelNoiseFloorRuns)
 	psnrs := make([]float64, sixelNoiseFloorRuns)
 	errs := make([]error, sixelNoiseFloorRuns)
 	jobs := make(chan int)
@@ -415,7 +412,7 @@ func rangesOf(cards []CalibCard) CalibRanges {
 			r.DeltaEMean = CalibRange{Min: a.DeltaEMean, Max: a.DeltaEMean}
 			r.DeltaEP95 = CalibRange{Min: a.DeltaEP95, Max: a.DeltaEP95}
 			r.HistDivergence = CalibRange{Min: a.HistDivergence, Max: a.HistDivergence}
-			r.BytesPerFrame = byteRangeOf(c.Bytes)
+			r.BytesPerFrame = CalibIntRange{Min: min(c.Bytes.Block, c.Bytes.Kitty), Max: max(c.Bytes.Block, c.Bytes.Kitty)}
 			first = false
 			continue
 		}
@@ -425,50 +422,17 @@ func rangesOf(cards []CalibCard) CalibRanges {
 		r.DeltaEMean = widen(r.DeltaEMean, a.DeltaEMean)
 		r.DeltaEP95 = widen(r.DeltaEP95, a.DeltaEP95)
 		r.HistDivergence = widen(r.HistDivergence, a.HistDivergence)
-		r.BytesPerFrame = widenInt(r.BytesPerFrame, byteRangeOf(c.Bytes))
+		r.BytesPerFrame = CalibIntRange{
+			Min: min(r.BytesPerFrame.Min, c.Bytes.Block, c.Bytes.Kitty),
+			Max: max(r.BytesPerFrame.Max, c.Bytes.Block, c.Bytes.Kitty),
+		}
 	}
 	return r
-}
-
-// byteRangeOf returns the min and max frame byte cost across the deterministic
-// backends for one card.
-func byteRangeOf(b CalibByteCost) CalibIntRange {
-	lo, hi := b.Block, b.Block
-	if b.Kitty < lo {
-		lo = b.Kitty
-	}
-	if b.Kitty > hi {
-		hi = b.Kitty
-	}
-	return CalibIntRange{Min: lo, Max: hi}
-}
-
-// widenInt returns r grown to include the span of v.
-func widenInt(r, v CalibIntRange) CalibIntRange {
-	out := r
-	if v.Min < out.Min {
-		out.Min = v.Min
-	}
-	if v.Max > out.Max {
-		out.Max = v.Max
-	}
-	return out
 }
 
 // widen returns r grown to include v.
 func widen(r CalibRange, v float64) CalibRange {
 	return CalibRange{Min: math.Min(r.Min, v), Max: math.Max(r.Max, v)}
-}
-
-// MarshalCalibration encodes a Calibration to deterministic, indented JSON with
-// a trailing newline. The same record always marshals to byte-identical bytes,
-// so the committed file diffs cleanly.
-func MarshalCalibration(c Calibration) ([]byte, error) {
-	b, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(b, '\n'), nil
 }
 
 // calibRelEps is the relative tolerance the calibration pass/fail comparison
@@ -499,7 +463,7 @@ const calibAbsEps = 1e-9
 // written. A missing file under update is written. ok reflects the tolerance
 // comparison, not a byte match.
 func CompareCalibration(path string, c Calibration, update bool) (ok bool, wrote bool, err error) {
-	want, err := MarshalCalibration(c)
+	want, err := marshalJSON(c)
 	if err != nil {
 		return false, false, err
 	}

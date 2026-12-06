@@ -241,20 +241,9 @@ func linearMeanBlock(img *image.RGBA, x0, y0, w, h int) color.RGBA {
 // linearToRGBA converts a linear-RGB triple back to an opaque 8-bit sRGB RGBA
 // colour, clamping each channel to 0..1 before encoding. Channel order is RGBA.
 func linearToRGBA(r, g, b float64) color.RGBA {
-	cf := colorful.LinearRgb(clamp01(r), clamp01(g), clamp01(b)).Clamped()
+	cf := colorful.LinearRgb(min(max(r, 0), 1), min(max(g, 0), 1), min(max(b, 0), 1)).Clamped()
 	rr, gg, bb := cf.RGB255()
 	return color.RGBA{R: rr, G: gg, B: bb, A: 0xff}
-}
-
-// clamp01 clamps a value to the 0..1 range.
-func clamp01(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
 }
 
 // luma601 returns the BT.601 luma of an RGBA colour (0.299 R, 0.587 G, 0.114 B)
@@ -317,7 +306,6 @@ type MetricSet struct {
 func ScorePair(render, reference *image.RGBA) MetricSet {
 	msssim, _ := MSSSIM(render, reference)
 	de := CIEDE2000(render, reference)
-	hist := Histogram(render, reference)
 	return MetricSet{
 		MSE:              MSE(render, reference),
 		PSNR:             PSNR(render, reference),
@@ -326,7 +314,7 @@ func ScorePair(render, reference *image.RGBA) MetricSet {
 		MSSSIM:           msssim,
 		DeltaEMean:       de.Mean,
 		DeltaEP95:        de.P95,
-		HistIntersection: hist.Intersection,
+		HistIntersection: Histogram(render, reference),
 	}
 }
 

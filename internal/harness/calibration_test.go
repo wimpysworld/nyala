@@ -107,9 +107,9 @@ func within(t *testing.T, card, name string, v float64, r CalibRange) {
 // the committed calibration to a temp file so it never churns the real one.
 func TestCompareCalibrationTolerance(t *testing.T) {
 	committed := loadCommittedCalibration(t)
-	want, err := MarshalCalibration(committed)
+	want, err := marshalJSON(committed)
 	if err != nil {
-		t.Fatalf("MarshalCalibration: %v", err)
+		t.Fatalf("marshalJSON: %v", err)
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "calibration.json")

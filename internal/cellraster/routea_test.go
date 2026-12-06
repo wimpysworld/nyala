@@ -2,19 +2,19 @@ package cellraster
 
 import (
 	"bytes"
-	"image"
 	"image/color"
 	"testing"
 
 	"github.com/wimpysworld/nyala/internal/render/block"
 )
 
-func encodePNGBytes(img image.Image) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := EncodePNG(&buf, img); err != nil {
-		return nil, err
+func newTestRasteriser(t *testing.T) *Rasteriser {
+	t.Helper()
+	r, err := NewRasteriser()
+	if err != nil {
+		t.Fatalf("NewRasteriser: %v", err)
 	}
-	return buf.Bytes(), nil
+	return r
 }
 
 func gridFixture() block.Grid {
@@ -27,56 +27,26 @@ func gridFixture() block.Grid {
 	return grid
 }
 
-func TestRasteriseCellSize(t *testing.T) {
-	r, err := NewRasteriser()
-	if err != nil {
-		t.Fatal(err)
-	}
-	grid := gridFixture()
-	img := r.Rasterise(grid)
-	if img.Bounds().Dx() != grid.Cols*CellPxW || img.Bounds().Dy() != grid.Rows*CellPxH {
-		t.Fatalf("size = %v, want %dx%d", img.Bounds(), grid.Cols*CellPxW, grid.Rows*CellPxH)
-	}
-}
-
 func TestRasteriseDeterministicRGBA(t *testing.T) {
-	r, err := NewRasteriser()
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newTestRasteriser(t)
 	grid := gridFixture()
-	if !bytes.Equal(r.Rasterise(grid).Pix, r.Rasterise(grid).Pix) {
+	a := r.Rasterise(grid)
+	if a.Bounds().Dx() != grid.Cols*CellPxW || a.Bounds().Dy() != grid.Rows*CellPxH {
+		t.Fatalf("size = %v, want %dx%d", a.Bounds(), grid.Cols*CellPxW, grid.Rows*CellPxH)
+	}
+	if !bytes.Equal(a.Pix, r.Rasterise(grid).Pix) {
 		t.Fatal("same grid produced different RGBA bytes")
 	}
 }
 
-func TestRasteriseDeterministicPNG(t *testing.T) {
-	r, err := NewRasteriser()
-	if err != nil {
-		t.Fatal(err)
-	}
-	grid := gridFixture()
-	a, err := encodePNGBytes(r.Rasterise(grid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := encodePNGBytes(r.Rasterise(grid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(a, b) {
-		t.Fatal("same grid produced different PNG bytes")
-	}
-}
-
 func TestCellGlyphOverBackground(t *testing.T) {
-	r, err := NewRasteriser()
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newTestRasteriser(t)
 	fg := color.RGBA{R: 0xff, A: 0xff}
 	bg := color.RGBA{B: 0xff, A: 0xff}
 	img := r.Rasterise(block.Grid{Cols: 1, Rows: 1, Cells: []block.Cell{{Glyph: 'A', FG: fg, BG: bg}}})
+	if img.Bounds().Dx() != CellPxW || img.Bounds().Dy() != CellPxH {
+		t.Fatalf("size = %v, want %dx%d", img.Bounds(), CellPxW, CellPxH)
+	}
 	if got := img.RGBAAt(0, 0); got != bg {
 		t.Fatalf("corner = %v, want background %v", got, bg)
 	}
@@ -91,10 +61,7 @@ func TestCellGlyphOverBackground(t *testing.T) {
 }
 
 func TestRGBAChannelOrder(t *testing.T) {
-	r, err := NewRasteriser()
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newTestRasteriser(t)
 	green := color.RGBA{G: 0x80, A: 0xff}
 	img := r.Rasterise(block.Grid{Cols: 1, Rows: 1, Cells: []block.Cell{{Glyph: ' ', FG: green, BG: green}}})
 	offset := img.PixOffset(0, 0)
@@ -109,10 +76,7 @@ func TestRGBAChannelOrder(t *testing.T) {
 // face: the same cell drawn as its bitmap glyph and as an overlay grapheme differ
 // in pixels, and a Wide trailing cell draws background only.
 func TestRasteriseDrawsTextCell(t *testing.T) {
-	r, err := NewRasteriser()
-	if err != nil {
-		t.Fatalf("NewRasteriser: %v", err)
-	}
+	r := newTestRasteriser(t)
 	fg := color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	bg := color.RGBA{R: 0x00, G: 0x00, B: 0x00, A: 0xff}
 
@@ -139,10 +103,7 @@ func TestRasteriseDrawsTextCell(t *testing.T) {
 // TestRenderGlyphCell asserts RenderGlyphCell draws one grapheme over bg through
 // the face, producing a CellPxW x CellPxH tile with foreground pixels present.
 func TestRenderGlyphCell(t *testing.T) {
-	r, err := NewRasteriser()
-	if err != nil {
-		t.Fatalf("NewRasteriser: %v", err)
-	}
+	r := newTestRasteriser(t)
 	fg := color.RGBA{R: 0xff, G: 0x00, B: 0x00, A: 0xff}
 	bg := color.RGBA{R: 0x00, G: 0x00, B: 0xff, A: 0xff}
 	tile := r.RenderGlyphCell("A", fg, bg)

@@ -69,11 +69,11 @@ func CIEDE2000(a, b *image.RGBA) CIEDE2000Stats {
 // occurs before the distance is taken.
 const histBins = 256
 
-// channelHist returns the per-channel normalised histograms (red, green, blue)
-// of an image. Each returned slice has histBins entries summing to 1 over a
-// non-empty image; an empty image yields all-zero histograms. Channel order is
-// RGBA and the alpha channel is ignored.
-func channelHist(img *image.RGBA) (r, g, b []float64) {
+// ChannelHist returns the per-channel normalised 256-bin colour histograms
+// (red, green, blue) of img. Each returned slice has 256 entries summing to 1
+// over a non-empty image; an empty image yields all-zero histograms. Channel
+// order is RGBA and the alpha channel is ignored.
+func ChannelHist(img *image.RGBA) (r, g, b []float64) {
 	r = make([]float64, histBins)
 	g = make([]float64, histBins)
 	b = make([]float64, histBins)
@@ -100,49 +100,23 @@ func channelHist(img *image.RGBA) (r, g, b []float64) {
 	return r, g, b
 }
 
-// HistogramStats holds the colour-histogram distance summary between a render
-// and its reference, computed per channel on RGB and combined across the three
-// channels.
-type HistogramStats struct {
-	// Intersection is the headline similarity in 0..1, where 1 means the two
-	// colour distributions are identical. It is the mean over the three
-	// channels of the per-channel histogram intersection.
-	Intersection float64
-	// EMD is the mean over the three channels of the 1-D earth-mover's
-	// distance between the per-channel histograms, in bins. It rises with
-	// banding, where mass shifts across nearby bins. Identical images give 0.
-	EMD float64
-	// ChiSquare is the mean over the three channels of the symmetric
-	// chi-square distance between the per-channel histograms. It rises on
-	// palette collapse, where mass concentrates into few bins. Identical
-	// images give 0.
-	ChiSquare float64
-}
-
-// Histogram returns the colour-histogram distance between two images on RGB.
-// Intersection is the headline (0..1, 1 best); EMD flags banding; chi-square
-// flags palette collapse. The images must share dimensions. Identical images
-// yield Intersection 1, EMD 0, and ChiSquare 0. Channel order is RGBA and the
-// alpha channel is ignored.
-func Histogram(a, b *image.RGBA) HistogramStats {
+// Histogram returns the mean per-channel RGB colour-histogram intersection
+// between two images in 0..1, where 1 means identical colour distributions. The
+// images must share dimensions; empty images return 0. Channel order is RGBA
+// and the alpha channel is ignored.
+func Histogram(a, b *image.RGBA) float64 {
 	requireEqualDims(a, b, "Histogram")
 	ba := a.Bounds()
 	if ba.Dx()*ba.Dy() == 0 {
-		return HistogramStats{}
+		return 0
 	}
-	ar, ag, ab := channelHist(a)
-	br, bg, bb2 := channelHist(b)
-	var inter, emd, chi float64
+	ar, ag, ab := ChannelHist(a)
+	br, bg, bb2 := ChannelHist(b)
+	var inter float64
 	for _, p := range [3][2][]float64{{ar, br}, {ag, bg}, {ab, bb2}} {
 		inter += histIntersection(p[0], p[1])
-		emd += hist1DEMD(p[0], p[1])
-		chi += histChiSquare(p[0], p[1])
 	}
-	return HistogramStats{
-		Intersection: inter / 3,
-		EMD:          emd / 3,
-		ChiSquare:    chi / 3,
-	}
+	return inter / 3
 }
 
 // histIntersection returns the histogram intersection of two normalised
@@ -153,36 +127,6 @@ func histIntersection(p, q []float64) float64 {
 	var sum float64
 	for i := range p {
 		sum += min(p[i], q[i])
-	}
-	return sum
-}
-
-// hist1DEMD returns the 1-D earth-mover's distance between two normalised
-// histograms, in bins. For ordered 1-D bins this equals the sum of the absolute
-// differences of the cumulative distributions, the work to turn one histogram
-// into the other. Identical histograms give 0.
-func hist1DEMD(p, q []float64) float64 {
-	var cdf, dist float64
-	for i := range p {
-		cdf += p[i] - q[i]
-		dist += math.Abs(cdf)
-	}
-	return dist
-}
-
-// histChiSquare returns the symmetric chi-square distance between two
-// normalised histograms: the sum over bins of (p-q)^2 / (p+q), with empty bins
-// (p+q == 0) skipped. Identical histograms give 0; the value rises as mass
-// concentrates into few bins, as on palette collapse.
-func histChiSquare(p, q []float64) float64 {
-	var sum float64
-	for i := range p {
-		d := p[i] + q[i]
-		if d == 0 {
-			continue
-		}
-		diff := p[i] - q[i]
-		sum += diff * diff / d
 	}
 	return sum
 }

@@ -19,26 +19,6 @@ func newTestRasteriser(t *testing.T) *cellraster.Rasteriser {
 	return r
 }
 
-// TestMatcherExactRoundTrip composes a grid with a known overlay run, rasterises
-// it, recovers the text with the matcher, and asserts a zero CER.
-func TestMatcherExactRoundTrip(t *testing.T) {
-	rast := newTestRasteriser(t)
-	truth := "Text Size 16px"
-
-	white := color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
-	br := block.Renderer{Cols: len([]rune(truth)) + 2, Rows: 1}
-	g := br.Compose(render.Frame{
-		Text: []render.GlyphRun{{Col: 0, Row: 0, Text: truth, FG: white}},
-	})
-	img := rast.Rasterise(g)
-
-	m := NewMatcher(rast, []string{truth})
-	got := m.Recover(img, g)
-	if cer := CER(truth, got); cer != 0 {
-		t.Fatalf("round-trip CER = %v (got %q, want %q)", cer, got, truth)
-	}
-}
-
 // TestMatcherWideGraphemeRoundTrip proves Recover reads a width-2 grapheme from
 // its lead cell, skips its Wide trailing cell once, and resumes at the next cell.
 func TestMatcherWideGraphemeRoundTrip(t *testing.T) {

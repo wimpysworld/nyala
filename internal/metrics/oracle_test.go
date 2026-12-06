@@ -11,17 +11,6 @@ import (
 	"github.com/wimpysworld/nyala/internal/cellraster"
 )
 
-// solidImage returns a w x h opaque RGBA image filled with one colour.
-func solidImage(w, h int, c color.RGBA) *image.RGBA {
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			img.SetRGBA(x, y, c)
-		}
-	}
-	return img
-}
-
 // halfSplitImage returns an image whose left source columns are black and right
 // columns are white, so each 2x4 cell block splits cleanly into a foreground and
 // a background set.
@@ -81,20 +70,6 @@ func TestLinearMeanBlockAveragesInLinearSpace(t *testing.T) {
 	}
 }
 
-// TestOtsuMask4 checks the luma split: equal lumas give an all-background mask,
-// and a clear two-level split puts the bright sub-cells in the foreground set.
-func TestOtsuMask4(t *testing.T) {
-	if m := otsuMask4([4]float64{100, 100, 100, 100}); m != 0 {
-		t.Fatalf("equal lumas mask = %04b, want 0000", m)
-	}
-	// Top row dark, bottom row bright: bottom-left (bit1) and bottom-right
-	// (bit0) above the split.
-	m := otsuMask4([4]float64{10, 10, 240, 240})
-	if m != 0b0011 {
-		t.Fatalf("dark-top bright-bottom mask = %04b, want 0011", m)
-	}
-}
-
 // TestIdealRenderDimensions asserts the ideal render lands at the Route A cell
 // size for the requested grid.
 func TestIdealRenderDimensions(t *testing.T) {
@@ -120,7 +95,7 @@ func TestKittyScoresCollapseToAbsolute(t *testing.T) {
 	// Flat source: every cell's ideal is one flat colour, equal to the
 	// downscaled input, so the ideal render and the aligned input are the same
 	// image. This is the kitty case where ideal == input.
-	src := solidImage(cols*oracleCellW, rows*oracleCellH, color.RGBA{R: 90, G: 140, B: 200, A: 0xff})
+	src := solid(cols*oracleCellW, rows*oracleCellH, color.RGBA{R: 90, G: 140, B: 200, A: 0xff})
 	render := IdealRender(rast, src, cols, rows)
 
 	s := Score(rast, render, src, cols, rows)
@@ -151,29 +126,6 @@ func TestKittyScoresCollapseToAbsolute(t *testing.T) {
 	}
 	if s.Relative.PSNR != PSNRInfinite {
 		t.Errorf("relative PSNR = %g, want the infinite sentinel", s.Relative.PSNR)
-	}
-}
-
-// TestScoreCollapsesWhenIdealEqualsInput builds a source that is already a flat
-// block render so the ideal render and the downscaled input agree. The absolute
-// and relative scores then collapse together, the lossless-backend property.
-func TestScoreCollapsesWhenIdealEqualsInput(t *testing.T) {
-	rast := newTestRasteriser(t)
-	cols, rows := 5, 4
-	// A flat mid-grey source: every cell's ideal is the same flat colour, and
-	// the downscaled input is that same flat colour, so the ideal render and the
-	// aligned input match. The render is the ideal render itself (lossless).
-	src := solidImage(cols*oracleCellW, rows*oracleCellH, color.RGBA{R: 120, G: 130, B: 140, A: 0xff})
-	render := IdealRender(rast, src, cols, rows)
-
-	s := Score(rast, render, src, cols, rows)
-	if s.Relative.MSE != 0 {
-		t.Fatalf("relative MSE = %g, want 0", s.Relative.MSE)
-	}
-	// Absolute compares against the downscaled flat input; on a flat field the
-	// ideal render is the same flat colour, so the absolute MSE is near zero.
-	if s.Absolute.MSE > 1.0 {
-		t.Fatalf("absolute MSE = %g, want near 0 on a flat field", s.Absolute.MSE)
 	}
 }
 

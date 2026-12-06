@@ -50,14 +50,8 @@ type Thresholds struct {
 	SchemaVersion int `json:"schemaVersion"`
 	// Source notes where the bands came from, for provenance.
 	Source string `json:"source"`
-	// Metrics maps a metric name to its band and polarity. This is the global
-	// band a metric is gated by unless a per-mode override in Modes applies.
+	// Metrics maps a metric name to its band and polarity.
 	Metrics map[string]MetricThreshold `json:"metrics"`
-	// Modes holds per-mode band overrides keyed by render mode then metric name.
-	// A mode and metric present here replaces the global band for that one mode,
-	// so a backend with a wider intrinsic-noise floor can keep a looser band. A
-	// mode or metric absent here falls back to the global Metrics band.
-	Modes map[string]map[string]MetricThreshold `json:"modes,omitempty"`
 }
 
 // metricName is a gated-metric identifier. It is a string-kinded type so a
@@ -100,10 +94,8 @@ func requiredGatedMetrics() []metricName {
 }
 
 // validateGated checks every gated metric has a global band in t.Metrics, so a
-// present-but-incomplete thresholds file cannot silently disable a gate. A
-// per-mode override does not substitute for the global band, which is the
-// fallback every mode relies on. It returns one error naming the missing
-// metric(s) on a gap, nil otherwise.
+// present-but-incomplete thresholds file cannot silently disable a gate. It
+// returns one error naming the missing metric(s) on a gap, nil otherwise.
 func (t Thresholds) validateGated() error {
 	var missing []string
 	for _, name := range requiredGatedMetrics() {
@@ -115,19 +107,6 @@ func (t Thresholds) validateGated() error {
 		return fmt.Errorf("harness: thresholds missing global band for gated metric(s): %v", missing)
 	}
 	return nil
-}
-
-// thresholdFor returns the band for a metric under a given mode: the per-mode
-// override in Modes when present, else the global Metrics band. The second
-// return is false when no band gates the metric for that mode.
-func (t Thresholds) thresholdFor(mode string, metric metricName) (MetricThreshold, bool) {
-	if m, ok := t.Modes[mode]; ok {
-		if th, ok := m[string(metric)]; ok {
-			return th, true
-		}
-	}
-	th, ok := t.Metrics[string(metric)]
-	return th, ok
 }
 
 // DefaultThresholds returns the diagnostics thresholds banded above the committed
@@ -224,20 +203,10 @@ func BaselineFromReports(grid Viewport, reports []Report) Baseline {
 	return Baseline{SchemaVersion: SchemaVersion, Grid: grid, Entries: entries}
 }
 
-// MarshalBaseline encodes a Baseline to deterministic, indented JSON with a
-// trailing newline so the committed file diffs cleanly.
-func MarshalBaseline(b Baseline) ([]byte, error) {
-	out, err := json.MarshalIndent(b, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(out, '\n'), nil
-}
-
-// MarshalThresholds encodes a Thresholds to deterministic, indented JSON with a
-// trailing newline.
-func MarshalThresholds(t Thresholds) ([]byte, error) {
-	out, err := json.MarshalIndent(t, "", "  ")
+// marshalJSON encodes v to deterministic, indented JSON with a trailing
+// newline so committed files diff cleanly.
+func marshalJSON(v any) ([]byte, error) {
+	out, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -297,10 +266,10 @@ const (
 )
 
 // compareFile writes want to path under update (write-if-changed) and reports
-// whether the committed bytes match. It is the shared body behind the baseline
-// and thresholds compare helpers. The write is non-atomic: it writes straight to
-// the target, which is acceptable for the gitignored testdata artefacts and not
-// a pattern to copy where a partial write would corrupt durable state.
+// whether the committed bytes match. It is the shared body behind compareJSON
+// and CompareGolden. The write is non-atomic: it writes straight to the target,
+// which is acceptable for the gitignored testdata artefacts and not a pattern
+// to copy where a partial write would corrupt durable state.
 func compareFile(path string, want []byte, update bool) (ok bool, wrote bool, err error) {
 	got, readErr := os.ReadFile(path)
 	switch {
@@ -322,24 +291,4 @@ func compareFile(path string, want []byte, update bool) (ok bool, wrote bool, er
 		return false, false, err
 	}
 	return true, true, nil
-}
-
-// CompareBaseline compares a Baseline against the committed file at path,
-// writing it under update (write-if-changed).
-func CompareBaseline(path string, b Baseline, update bool) (ok bool, wrote bool, err error) {
-	want, err := MarshalBaseline(b)
-	if err != nil {
-		return false, false, err
-	}
-	return compareFile(path, want, update)
-}
-
-// CompareThresholds compares a Thresholds against the committed file at path,
-// writing it under update (write-if-changed).
-func CompareThresholds(path string, t Thresholds, update bool) (ok bool, wrote bool, err error) {
-	want, err := MarshalThresholds(t)
-	if err != nil {
-		return false, false, err
-	}
-	return compareFile(path, want, update)
 }

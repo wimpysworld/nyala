@@ -245,14 +245,6 @@ func DecodeITerm2(payload []byte) (*image.RGBA, error) {
 			if hasSize {
 				return nil, errors.New("renderdecode: duplicate iterm2 size parameter")
 			}
-			if v == "" {
-				return nil, fmt.Errorf("renderdecode: invalid iterm2 size %q", v)
-			}
-			for i := range len(v) {
-				if v[i] < '0' || v[i] > '9' {
-					return nil, fmt.Errorf("renderdecode: invalid iterm2 size %q", v)
-				}
-			}
 			n, err := strconv.ParseUint(v, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("renderdecode: invalid iterm2 size %q: %w", v, err)

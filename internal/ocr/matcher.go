@@ -123,11 +123,7 @@ func (m *Matcher) Match(cell *image.RGBA) string {
 // cell matches its inverse; taking the minimum makes the match polarity-agnostic.
 func polarityDistance(got, template []bool) int {
 	direct := hamming(got, template)
-	inv := len(got) - direct
-	if inv < direct {
-		return inv
-	}
-	return direct
+	return min(direct, len(got)-direct)
 }
 
 // Recover walks the overlay text cells of g, crops each from img, matches it,
@@ -177,7 +173,7 @@ func binarise(img *image.RGBA) []bool {
 			c := img.RGBAAt(x, y)
 			lum := 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
 			lumas = append(lumas, lum)
-			gray.SetGray(x-b.Min.X, y-b.Min.Y, color.Gray{Y: clampLuma(lum)})
+			gray.SetGray(x-b.Min.X, y-b.Min.Y, color.Gray{Y: uint8(lum + 0.5)})
 		}
 	}
 	t := float64(otsuThreshold(gray))
@@ -229,26 +225,11 @@ func otsuThreshold(g *image.Gray) uint8 {
 	return uint8(threshold)
 }
 
-// clampLuma rounds a luma value to its 0..255 grey level.
-func clampLuma(lum float64) uint8 {
-	i := int(lum + 0.5)
-	if i < 0 {
-		return 0
-	}
-	if i > 255 {
-		return 255
-	}
-	return uint8(i)
-}
-
 // hamming counts the positions where two equal-length bit slices differ. A
 // length mismatch counts the shorter length's differences plus the extra bits as
 // all differing, so a malformed crop never panics.
 func hamming(a, b []bool) int {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
+	n := min(len(a), len(b))
 	var d int
 	for i := range n {
 		if a[i] != b[i] {

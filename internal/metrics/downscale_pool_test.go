@@ -22,7 +22,7 @@ func noiseRGBA(seed uint64, w, h int) *image.RGBA {
 }
 
 // TestParallelDownscaleByteIdentical proves the pool-split downscale is
-// byte-for-byte identical to the serial DownscaleLiveInto across random sources and
+// byte-for-byte identical to the serial areaAverage pass across random sources and
 // several grid and cell sizes, including destination heights that do not divide
 // evenly into bands and a single-row destination. Byte identity is the correctness
 // contract: the pool must never shift a single output byte from the serial path.
@@ -47,7 +47,7 @@ func TestParallelDownscaleByteIdentical(t *testing.T) {
 		src := noiseRGBA(uint64(i)+1, c.srcW, c.srcH)
 
 		want := image.NewRGBA(image.Rect(0, 0, c.dstW, c.dstH))
-		DownscaleLiveInto(want, src)
+		areaAverage(want, src)
 
 		got := image.NewRGBA(image.Rect(0, 0, c.dstW, c.dstH))
 		pd.DownscaleInto(got, src, pool)
@@ -70,7 +70,7 @@ func TestParallelDownscaleReuse(t *testing.T) {
 	for i := range 20 {
 		src := noiseRGBA(uint64(i)+100, 1920, 1320)
 		want := image.NewRGBA(image.Rect(0, 0, 240, 160))
-		DownscaleLiveInto(want, src)
+		areaAverage(want, src)
 		got := image.NewRGBA(image.Rect(0, 0, 240, 160))
 		pd.DownscaleInto(got, src, pool)
 		if !bytes.Equal(want.Pix, got.Pix) {
@@ -84,7 +84,7 @@ func TestParallelDownscaleNilPool(t *testing.T) {
 	pd := NewParallelDownscale()
 	src := noiseRGBA(7, 1920, 1320)
 	want := image.NewRGBA(image.Rect(0, 0, 240, 160))
-	DownscaleLiveInto(want, src)
+	areaAverage(want, src)
 	got := image.NewRGBA(image.Rect(0, 0, 240, 160))
 	pd.DownscaleInto(got, src, nil)
 	if !bytes.Equal(want.Pix, got.Pix) {

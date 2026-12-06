@@ -26,7 +26,6 @@ package harness
 
 import (
 	"bytes"
-	"encoding/json"
 	"image"
 	"image/color"
 	"math"
@@ -110,6 +109,28 @@ type adaptiveScore struct {
 	Registers int
 }
 
+// adaptiveModeSpec parameterises the shared A/B diagnostics helpers across
+// ColourXTerm256 and ColourXTermGrey.
+type adaptiveModeSpec struct {
+	colour      viewer.ColourMode
+	baseLabel   string
+	fittedLabel string
+	staticIndex func(color.RGBA) uint8
+	buildLUT    func(t *testing.T, entries color.Palette, base int) []uint8
+}
+
+// paletteModeSpec configures the shared helpers for the ColourXTerm256 A/B
+// comparison (canonical xterm-256 table vs scene-fitted palette).
+var paletteModeSpec = adaptiveModeSpec{
+	colour:      viewer.ColourXTerm256,
+	baseLabel:   "256",
+	fittedLabel: "256-palette",
+	staticIndex: block.XTerm256,
+	buildLUT: func(_ *testing.T, entries color.Palette, base int) []uint8 {
+		return palette.BuildLUT(nil, entries, base)
+	},
+}
+
 // TestAdaptivePaletteDiagnostics scores ColourXTerm256 with the palette query
 // answered (scene-fitted palette) against ColourXTerm256 with the query
 // unanswered (canonical table) on the browser-free page corpus and on two
@@ -130,8 +151,8 @@ func TestAdaptivePaletteDiagnostics(t *testing.T) {
 			reference := composeReference(t, frame)
 			raster := rasteriser.Rasterise(reference)
 
-			static := scoreMode(t, rasteriser, frame, reference, raster, false)
-			adaptive := scoreMode(t, rasteriser, frame, reference, raster, true)
+			static := scoreAdaptiveMode(t, rasteriser, paletteModeSpec, frame, reference, raster, false)
+			adaptive := scoreAdaptiveMode(t, rasteriser, paletteModeSpec, frame, reference, raster, true)
 			records[fx.Name] = []adaptiveScore{static, adaptive}
 
 			for _, s := range []adaptiveScore{static, adaptive} {
@@ -149,11 +170,11 @@ func TestAdaptivePaletteDiagnostics(t *testing.T) {
 				t.Fatalf("static 256 wrote %d palette registers, want none", static.Registers)
 			}
 			assertAdaptiveWins(t, static, adaptive)
-			assertAdaptiveFloors(t, fx.Name, static, adaptive)
+			assertAdaptiveFloors(t, adaptiveFloorTable, "static 256", "adaptive", fx.Name, static, adaptive)
 		})
 	}
 
-	writeAdaptiveEvidence(t, records)
+	writeAdaptiveEvidence(t, "adaptive-palette", "adaptive palette", records)
 }
 
 // adaptiveFloors holds the per-fixture absolute floors and ceilings. Every
@@ -161,14 +182,14 @@ func TestAdaptivePaletteDiagnostics(t *testing.T) {
 // grid; the floor is the measurement rounded down with headroom, so a later
 // reader can re-derive the margin without rerunning the test.
 type adaptiveFloors struct {
-	// StaticSSIM is the floor on the static-256 native SSIM.
-	StaticSSIM float64
-	// AdaptiveSSIM is the floor on the adaptive native SSIM.
-	AdaptiveSSIM float64
-	// AdaptiveSSIMDistant is the floor on the adaptive viewing-distance SSIM.
-	AdaptiveSSIMDistant float64
-	// AdaptiveDeltaE is the ceiling on the adaptive mean CIEDE2000 dE.
-	AdaptiveDeltaE float64
+	// BaseSSIM is the floor on the fixed/static mode native SSIM.
+	BaseSSIM float64
+	// FittedSSIM is the floor on the fitted/adaptive mode native SSIM.
+	FittedSSIM float64
+	// FittedSSIMDistant is the floor on the fitted/adaptive viewing-distance SSIM.
+	FittedSSIMDistant float64
+	// FittedDeltaE is the ceiling on the fitted/adaptive mean CIEDE2000 dE.
+	FittedDeltaE float64
 }
 
 // adaptiveFloorTable records one floor set per fixture. Every row's comment
@@ -179,19 +200,19 @@ type adaptiveFloors struct {
 // the gate rejects a real regression and tolerates metric drift.
 var adaptiveFloorTable = map[string]adaptiveFloors{
 	// adaptive 0.993041830 / 0.996098656 / 0.971, static 0.980657131 / 1.640.
-	"linuxmatters": {StaticSSIM: 0.97, AdaptiveSSIM: 0.98, AdaptiveSSIMDistant: 0.99, AdaptiveDeltaE: 1.25},
+	"linuxmatters": {BaseSSIM: 0.97, FittedSSIM: 0.98, FittedSSIMDistant: 0.99, FittedDeltaE: 1.25},
 	// adaptive 0.994663994 / 0.995331494 / 0.563, static 0.987966327 / 0.405.
-	"testpage-01-grayscale": {StaticSSIM: 0.98, AdaptiveSSIM: 0.98, AdaptiveSSIMDistant: 0.99, AdaptiveDeltaE: 0.75},
+	"testpage-01-grayscale": {BaseSSIM: 0.98, FittedSSIM: 0.98, FittedSSIMDistant: 0.99, FittedDeltaE: 0.75},
 	// adaptive 0.993630354 / 0.995219195 / 0.822, static 0.973791097 / 1.271.
-	"testpage-02-basic": {StaticSSIM: 0.96, AdaptiveSSIM: 0.98, AdaptiveSSIMDistant: 0.99, AdaptiveDeltaE: 1.05},
+	"testpage-02-basic": {BaseSSIM: 0.96, FittedSSIM: 0.98, FittedSSIMDistant: 0.99, FittedDeltaE: 1.05},
 	// adaptive 0.994012115 / 0.995148876 / 0.769, static 0.975891666 / 1.392.
-	"testpage-03-cmyk": {StaticSSIM: 0.96, AdaptiveSSIM: 0.98, AdaptiveSSIMDistant: 0.99, AdaptiveDeltaE: 1.00},
+	"testpage-03-cmyk": {BaseSSIM: 0.96, FittedSSIM: 0.98, FittedSSIMDistant: 0.99, FittedDeltaE: 1.00},
 	// adaptive 0.982381993 / 0.989507813 / 2.208, static 0.954333368 / 2.298.
-	"testpage-04-color": {StaticSSIM: 0.94, AdaptiveSSIM: 0.97, AdaptiveSSIMDistant: 0.98, AdaptiveDeltaE: 2.80},
+	"testpage-04-color": {BaseSSIM: 0.94, FittedSSIM: 0.97, FittedSSIMDistant: 0.98, FittedDeltaE: 2.80},
 	// adaptive 0.952337877 / 0.899039850 / 2.869, static 0.893690684 / 6.089.
-	"gradient-wide": {StaticSSIM: 0.88, AdaptiveSSIM: 0.94, AdaptiveSSIMDistant: 0.88, AdaptiveDeltaE: 3.60},
+	"gradient-wide": {BaseSSIM: 0.88, FittedSSIM: 0.94, FittedSSIMDistant: 0.88, FittedDeltaE: 3.60},
 	// adaptive 0.995972821 / 0.987658670 / 1.015, static 0.720389759 / 9.788.
-	"gradient-narrow-blue": {StaticSSIM: 0.70, AdaptiveSSIM: 0.99, AdaptiveSSIMDistant: 0.97, AdaptiveDeltaE: 1.30},
+	"gradient-narrow-blue": {BaseSSIM: 0.70, FittedSSIM: 0.99, FittedSSIMDistant: 0.97, FittedDeltaE: 1.30},
 }
 
 // assertAdaptiveWins applies the relative rule: on every fixture the adaptive
@@ -214,28 +235,28 @@ func assertAdaptiveWins(t *testing.T, static, adaptive adaptiveScore) {
 
 // assertAdaptiveFloors applies the fixture's absolute floors to both modes and
 // fails naming the mode, the metric, the measurement, and the floor.
-func assertAdaptiveFloors(t *testing.T, name string, static, adaptive adaptiveScore) {
+func assertAdaptiveFloors(t *testing.T, table map[string]adaptiveFloors, baseLabel, fittedLabel, name string, base, fitted adaptiveScore) {
 	t.Helper()
-	floors, ok := adaptiveFloorTable[name]
+	floors, ok := table[name]
 	if !ok {
 		t.Fatalf("fixture %q has no floor entry", name)
 	}
-	assertFinite(t, "static ssim_native", static.SSIMNative)
-	assertFinite(t, "adaptive ssim_native", adaptive.SSIMNative)
-	assertFinite(t, "adaptive ssim_distant", adaptive.SSIMDistant)
-	assertFinite(t, "adaptive de_mean", adaptive.DeltaEMean)
+	assertFinite(t, baseLabel+" ssim_native", base.SSIMNative)
+	assertFinite(t, fittedLabel+" ssim_native", fitted.SSIMNative)
+	assertFinite(t, fittedLabel+" ssim_distant", fitted.SSIMDistant)
+	assertFinite(t, fittedLabel+" de_mean", fitted.DeltaEMean)
 
-	if static.SSIMNative < floors.StaticSSIM-metricEpsilon {
-		t.Fatalf("static 256 native SSIM = %.9f, floor %.6f", static.SSIMNative, floors.StaticSSIM)
+	if base.SSIMNative < floors.BaseSSIM-metricEpsilon {
+		t.Fatalf("%s native SSIM = %.9f, floor %.6f", baseLabel, base.SSIMNative, floors.BaseSSIM)
 	}
-	if adaptive.SSIMNative < floors.AdaptiveSSIM-metricEpsilon {
-		t.Fatalf("adaptive native SSIM = %.9f, floor %.6f", adaptive.SSIMNative, floors.AdaptiveSSIM)
+	if fitted.SSIMNative < floors.FittedSSIM-metricEpsilon {
+		t.Fatalf("%s native SSIM = %.9f, floor %.6f", fittedLabel, fitted.SSIMNative, floors.FittedSSIM)
 	}
-	if adaptive.SSIMDistant < floors.AdaptiveSSIMDistant-metricEpsilon {
-		t.Fatalf("adaptive viewing-distance SSIM = %.9f, floor %.6f", adaptive.SSIMDistant, floors.AdaptiveSSIMDistant)
+	if fitted.SSIMDistant < floors.FittedSSIMDistant-metricEpsilon {
+		t.Fatalf("%s viewing-distance SSIM = %.9f, floor %.6f", fittedLabel, fitted.SSIMDistant, floors.FittedSSIMDistant)
 	}
-	if adaptive.DeltaEMean > floors.AdaptiveDeltaE+metricEpsilon {
-		t.Fatalf("adaptive mean dE = %.9f, ceiling %.6f", adaptive.DeltaEMean, floors.AdaptiveDeltaE)
+	if fitted.DeltaEMean > floors.FittedDeltaE+metricEpsilon {
+		t.Fatalf("%s mean dE = %.9f, ceiling %.6f", fittedLabel, fitted.DeltaEMean, floors.FittedDeltaE)
 	}
 }
 
@@ -247,14 +268,15 @@ func assertFinite(t *testing.T, label string, v float64) {
 	}
 }
 
-// scoreMode renders ColourXTerm256 with the given palette-query verdict through
-// the production stream writer, models the terminal-visible grid, and scores it
-// against the truecolour reference raster natively and at viewing distance.
-func scoreMode(t *testing.T, rast *cellraster.Rasteriser, frame render.Frame, reference block.Grid, referenceRaster *image.RGBA, paletteOK bool) adaptiveScore {
+// scoreAdaptiveMode renders spec.colour with the given palette-query verdict
+// through the production stream writer, models the terminal-visible grid, and
+// scores it against the truecolour reference raster natively and at viewing
+// distance.
+func scoreAdaptiveMode(t *testing.T, rast *cellraster.Rasteriser, spec adaptiveModeSpec, frame render.Frame, reference block.Grid, referenceRaster *image.RGBA, paletteOK bool) adaptiveScore {
 	t.Helper()
 	st := viewer.NewState(CalibCols, CalibRows+1)
 	st.Backend = viewer.BackendBlock
-	st.Colour = viewer.ColourXTerm256
+	st.Colour = spec.colour
 	st.SetPaletteQueryOK(paletteOK)
 	st.SetDiff(&block.GridDiff{})
 
@@ -264,7 +286,7 @@ func scoreMode(t *testing.T, rast *cellraster.Rasteriser, frame render.Frame, re
 	}
 
 	entries, base := parseOSC4(t, payload.Bytes())
-	visible := terminalGrid(t, reference, paletteOK, entries, base)
+	visible := terminalGrid(t, spec, reference, paletteOK, entries, base)
 	if !paletteOK {
 		assertDecodedMatchesModel(t, payload.Bytes(), visible)
 	}
@@ -274,8 +296,12 @@ func scoreMode(t *testing.T, rast *cellraster.Rasteriser, frame render.Frame, re
 	distantGot := metrics.Downscale(raster, raster.Bounds().Dx()/viewingDistanceFactor, raster.Bounds().Dy()/viewingDistanceFactor)
 	de := metrics.CIEDE2000(raster, referenceRaster)
 
+	mode := spec.baseLabel
+	if paletteOK {
+		mode = spec.fittedLabel
+	}
 	return adaptiveScore{
-		Mode:         paletteLabel(paletteOK),
+		Mode:         mode,
 		SSIMNative:   metrics.SSIM(raster, referenceRaster),
 		SSIMDistant:  metrics.SSIM(distantGot, distantRef),
 		DeltaEMean:   de.Mean,
@@ -283,15 +309,6 @@ func scoreMode(t *testing.T, rast *cellraster.Rasteriser, frame render.Frame, re
 		PayloadBytes: payload.Len(),
 		Registers:    len(entries),
 	}
-}
-
-// paletteLabel returns the technique label for a palette-query verdict, so the
-// evidence record and the log lines name which of the two 256 paths ran.
-func paletteLabel(paletteOK bool) string {
-	if paletteOK {
-		return "256-palette"
-	}
-	return "256"
 }
 
 // composeReference composes the frame through the production compose in
@@ -315,21 +332,22 @@ func composeReference(t *testing.T, frame render.Frame) block.Grid {
 
 // terminalGrid returns the reference grid with every cell colour replaced by
 // the colour the terminal actually shows for the given palette-query verdict.
-// An unanswered query maps through block.XTerm256 onto the canonical table; an
-// answered query maps through block.PaletteIndex onto a LUT rebuilt from the
-// palette the frame wrote, so the mapping is the production one in both cases.
-func terminalGrid(t *testing.T, reference block.Grid, paletteOK bool, entries color.Palette, base int) block.Grid {
+// An unanswered query maps through spec.staticIndex onto the canonical xterm
+// table; an answered query maps through block.PaletteIndex onto a LUT rebuilt
+// from the palette the frame wrote, so the mapping is the production one in
+// both cases.
+func terminalGrid(t *testing.T, spec adaptiveModeSpec, reference block.Grid, paletteOK bool, entries color.Palette, base int) block.Grid {
 	t.Helper()
 	var lut []uint8
 	if paletteOK {
 		if len(entries) == 0 {
-			t.Fatal("adaptive frame wrote no OSC 4 palette")
+			t.Fatalf("%s frame wrote no OSC 4 palette", spec.fittedLabel)
 		}
-		lut = palette.BuildLUT(nil, entries, base)
+		lut = spec.buildLUT(t, entries, base)
 	}
 	resolve := func(c color.RGBA) color.RGBA {
 		if lut == nil {
-			return block.XTerm256RGBA(block.XTerm256(c))
+			return block.XTerm256RGBA(spec.staticIndex(c))
 		}
 		reg := int(block.PaletteIndex(lut, c))
 		if reg < base || reg >= base+len(entries) {
@@ -508,15 +526,15 @@ func hueToRGB(hue float64) (r, g, b float64) {
 }
 
 // writeAdaptiveEvidence writes the whole measurement set as JSON under
-// gitignored testdata/diagnostics/adaptive-palette/, so an operator can read
-// every number the run produced without rerunning it.
-func writeAdaptiveEvidence(t *testing.T, records map[string][]adaptiveScore) {
+// gitignored testdata/diagnostics/<subdir>/, so an operator can read every
+// number the run produced without rerunning it.
+func writeAdaptiveEvidence(t *testing.T, subdir, label string, records map[string][]adaptiveScore) {
 	t.Helper()
-	dir := filepath.Join(diagnosticsOutDir(), "adaptive-palette")
+	dir := filepath.Join(diagnosticsOutDir(), subdir)
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
-	body, err := json.MarshalIndent(struct {
+	body, err := marshalJSON(struct {
 		Grid                  Viewport
 		ViewingDistanceFactor int
 		Fixtures              map[string][]adaptiveScore
@@ -524,13 +542,13 @@ func writeAdaptiveEvidence(t *testing.T, records map[string][]adaptiveScore) {
 		Grid:                  Viewport{Cols: CalibCols, Rows: CalibRows},
 		ViewingDistanceFactor: viewingDistanceFactor,
 		Fixtures:              records,
-	}, "", "  ")
+	})
 	if err != nil {
-		t.Fatalf("marshal adaptive scores: %v", err)
+		t.Fatalf("marshal %s scores: %v", label, err)
 	}
 	path := filepath.Join(dir, "scores.json")
-	if err := os.WriteFile(path, append(body, '\n'), fileMode); err != nil {
+	if err := os.WriteFile(path, body, fileMode); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
-	t.Logf("adaptive palette evidence: wrote %s", path)
+	t.Logf("%s evidence: wrote %s", label, path)
 }

@@ -8,17 +8,21 @@ import (
 	"github.com/wimpysworld/nyala/internal/render/block"
 )
 
-// TestDecodeWithPaletteResolvesAtWriteTime proves the tracker resolves a cell
+// TestPaletteTrackerResolvesAtWriteTime proves the tracker resolves a cell
 // through the registers in force where the cell was written, not through the
 // registers the stream ends with. Both cells name register 16; a second palette
 // write between them redefines it, so a decoder with one fixed table would
 // report the same colour twice.
-func TestDecodeWithPaletteResolvesAtWriteTime(t *testing.T) {
+func TestPaletteTrackerResolvesAtWriteTime(t *testing.T) {
 	payload := []byte("\x1b]4;16;rgb:ff/00/00\x1b\\\x1b[1;1H\x1b[38;5;16;48;5;17mA" +
 		"\x1b]4;16;rgb:00/00/ff\x1b\\\x1b[1;2H\x1b[38;5;16;48;5;17mB")
-	grid, events, err := DecodeWithPalette(payload, 2, 1)
+	rewritten, events, err := NewPaletteTracker().Rewrite(payload)
 	if err != nil {
-		t.Fatalf("DecodeWithPalette: %v", err)
+		t.Fatalf("Rewrite: %v", err)
+	}
+	grid, err := Decode(rewritten, 2, 1)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
 	}
 	if len(events) != 2 {
 		t.Fatalf("decoded %d palette events, want 2", len(events))

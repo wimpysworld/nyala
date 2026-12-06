@@ -1,10 +1,8 @@
 package metrics
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 )
 
@@ -41,90 +39,16 @@ func TestFixtureGateBoundarySemantics(t *testing.T) {
 	}
 }
 
-// TestFixtureGateLegacyCompatibility compares the shared loader with an
-// independent copy of the retired tools' pointer-per-field parsing contract on
-// every committed fixture.
-func TestFixtureGateLegacyCompatibility(t *testing.T) {
+// TestLoadCommittedFixtureGates checks LoadFixtureGates parses every committed
+// corpus fixture cleanly.
+func TestLoadCommittedFixtureGates(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "..", "testdata", "corpus", "layout-*", "fixture.json"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("discover fixtures: %v", err)
 	}
 	for _, path := range paths {
-		got, err := LoadFixtureGates(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := legacyFixtureGates(raw)
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s gates = %+v, legacy %+v", filepath.Base(filepath.Dir(path)), got, want)
+		if _, err := LoadFixtureGates(path); err != nil {
+			t.Errorf("LoadFixtureGates(%s): %v", filepath.Base(filepath.Dir(path)), err)
 		}
 	}
-}
-
-func legacyFixtureGates(raw []byte) FixtureGates {
-	g := DefaultFixtureGates()
-	var doc struct {
-		Placement *struct {
-			Mean       *float64 `json:"mean"`
-			Max        *float64 `json:"max"`
-			Drifted    *int     `json:"drifted"`
-			Collisions *int     `json:"collisions"`
-			OffGrid    *int     `json:"offgrid"`
-		} `json:"placement_gate"`
-		Paint *struct {
-			MeanH *float64 `json:"mean_abs_h"`
-			MaxH  *float64 `json:"max_abs_h"`
-			MeanV *float64 `json:"mean_abs_v"`
-			MaxV  *float64 `json:"max_abs_v"`
-		} `json:"paint_displace_gate"`
-		Scroll *struct {
-			Danced       *int `json:"danced"`
-			Replacements *int `json:"replacements"`
-		} `json:"scroll_dance_gate"`
-	}
-	_ = json.Unmarshal(raw, &doc)
-	if p := doc.Placement; p != nil {
-		if p.Mean != nil {
-			g.Placement.Mean = *p.Mean
-		}
-		if p.Max != nil {
-			g.Placement.Max = *p.Max
-		}
-		if p.Drifted != nil {
-			g.Placement.Drifted = *p.Drifted
-		}
-		if p.Collisions != nil {
-			g.Placement.Collisions = *p.Collisions
-		}
-		if p.OffGrid != nil {
-			g.Placement.OffGrid = *p.OffGrid
-		}
-	}
-	if p := doc.Paint; p != nil {
-		if p.MeanH != nil {
-			g.Paint.MeanH = *p.MeanH
-		}
-		if p.MaxH != nil {
-			g.Paint.MaxH = *p.MaxH
-		}
-		if p.MeanV != nil {
-			g.Paint.MeanV = *p.MeanV
-		}
-		if p.MaxV != nil {
-			g.Paint.MaxV = *p.MaxV
-		}
-	}
-	if s := doc.Scroll; s != nil {
-		if s.Danced != nil {
-			g.Scroll.Danced = *s.Danced
-		}
-		if s.Replacements != nil {
-			g.Scroll.Replacements = *s.Replacements
-		}
-	}
-	return g
 }

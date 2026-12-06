@@ -23,22 +23,26 @@
 package harness
 
 import (
-	"bytes"
-	"encoding/json"
 	"image"
 	"image/color"
 	"math"
-	"os"
-	"path/filepath"
 	"testing"
 
-	"github.com/wimpysworld/nyala/internal/cellraster"
-	"github.com/wimpysworld/nyala/internal/metrics"
 	"github.com/wimpysworld/nyala/internal/palette"
-	"github.com/wimpysworld/nyala/internal/render"
 	"github.com/wimpysworld/nyala/internal/render/block"
 	"github.com/wimpysworld/nyala/internal/viewer"
 )
+
+// greyModeSpec configures the shared adaptive-diagnostics helpers for the
+// ColourXTermGrey A/B comparison (fixed xterm grey ramp vs scene-fitted luma
+// ramp).
+var greyModeSpec = adaptiveModeSpec{
+	colour:      viewer.ColourXTermGrey,
+	baseLabel:   "grey",
+	fittedLabel: "grey-palette",
+	staticIndex: block.XTermGrey,
+	buildLUT:    buildGreyLumaLUT,
+}
 
 // greyFixtures lists the greyscale A/B inputs. The greyscale page is the case
 // the fixed ramp already sits on, the podcast page is real mixed content, the
@@ -83,8 +87,8 @@ func TestAdaptiveGreyDiagnostics(t *testing.T) {
 			reference := composeReference(t, frame)
 			raster := rasteriser.Rasterise(reference)
 
-			fixed := greyScoreMode(t, rasteriser, frame, reference, raster, false)
-			fitted := greyScoreMode(t, rasteriser, frame, reference, raster, true)
+			fixed := scoreAdaptiveMode(t, rasteriser, greyModeSpec, frame, reference, raster, false)
+			fitted := scoreAdaptiveMode(t, rasteriser, greyModeSpec, frame, reference, raster, true)
 			records[fx.Name] = []adaptiveScore{fixed, fitted}
 
 			for _, s := range []adaptiveScore{fixed, fitted} {
@@ -102,26 +106,11 @@ func TestAdaptiveGreyDiagnostics(t *testing.T) {
 				t.Fatalf("fixed ramp wrote %d palette registers, want none", fixed.Registers)
 			}
 			assertGreyWins(t, fx.Name, fixed, fitted)
-			assertGreyFloors(t, fx.Name, fixed, fitted)
+			assertAdaptiveFloors(t, greyFloorTable, "fixed ramp", "fitted ramp", fx.Name, fixed, fitted)
 		})
 	}
 
-	writeGreyEvidence(t, records)
-}
-
-// greyFloors holds the per-fixture absolute floors and ceilings for the two
-// greyscale modes. Every number beside a floor is the value measured on amd64
-// at the pinned 120x40 grid; the floor is the measurement rounded down with
-// headroom, so a later reader can re-derive the margin without rerunning.
-type greyFloors struct {
-	// FixedSSIM is the floor on the fixed-ramp native SSIM.
-	FixedSSIM float64
-	// FittedSSIM is the floor on the fitted-ramp native SSIM.
-	FittedSSIM float64
-	// FittedSSIMDistant is the floor on the fitted-ramp viewing-distance SSIM.
-	FittedSSIMDistant float64
-	// FittedDeltaE is the ceiling on the fitted-ramp mean CIEDE2000 dE.
-	FittedDeltaE float64
+	writeAdaptiveEvidence(t, "adaptive-grey", "adaptive grey", records)
 }
 
 // greyFloorTable records one floor set per fixture. Every row's comment
@@ -130,16 +119,16 @@ type greyFloors struct {
 // then the fixed native SSIM and the fixed mean dE. The SSIM floors sit about
 // 0.01 below the measurement and the dE ceilings about 25% above it, so the
 // gate rejects a real regression and tolerates metric drift.
-var greyFloorTable = map[string]greyFloors{
+var greyFloorTable = map[string]adaptiveFloors{
 	// fitted 0.994671991 / 0.995332034 / 0.562, fixed 0.972685247 / 2.393.
-	"testpage-01-grayscale": {FixedSSIM: 0.96, FittedSSIM: 0.98, FittedSSIMDistant: 0.98, FittedDeltaE: 0.75},
+	"testpage-01-grayscale": {BaseSSIM: 0.96, FittedSSIM: 0.98, FittedSSIMDistant: 0.98, FittedDeltaE: 0.75},
 	// fitted 0.994250809 / 0.996825422 / 2.628, fixed 0.984175238 / 2.945.
-	"linuxmatters": {FixedSSIM: 0.97, FittedSSIM: 0.98, FittedSSIMDistant: 0.98, FittedDeltaE: 3.30},
+	"linuxmatters": {BaseSSIM: 0.97, FittedSSIM: 0.98, FittedSSIMDistant: 0.98, FittedDeltaE: 3.30},
 	// fitted 0.995870087 / 0.987586726 / 22.509, fixed 0.990556990 / 22.540. The
 	// dE is the discarded blue chroma, equal in both modes; SSIM is the rule here.
-	"gradient-narrow-blue": {FixedSSIM: 0.98, FittedSSIM: 0.98, FittedSSIMDistant: 0.97, FittedDeltaE: 28.20},
+	"gradient-narrow-blue": {BaseSSIM: 0.98, FittedSSIM: 0.98, FittedSSIMDistant: 0.97, FittedDeltaE: 28.20},
 	// fitted 0.981689249 / 0.972287925 / 0.518, fixed 0.966301880 / 0.669.
-	"gradient-dark": {FixedSSIM: 0.95, FittedSSIM: 0.97, FittedSSIMDistant: 0.96, FittedDeltaE: 0.65},
+	"gradient-dark": {BaseSSIM: 0.95, FittedSSIM: 0.97, FittedSSIMDistant: 0.96, FittedDeltaE: 0.65},
 }
 
 // assertGreyWins applies the relative rules: on every fixture the fitted ramp
@@ -159,126 +148,22 @@ func assertGreyWins(t *testing.T, name string, fixed, fitted adaptiveScore) {
 	}
 }
 
-// assertGreyFloors applies the fixture's absolute floors to both modes and
-// fails naming the mode, the metric, the measurement, and the floor.
-func assertGreyFloors(t *testing.T, name string, fixed, fitted adaptiveScore) {
+// buildGreyLumaLUT validates that entries form a pure-grey ramp within the
+// writable palette budget and builds the production luma LUT for them.
+func buildGreyLumaLUT(t *testing.T, entries color.Palette, base int) []uint8 {
 	t.Helper()
-	floors, ok := greyFloorTable[name]
-	if !ok {
-		t.Fatalf("fixture %q has no floor entry", name)
+	if base < palette.BudgetBase || base+len(entries)-1 > 255 {
+		t.Fatalf("fitted ramp covers registers %d..%d, want a run inside %d..255", base, base+len(entries)-1, palette.BudgetBase)
 	}
-	assertFinite(t, "fixed ssim_native", fixed.SSIMNative)
-	assertFinite(t, "fitted ssim_native", fitted.SSIMNative)
-	assertFinite(t, "fitted ssim_distant", fitted.SSIMDistant)
-	assertFinite(t, "fitted de_mean", fitted.DeltaEMean)
-
-	if fixed.SSIMNative < floors.FixedSSIM-metricEpsilon {
-		t.Fatalf("fixed ramp native SSIM = %.9f, floor %.6f", fixed.SSIMNative, floors.FixedSSIM)
-	}
-	if fitted.SSIMNative < floors.FittedSSIM-metricEpsilon {
-		t.Fatalf("fitted ramp native SSIM = %.9f, floor %.6f", fitted.SSIMNative, floors.FittedSSIM)
-	}
-	if fitted.SSIMDistant < floors.FittedSSIMDistant-metricEpsilon {
-		t.Fatalf("fitted ramp viewing-distance SSIM = %.9f, floor %.6f", fitted.SSIMDistant, floors.FittedSSIMDistant)
-	}
-	if fitted.DeltaEMean > floors.FittedDeltaE+metricEpsilon {
-		t.Fatalf("fitted ramp mean dE = %.9f, ceiling %.6f", fitted.DeltaEMean, floors.FittedDeltaE)
-	}
-}
-
-// greyScoreMode renders ColourXTermGrey with the given palette-query verdict
-// through the production stream writer, models the terminal-visible grid, and
-// scores it against the truecolour reference raster natively and at viewing
-// distance. It is scoreMode with the grey mode selected.
-func greyScoreMode(t *testing.T, rast *cellraster.Rasteriser, frame render.Frame, reference block.Grid, referenceRaster *image.RGBA, paletteOK bool) adaptiveScore {
-	t.Helper()
-	st := viewer.NewState(CalibCols, CalibRows+1)
-	st.Backend = viewer.BackendBlock
-	st.Colour = viewer.ColourXTermGrey
-	st.SetPaletteQueryOK(paletteOK)
-	st.SetDiff(&block.GridDiff{})
-
-	var payload bytes.Buffer
-	if err := st.RenderStreamFrame(frame, &payload); err != nil {
-		t.Fatalf("RenderStreamFrame: %v", err)
-	}
-
-	entries, base := parseOSC4(t, payload.Bytes())
-	visible := greyTerminalGrid(t, reference, paletteOK, entries, base)
-	if !paletteOK {
-		assertDecodedMatchesModel(t, payload.Bytes(), visible)
-	}
-
-	raster := rast.Rasterise(visible)
-	distantRef := metrics.Downscale(referenceRaster, referenceRaster.Bounds().Dx()/viewingDistanceFactor, referenceRaster.Bounds().Dy()/viewingDistanceFactor)
-	distantGot := metrics.Downscale(raster, raster.Bounds().Dx()/viewingDistanceFactor, raster.Bounds().Dy()/viewingDistanceFactor)
-	de := metrics.CIEDE2000(raster, referenceRaster)
-
-	return adaptiveScore{
-		Mode:         greyLabel(paletteOK),
-		SSIMNative:   metrics.SSIM(raster, referenceRaster),
-		SSIMDistant:  metrics.SSIM(distantGot, distantRef),
-		DeltaEMean:   de.Mean,
-		DeltaEP95:    de.P95,
-		PayloadBytes: payload.Len(),
-		Registers:    len(entries),
-	}
-}
-
-// greyLabel returns the technique label for a palette-query verdict, so the
-// evidence record and the log lines name which of the two grey paths ran.
-func greyLabel(paletteOK bool) string {
-	if paletteOK {
-		return "grey-palette"
-	}
-	return "grey"
-}
-
-// greyTerminalGrid returns the reference grid with every cell colour replaced
-// by the colour the terminal shows for the given palette-query verdict in the
-// grey mode. An unanswered query maps through block.XTermGrey onto the fixed
-// xterm ramp; an answered query maps through block.PaletteIndex onto a luma
-// LUT rebuilt from the ramp the frame wrote, so the mapping is the production
-// one in both cases. Every entry of a luma ramp is a pure grey, so the ramp's
-// levels are the entries' red channel; a non-grey entry fails the test.
-func greyTerminalGrid(t *testing.T, reference block.Grid, paletteOK bool, entries color.Palette, base int) block.Grid {
-	t.Helper()
-	var lut []uint8
-	if paletteOK {
-		if len(entries) == 0 {
-			t.Fatal("fitted grey frame wrote no OSC 4 palette")
+	levels := make([]uint8, 0, len(entries))
+	for i, entry := range entries {
+		r, g, b, _ := entry.RGBA()
+		if r != g || g != b {
+			t.Fatalf("OSC 4 entry %d = %v, want a pure grey", i, entry)
 		}
-		if base < palette.BudgetBase || base+len(entries)-1 > 255 {
-			t.Fatalf("fitted ramp covers registers %d..%d, want a run inside %d..255", base, base+len(entries)-1, palette.BudgetBase)
-		}
-		levels := make([]uint8, 0, len(entries))
-		for i, entry := range entries {
-			r, g, b, _ := entry.RGBA()
-			if r != g || g != b {
-				t.Fatalf("OSC 4 entry %d = %v, want a pure grey", i, entry)
-			}
-			levels = append(levels, uint8(r>>8)) //nolint:gosec // A 16-bit channel shifted to 8 bits.
-		}
-		lut = palette.BuildLumaLUT(nil, levels, base)
+		levels = append(levels, uint8(r>>8)) //nolint:gosec // A 16-bit channel shifted to 8 bits.
 	}
-	resolve := func(c color.RGBA) color.RGBA {
-		if lut == nil {
-			return block.XTerm256RGBA(block.XTermGrey(c))
-		}
-		reg := int(block.PaletteIndex(lut, c))
-		if reg < base || reg >= base+len(entries) {
-			t.Fatalf("register %d is outside the written range %d..%d", reg, base, base+len(entries)-1)
-		}
-		r, g, b, _ := entries[reg-base].RGBA()
-		return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 0xff}
-	}
-	out := block.Grid{Cols: reference.Cols, Rows: reference.Rows, Cells: make([]block.Cell, len(reference.Cells))}
-	copy(out.Cells, reference.Cells)
-	for i := range out.Cells {
-		out.Cells[i].FG = resolve(out.Cells[i].FG)
-		out.Cells[i].BG = resolve(out.Cells[i].BG)
-	}
-	return out
+	return palette.BuildLumaLUT(nil, levels, base)
 }
 
 // greyDarkGradient builds a neutral synthetic fixture confined to the dark end
@@ -297,32 +182,4 @@ func greyDarkGradient(width, height int) *image.RGBA {
 		}
 	}
 	return img
-}
-
-// writeGreyEvidence writes the whole measurement set as JSON under gitignored
-// testdata/diagnostics/adaptive-grey/, so an operator can read every number
-// the run produced without rerunning it.
-func writeGreyEvidence(t *testing.T, records map[string][]adaptiveScore) {
-	t.Helper()
-	dir := filepath.Join(diagnosticsOutDir(), "adaptive-grey")
-	if err := os.MkdirAll(dir, dirMode); err != nil {
-		t.Fatalf("mkdir %s: %v", dir, err)
-	}
-	body, err := json.MarshalIndent(struct {
-		Grid                  Viewport
-		ViewingDistanceFactor int
-		Fixtures              map[string][]adaptiveScore
-	}{
-		Grid:                  Viewport{Cols: CalibCols, Rows: CalibRows},
-		ViewingDistanceFactor: viewingDistanceFactor,
-		Fixtures:              records,
-	}, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal grey scores: %v", err)
-	}
-	path := filepath.Join(dir, "scores.json")
-	if err := os.WriteFile(path, append(body, '\n'), fileMode); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-	t.Logf("adaptive grey evidence: wrote %s", path)
 }

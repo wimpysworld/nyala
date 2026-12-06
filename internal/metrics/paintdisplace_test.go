@@ -42,184 +42,87 @@ func paintGlyphBlock(img *image.RGBA, x0, y0, x1, y1 int, c PaintColour) {
 	}
 }
 
-// TestPaintDisplacementAligned checks a run whose painted ink sits exactly at its
-// DOM-snapped cell scores zero displacement on both axes. The glyph paints at device
-// x 24 (col 3) and y 48 (row 3), matching Col 3 Row 3.
-func TestPaintDisplacementAligned(t *testing.T) {
-	img := newPaintImage(120, 80)
+// TestPaintDisplacementOffsets checks aligned runs and horizontal or vertical
+// shifts within the nearest-first scan window report their signed cell offsets
+// without skipping the run.
+func TestPaintDisplacementOffsets(t *testing.T) {
 	dark := PaintColour{R: 51, G: 51, B: 51}
-	paintGlyphBlock(img, 24, 48, 30, 56, dark)
-	runs := []PaintRun{
-		{Text: "hi", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
+	cases := []struct {
+		name       string
+		w, h       int
+		inkX, inkY int
+		wantH      float64
+		wantV      float64
+	}{
+		{"aligned", 120, 80, 24, 48, 0, 0},
+		{"horizontal shift +2", 120, 80, 40, 48, 2, 0},
+		{"vertical shift +1", 120, 96, 24, 64, 0, 1},
+		{"vertical drift +3", 120, 128, 24, 96, 0, 3},
+		{"left drift -1", 120, 80, 16, 48, -1, 0},
 	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 1 {
-		t.Fatalf("Measured = %d, want 1", got.Measured)
-	}
-	if math.Abs(got.MeanAbsH) > paintEps || math.Abs(got.MaxAbsH) > paintEps {
-		t.Errorf("horizontal displacement = mean %v max %v, want ~0", got.MeanAbsH, got.MaxAbsH)
-	}
-	if math.Abs(got.MeanAbsV) > paintEps || math.Abs(got.MaxAbsV) > paintEps {
-		t.Errorf("vertical displacement = mean %v max %v, want ~0", got.MeanAbsV, got.MaxAbsV)
-	}
-	if got.SkippedFraction != 0 {
-		t.Errorf("SkippedFraction = %v, want 0", got.SkippedFraction)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			img := newPaintImage(tc.w, tc.h)
+			paintGlyphBlock(img, tc.inkX, tc.inkY, tc.inkX+6, tc.inkY+8, dark)
+			runs := []PaintRun{
+				{Text: "hi", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
+			}
+			got := PaintDisplacement(img, runs, paintCellW, paintCellH)
+			if got.Measured != 1 {
+				t.Fatalf("Measured = %d, want 1", got.Measured)
+			}
+			if got.SkippedFraction != 0 {
+				t.Errorf("SkippedFraction = %v, want 0", got.SkippedFraction)
+			}
+			if len(got.PerRun) != 1 || got.PerRun[0].H != tc.wantH || got.PerRun[0].V != tc.wantV {
+				t.Errorf("PerRun = %+v, want H %v V %v", got.PerRun, tc.wantH, tc.wantV)
+			}
+			if math.Abs(got.MeanAbsH-math.Abs(tc.wantH)) > paintEps || math.Abs(got.MaxAbsH-math.Abs(tc.wantH)) > paintEps {
+				t.Errorf("horizontal abs = mean %v max %v, want %v", got.MeanAbsH, got.MaxAbsH, math.Abs(tc.wantH))
+			}
+			if math.Abs(got.MeanAbsV-math.Abs(tc.wantV)) > paintEps || math.Abs(got.MaxAbsV-math.Abs(tc.wantV)) > paintEps {
+				t.Errorf("vertical abs = mean %v max %v, want %v", got.MeanAbsV, got.MaxAbsV, math.Abs(tc.wantV))
+			}
+		})
 	}
 }
 
-// TestPaintDisplacementHorizontalShift checks a run whose painted ink sits two cells
-// right of its DOM-snapped column reports a +2 horizontal displacement. The DOM says
-// Col 3 but the paint lands at device x 40 (col 5).
-func TestPaintDisplacementHorizontalShift(t *testing.T) {
-	img := newPaintImage(120, 80)
+// TestPaintDisplacementSkips checks unmeasurable runs (wide script, ink outside
+// the bounded scan window, and low-contrast ink) are skipped and counted toward
+// SkippedFraction instead of scoring a false displacement.
+func TestPaintDisplacementSkips(t *testing.T) {
 	dark := PaintColour{R: 51, G: 51, B: 51}
-	paintGlyphBlock(img, 40, 48, 46, 56, dark)
-	runs := []PaintRun{
-		{Text: "hi", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
-	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 1 {
-		t.Fatalf("Measured = %d, want 1", got.Measured)
-	}
-	if math.Abs(got.MeanAbsH-2) > paintEps {
-		t.Errorf("MeanAbsH = %v, want 2", got.MeanAbsH)
-	}
-	if len(got.PerRun) != 1 || got.PerRun[0].H != 2 {
-		t.Errorf("PerRun H = %+v, want H 2", got.PerRun)
-	}
-	if math.Abs(got.MeanAbsV) > paintEps {
-		t.Errorf("MeanAbsV = %v, want 0", got.MeanAbsV)
-	}
-}
-
-// TestPaintDisplacementVerticalShift checks a run whose painted ink sits one cell
-// below its DOM-snapped row reports a +1 vertical displacement. The DOM says Row 3 but
-// the paint lands at device y 64 (row 4), one cell below the box band.
-func TestPaintDisplacementVerticalShift(t *testing.T) {
-	img := newPaintImage(120, 96)
-	dark := PaintColour{R: 51, G: 51, B: 51}
-	paintGlyphBlock(img, 24, 64, 30, 72, dark)
-	runs := []PaintRun{
-		{Text: "hi", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
-	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 1 {
-		t.Fatalf("Measured = %d, want 1", got.Measured)
-	}
-	if math.Abs(got.MeanAbsV-1) > paintEps {
-		t.Errorf("MeanAbsV = %v, want 1", got.MeanAbsV)
-	}
-	if math.Abs(got.MeanAbsH) > paintEps {
-		t.Errorf("MeanAbsH = %v, want 0", got.MeanAbsH)
-	}
-}
-
-// TestPaintDisplacementVerticalDrift checks that the bounded nearest-first row
-// window finds ink three cells below its DOM-snapped row and reports vdrift +3
-// instead of excluding the run from the score. The DOM says Row 3 but the paint
-// lands at device y 96 (row 6).
-func TestPaintDisplacementVerticalDrift(t *testing.T) {
-	img := newPaintImage(120, 128)
-	dark := PaintColour{R: 51, G: 51, B: 51}
-	paintGlyphBlock(img, 24, 96, 30, 104, dark)
-	runs := []PaintRun{
-		{Text: "hi", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
-	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 1 {
-		t.Fatalf("Measured = %d, want 1", got.Measured)
-	}
-	if len(got.PerRun) != 1 || got.PerRun[0].V != 3 {
-		t.Errorf("PerRun V = %+v, want V 3", got.PerRun)
-	}
-	if math.Abs(got.MeanAbsH) > paintEps {
-		t.Errorf("MeanAbsH = %v, want 0", got.MeanAbsH)
-	}
-	if got.SkippedFraction != 0 {
-		t.Errorf("SkippedFraction = %v, want 0 (the drifted run is measured, not skipped)", got.SkippedFraction)
-	}
-}
-
-// TestPaintDisplacementLeftDrift checks that the symmetric nearest-first column
-// window finds ink one cell left of its DOM-snapped column and reports hdrift -1
-// instead of excluding the run from the score. The DOM says Col 3 but the paint
-// lands at device x 16 (col 2).
-func TestPaintDisplacementLeftDrift(t *testing.T) {
-	img := newPaintImage(120, 80)
-	dark := PaintColour{R: 51, G: 51, B: 51}
-	paintGlyphBlock(img, 16, 48, 22, 56, dark)
-	runs := []PaintRun{
-		{Text: "hi", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
-	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 1 {
-		t.Fatalf("Measured = %d, want 1", got.Measured)
-	}
-	if len(got.PerRun) != 1 || got.PerRun[0].H != -1 {
-		t.Errorf("PerRun H = %+v, want H -1", got.PerRun)
-	}
-	if got.SkippedFraction != 0 {
-		t.Errorf("SkippedFraction = %v, want 0 (the left-drifted run is measured, not skipped)", got.SkippedFraction)
-	}
-}
-
-// TestPaintDisplacementSkipsWideScript checks a wide-script run is skipped, not
-// scored, and counts toward SkippedFraction. No ink is painted for it, but the skip is
-// the script test, not the missing ink.
-func TestPaintDisplacementSkipsWideScript(t *testing.T) {
-	img := newPaintImage(120, 80)
-	dark := PaintColour{R: 51, G: 51, B: 51}
-	runs := []PaintRun{
-		{Text: "世界", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 32, H: 16, CellW: paintCellW},
-	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 0 {
-		t.Errorf("Measured = %d, want 0", got.Measured)
-	}
-	if got.Skipped != 1 {
-		t.Errorf("Skipped = %d, want 1", got.Skipped)
-	}
-	if got.SkippedFraction != 1 {
-		t.Errorf("SkippedFraction = %v, want 1", got.SkippedFraction)
-	}
-}
-
-// TestPaintDisplacementSkipsUnreadableInk checks a run whose ink the window never
-// finds is skipped and counted, so an unreadable run inflates SkippedFraction rather
-// than scoring a false zero. The DOM box is at col 3, but the only dark ink sits far
-// right, outside the four-cell window.
-func TestPaintDisplacementSkipsUnreadableInk(t *testing.T) {
-	img := newPaintImage(200, 80)
-	dark := PaintColour{R: 51, G: 51, B: 51}
-	paintGlyphBlock(img, 160, 48, 166, 56, dark)
-	runs := []PaintRun{
-		{Text: "hi", Col: 3, Row: 3, FG: dark, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
-	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 0 {
-		t.Errorf("Measured = %d, want 0", got.Measured)
-	}
-	if got.Skipped != 1 || got.SkippedFraction != 1 {
-		t.Errorf("Skipped = %d frac %v, want 1 and 1", got.Skipped, got.SkippedFraction)
-	}
-}
-
-// TestPaintDisplacementSkipsLowContrast checks a run whose foreground barely differs
-// from its band background is skipped, not scored on paint the colour scan cannot
-// separate from noise. A near-white run on a white page is unmeasurable.
-func TestPaintDisplacementSkipsLowContrast(t *testing.T) {
-	img := newPaintImage(120, 80)
 	faint := PaintColour{R: 250, G: 250, B: 250}
-	paintGlyphBlock(img, 24, 48, 30, 56, faint)
-	runs := []PaintRun{
-		{Text: "hi", Col: 3, Row: 3, FG: faint, X: 24, Y: 48, W: 16, H: 16, CellW: paintCellW},
+	cases := []struct {
+		name     string
+		imgW     int
+		paintInk bool
+		inkX     int
+		fg       PaintColour
+		text     string
+		runW     float64
+	}{
+		{"wide script", 120, false, 0, dark, "世界", 32},
+		{"unreadable ink outside window", 200, true, 160, dark, "hi", 16},
+		{"low contrast", 120, true, 24, faint, "hi", 16},
 	}
-	got := PaintDisplacement(img, runs, paintCellW, paintCellH)
-	if got.Measured != 0 {
-		t.Errorf("Measured = %d, want 0", got.Measured)
-	}
-	if got.Skipped != 1 {
-		t.Errorf("Skipped = %d, want 1", got.Skipped)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			img := newPaintImage(tc.imgW, 80)
+			if tc.paintInk {
+				paintGlyphBlock(img, tc.inkX, 48, tc.inkX+6, 56, tc.fg)
+			}
+			runs := []PaintRun{
+				{Text: tc.text, Col: 3, Row: 3, FG: tc.fg, X: 24, Y: 48, W: tc.runW, H: 16, CellW: paintCellW},
+			}
+			got := PaintDisplacement(img, runs, paintCellW, paintCellH)
+			if got.Measured != 0 {
+				t.Errorf("Measured = %d, want 0", got.Measured)
+			}
+			if got.Skipped != 1 || got.SkippedFraction != 1 {
+				t.Errorf("Skipped = %d frac %v, want 1 and 1", got.Skipped, got.SkippedFraction)
+			}
+		})
 	}
 }
 

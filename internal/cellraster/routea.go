@@ -5,8 +5,8 @@
 //
 // The cell raster is pinned at the Route A size of 8x16 pixels (1:2 aspect).
 // The output is deterministic: the same grid rasterises to a
-// byte-identical *image.RGBA across runs, and PNG writes are timestamp-free, so
-// golden frames stay stable. Channel order is RGBA throughout.
+// byte-identical *image.RGBA across runs, so golden frames stay stable.
+// Channel order is RGBA throughout.
 package cellraster
 
 import (
@@ -14,8 +14,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/png"
-	"io"
 
 	xfont "golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -178,12 +176,4 @@ func (c clip) Set(x, y int, col color.Color) {
 	if (image.Point{X: x, Y: y}).In(c.rect) {
 		c.img.Set(x, y, col)
 	}
-}
-
-// EncodePNG writes img to w as a timestamp-free PNG. The PNG encoder embeds no
-// timestamp, so encoding the same image yields a byte-identical stream across
-// runs, keeping golden frames stable.
-func EncodePNG(w io.Writer, img image.Image) error {
-	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
-	return enc.Encode(w, img)
 }

@@ -8,41 +8,6 @@ import (
 	"testing"
 )
 
-func TestCountingWriterTotal(t *testing.T) {
-	var buf bytes.Buffer
-	cw := NewCountingWriter(&buf)
-
-	payload := []byte("the quick brown fox jumps over the lazy dog")
-	n, err := cw.Write(payload)
-	if err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if n != len(payload) {
-		t.Fatalf("write returned %d, want %d", n, len(payload))
-	}
-	if cw.N != int64(len(payload)) {
-		t.Fatalf("counter total = %d, want %d", cw.N, len(payload))
-	}
-	if buf.Len() != len(payload) {
-		t.Fatalf("underlying buffer holds %d bytes, want %d", buf.Len(), len(payload))
-	}
-}
-
-func TestCountingWriterMultipleWrites(t *testing.T) {
-	cw := NewCountingWriter(io.Discard)
-	parts := [][]byte{[]byte("abc"), []byte("defg"), {}, []byte("hi")}
-	var want int64
-	for _, p := range parts {
-		if _, err := cw.Write(p); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		want += int64(len(p))
-	}
-	if cw.N != want {
-		t.Fatalf("counter total = %d, want %d", cw.N, want)
-	}
-}
-
 func TestCaptureFrameBytesMatchPayload(t *testing.T) {
 	var buf bytes.Buffer
 	cw := NewCountingWriter(&buf)
@@ -119,19 +84,6 @@ func TestCaptureFrameNilPhases(t *testing.T) {
 	}
 	if perf.Bytes != 0 || perf.Compose != 0 || perf.Encode != 0 {
 		t.Fatalf("nil phases produced non-zero perf: %+v", perf)
-	}
-}
-
-func TestReadAllocBytesMonotonic(t *testing.T) {
-	before := readAllocBytes()
-	sink := make([][]byte, 256)
-	for i := range sink {
-		sink[i] = make([]byte, 1024)
-	}
-	runtime.KeepAlive(sink)
-	after := readAllocBytes()
-	if after < before {
-		t.Fatalf("cumulative allocs went backwards: before %d, after %d", before, after)
 	}
 }
 

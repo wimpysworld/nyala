@@ -45,48 +45,19 @@ func srgbToLinear(v uint8) float64 {
 	return math.Pow((c+0.055)/1.055, 2.4)
 }
 
-// WCAGStats holds the WCAG contrast summary over an owned cell grid: the
-// per-cell foreground/background contrast ratios reduced to a minimum, a mean,
-// and the count of cells below the WCAGThreshold of 4.5:1. It is a no-reference
-// legibility co-signal: it reads only the grid the renderer owns, never OCR.
-type WCAGStats struct {
-	// Min is the lowest per-cell contrast ratio across the grid. It surfaces
-	// the worst-legibility cell.
-	Min float64
-	// Mean is the arithmetic mean per-cell contrast ratio across the grid.
-	Mean float64
-	// BelowThreshold is the count of cells whose contrast is below 4.5:1.
-	BelowThreshold int
-}
-
-// WCAGGrid summarises the WCAG contrast over every cell of an owned block grid,
-// taking each cell's foreground against its background. It returns the minimum
-// ratio, the mean ratio, and the count of cells below 4.5:1. An empty grid
-// yields a zero-value WCAGStats. Channel order is RGBA and alpha is ignored.
-func WCAGGrid(g block.Grid) WCAGStats {
-	n := len(g.Cells)
-	if n == 0 {
-		return WCAGStats{}
+// WCAGGrid returns the lowest per-cell WCAG contrast ratio across an owned
+// block grid, taking each cell's foreground against its background. An empty
+// grid yields 0. Channel order is RGBA and alpha is ignored.
+func WCAGGrid(g block.Grid) float64 {
+	if len(g.Cells) == 0 {
+		return 0
 	}
-	min := math.Inf(1)
-	var sum float64
-	var below int
+	lowest := math.Inf(1)
 	for i := range g.Cells {
 		c := g.Cells[i]
-		ratio := WCAGContrast(c.FG.R, c.FG.G, c.FG.B, c.BG.R, c.BG.G, c.BG.B)
-		if ratio < min {
-			min = ratio
-		}
-		sum += ratio
-		if ratio < WCAGThreshold {
-			below++
-		}
+		lowest = min(lowest, WCAGContrast(c.FG.R, c.FG.G, c.FG.B, c.BG.R, c.BG.G, c.BG.B))
 	}
-	return WCAGStats{
-		Min:            min,
-		Mean:           sum / float64(n),
-		BelowThreshold: below,
-	}
+	return lowest
 }
 
 // LaplacianVariance returns the variance of the discrete Laplacian over the

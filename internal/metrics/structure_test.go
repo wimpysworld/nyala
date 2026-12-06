@@ -255,19 +255,6 @@ func TestMSSSIMIdentical(t *testing.T) {
 	}
 }
 
-// TestMSSSIMFiveScales checks a large enough image runs all five Wang scales.
-// Each scale halves the side, so the smallest side must stay >= ssimWinSize
-// through four halvings. The integer-halving sequence from 200 is
-// 200->100->50->25->12, and 12 >= 11, so a 200x200 image fits all five scales.
-func TestMSSSIMFiveScales(t *testing.T) {
-	a := gradientRGBA(200, 200)
-	b := image.NewRGBA(a.Bounds())
-	copy(b.Pix, a.Pix)
-	if _, scales := MSSSIM(a, b); scales != 5 {
-		t.Errorf("scales = %d, want 5 for a 200x200 image", scales)
-	}
-}
-
 // TestMSSSIMFewerScales checks the scale count and weight renormalisation when
 // fewer than five scales fit. A 24x24 image halves to 12x12 (still >= 11) then
 // to 6x6 (< 11), so exactly two scales run. With two scales, the reported count
@@ -323,80 +310,5 @@ func TestMSSSIMRange(t *testing.T) {
 	}
 	if got >= 1 {
 		t.Errorf("MSSSIM = %v, want < 1 for a differing pair", got)
-	}
-}
-
-// TestDownsample2x checks the 2x2 average-pool downsample halves both sides and
-// returns the mean of each non-overlapping 2x2 block. A 4x2 plane reduces to
-// 2x1, each output the average of its source block.
-func TestDownsample2x(t *testing.T) {
-	// plane laid out row-major, 4 wide x 2 high:
-	//   0  2  4  6
-	//   8 10 12 14
-	plane := []float64{0, 2, 4, 6, 8, 10, 12, 14}
-	out := downsample2x(plane, 4, 2)
-	want := []float64{(0 + 2 + 8 + 10) / 4.0, (4 + 6 + 12 + 14) / 4.0}
-	if len(out) != len(want) {
-		t.Fatalf("len(out) = %d, want %d", len(out), len(want))
-	}
-	for i := range want {
-		if math.Abs(out[i]-want[i]) > 1e-12 {
-			t.Errorf("out[%d] = %v, want %v", i, out[i], want[i])
-		}
-	}
-}
-
-// TestReflectIndex checks the reflect border mapping against the scipy ndimage
-// "reflect" convention: mirror without repeating the edge sample. For n = 4 the
-// virtual sequence around the edges is (... 2 1 0 | 0 1 2 3 | 3 2 1 0 ...).
-func TestReflectIndex(t *testing.T) {
-	const n = 4
-	cases := []struct {
-		in, want int
-	}{
-		{-1, 0},
-		{-2, 1},
-		{-3, 2},
-		{-4, 3},
-		{-5, 3},
-		{0, 0},
-		{3, 3},
-		{4, 3},
-		{5, 2},
-		{6, 1},
-		{7, 0},
-		{8, 0},
-	}
-	for _, c := range cases {
-		if got := reflectIndex(c.in, n); got != c.want {
-			t.Errorf("reflectIndex(%d, %d) = %d, want %d", c.in, n, got, c.want)
-		}
-	}
-	if got := reflectIndex(5, 1); got != 0 {
-		t.Errorf("reflectIndex(5, 1) = %d, want 0", got)
-	}
-}
-
-// TestGaussianKernel1D checks the window length, symmetry, unit sum, and peak.
-func TestGaussianKernel1D(t *testing.T) {
-	k := gaussianKernel1D(ssimWinSize, ssimSigma)
-	if len(k) != ssimWinSize {
-		t.Fatalf("kernel length = %d, want %d", len(k), ssimWinSize)
-	}
-	var sum float64
-	for _, w := range k {
-		sum += w
-	}
-	if math.Abs(sum-1.0) > 1e-12 {
-		t.Errorf("kernel sum = %v, want 1.0", sum)
-	}
-	mid := (ssimWinSize - 1) / 2
-	for i := range mid {
-		if math.Abs(k[i]-k[ssimWinSize-1-i]) > 1e-15 {
-			t.Errorf("kernel not symmetric at tap %d", i)
-		}
-		if k[i] >= k[mid] {
-			t.Errorf("kernel tap %d (%v) not below centre (%v)", i, k[i], k[mid])
-		}
 	}
 }

@@ -16,17 +16,17 @@ func TestBaselineRoundTrip(t *testing.T) {
 	if b == nil {
 		t.Skip("no committed baseline; seed it with UPDATE_BASELINE=1")
 	}
-	a1, err := MarshalBaseline(*b)
+	a1, err := marshalJSON(*b)
 	if err != nil {
-		t.Fatalf("MarshalBaseline: %v", err)
+		t.Fatalf("marshalJSON: %v", err)
 	}
 	var rt Baseline
 	if err := json.Unmarshal(a1, &rt); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	a2, err := MarshalBaseline(rt)
+	a2, err := marshalJSON(rt)
 	if err != nil {
-		t.Fatalf("MarshalBaseline: %v", err)
+		t.Fatalf("marshalJSON: %v", err)
 	}
 	if string(a1) != string(a2) {
 		t.Fatal("baseline marshal not stable across a round trip")

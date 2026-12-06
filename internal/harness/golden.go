@@ -2,7 +2,6 @@ package harness
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/wimpysworld/nyala/internal/render/block"
@@ -22,10 +21,10 @@ UPDATE_GOLDEN=1 go test ./internal/harness/...
 const gridFileName = "grid"
 
 // EncodeGrid serialises a grid and its per-cell text flags to the deterministic
-// golden archive bytes for one page. flags must be nil or len Cols*Rows in
-// row-major order; a nil slice classifies every cell as a bitmap cell. The
-// output is byte-identical for identical inputs.
-func EncodeGrid(page string, g block.Grid, flags []bool) []byte {
+// golden archive bytes. flags must be nil or len Cols*Rows in row-major order;
+// a nil slice classifies every cell as a bitmap cell. The output is
+// byte-identical for identical inputs.
+func EncodeGrid(g block.Grid, flags []bool) []byte {
 	var b strings.Builder
 	b.WriteString(goldenArchiveComment)
 	b.WriteString("-- " + gridFileName + " --\n")
@@ -38,11 +37,11 @@ func EncodeGrid(page string, g block.Grid, flags []bool) []byte {
 				text = flags[i]
 			}
 			fmt.Fprintf(
-				&b, "%d,%d %s %s %s %s\n",
+				&b, "%d,%d U+%X %02X%02X%02X %02X%02X%02X %s\n",
 				col, row,
-				glyphField(c.Glyph),
-				hexRGB(c.FG.R, c.FG.G, c.FG.B),
-				hexRGB(c.BG.R, c.BG.G, c.BG.B),
+				c.Glyph,
+				c.FG.R, c.FG.G, c.FG.B,
+				c.BG.R, c.BG.G, c.BG.B,
 				flagField(text),
 			)
 		}
@@ -50,26 +49,13 @@ func EncodeGrid(page string, g block.Grid, flags []bool) []byte {
 	return []byte(b.String())
 }
 
-// CompareGolden compares the encoded grid for page against the committed archive
-// at path. It returns ok true when they match byte for byte. When update is
-// true it writes the encoded bytes to path only if they differ (write-if-
-// changed), creating parent directories as needed, and reports ok true once the
-// file matches. A missing file under update is treated as changed and written.
-func CompareGolden(path, page string, g block.Grid, flags []bool, update bool) (ok bool, wrote bool, err error) {
-	return compareFile(path, EncodeGrid(page, g, flags), update)
-}
-
-// glyphField encodes a glyph rune as its uppercase hex code point prefixed with
-// U+, so the grid stays single-line and diffs cleanly regardless of the rune's
-// own width.
-func glyphField(r rune) string {
-	return "U+" + strings.ToUpper(strconv.FormatInt(int64(r), 16))
-}
-
-// hexRGB encodes three channel bytes as a six-digit uppercase RRGGBB hex string.
-// Channel order is RGB, matching the RGBA cell colours.
-func hexRGB(r, g, b uint8) string {
-	return fmt.Sprintf("%02X%02X%02X", r, g, b)
+// CompareGolden compares the encoded grid against the committed archive at
+// path. It returns ok true when they match byte for byte. When update is true
+// it writes the encoded bytes to path only if they differ (write-if-changed),
+// creating parent directories as needed, and reports ok true once the file
+// matches. A missing file under update is treated as changed and written.
+func CompareGolden(path string, g block.Grid, flags []bool, update bool) (ok bool, wrote bool, err error) {
+	return compareFile(path, EncodeGrid(g, flags), update)
 }
 
 // flagField encodes the text flag as "t" for a text cell or "b" for a bitmap
