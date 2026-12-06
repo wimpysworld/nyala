@@ -40,10 +40,12 @@ func TestAppendOSC4ChunksTheEntries(t *testing.T) {
 // carries an odd parameter count no greater than fifteen. The vte parser behind
 // Alacritty and Rio truncates at sixteen parameters and then drops a sequence
 // whose count is even, so either breach loses the whole palette on those
-// terminals.
+// terminals. For the production 240-entry palette at base 16, it also proves
+// the emitted register range runs from 16 to 255 without emitting 256.
 func TestAppendOSC4SequenceParameterCount(t *testing.T) {
 	for _, n := range []int{1, 6, 7, 8, 15, 240} {
-		for _, sequence := range splitOSC4(t, string(AppendOSC4(nil, testPalette(n), 16))) {
+		payload := string(AppendOSC4(nil, testPalette(n), 16))
+		for _, sequence := range splitOSC4(t, payload) {
 			params := strings.Count(sequence, ";") + 1
 			if entries := strings.Count(sequence, ";rgb:"); entries > MaxOSC4Entries {
 				t.Errorf("%d entries: sequence %q carries %d entries, want at most %d", n, sequence, entries, MaxOSC4Entries)
@@ -51,6 +53,9 @@ func TestAppendOSC4SequenceParameterCount(t *testing.T) {
 			if params%2 == 0 || params > 15 {
 				t.Errorf("%d entries: sequence %q carries %d parameters, want an odd count of at most 15", n, sequence, params)
 			}
+		}
+		if n == 240 && (!strings.HasPrefix(payload, "\x1b]4;16;rgb:") || !strings.HasSuffix(payload, ";255;rgb:ef/f0/f1\x1b\\") || strings.Contains(payload, ";256;")) {
+			t.Errorf("240 entries at base 16: want registers 16..255 with no 256, got %q", payload)
 		}
 	}
 }
