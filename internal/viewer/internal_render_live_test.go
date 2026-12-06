@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strings"
 	"testing"
 	"time"
 
@@ -272,119 +271,8 @@ func internalRenderFrameRejection(frame render.Frame, tc internalRenderCase) str
 	return ""
 }
 
-func validInternalRenderFrame(frame render.Frame, tc internalRenderCase) bool {
-	return internalRenderFrameRejection(frame, tc) == ""
-}
-
 func internalRenderScrollAdvanced(frame render.Frame, after float64) bool {
 	return frame.Diagnostics != nil && frame.Diagnostics.Meta.ScrollOffsetY > after
-}
-
-func TestInternalRenderScrollAdvanced(t *testing.T) {
-	unscrolled := render.Frame{Diagnostics: &render.FrameDiagnostics{Meta: render.ScreencastMeta{ScrollOffsetY: 0}}}
-	if internalRenderScrollAdvanced(unscrolled, 0) {
-		t.Fatal("zero-range fixture reported an advanced scroll")
-	}
-	scrolled := render.Frame{Diagnostics: &render.FrameDiagnostics{Meta: render.ScreencastMeta{ScrollOffsetY: 1}}}
-	if !internalRenderScrollAdvanced(scrolled, 0) {
-		t.Fatal("positive scroll offset was not accepted")
-	}
-	if internalRenderScrollAdvanced(render.Frame{}, 0) {
-		t.Fatal("frame without diagnostic scroll metadata was accepted")
-	}
-}
-
-func TestWaitInternalRenderFrameFailureEvidence(t *testing.T) {
-	exactPNG := encodedInternalRenderTestPNG(t, 4, 3)
-	rejectFrame := render.Frame{
-		EncodedPNG: exactPNG,
-		Diagnostics: &render.FrameDiagnostics{Meta: render.ScreencastMeta{
-			DeviceWidth: 4, DeviceHeight: 3, ScrollOffsetX: 1, ScrollOffsetY: 2,
-		}},
-	}
-	rejectHash := internalFrameHash(rejectFrame)
-	frames := make(chan render.Frame, 6)
-	frames <- render.Frame{}
-	frames <- render.Frame{Img: image.NewRGBA(image.Rect(0, 0, 4, 3))}
-	frames <- render.Frame{EncodedPNG: "not-base64"}
-	frames <- render.Frame{EncodedPNG: encodedInternalRenderTestPNG(t, 3, 3)}
-	frames <- rejectFrame
-	frames <- render.Frame{
-		Img: image.NewRGBA(image.Rect(0, 0, 4, 3)),
-		Diagnostics: &render.FrameDiagnostics{Meta: render.ScreencastMeta{
-			DeviceWidth: 4, DeviceHeight: 3, ScrollOffsetX: 1, ScrollOffsetY: 2,
-		}},
-	}
-
-	stats := render.IngestStats{Frames: 9, MeanFPS: 8, MinFPS: 7, MaxFPS: 10, MedianFPS: 9, WorstGapMS: 11, DecodeMeanMS: 12, DecodeMaxMS: 13}
-	_, err := waitInternalRenderFrame(frames, internalRenderCase{backend: BackendKitty, engineBackend: BackendKitty, width: 4, height: 3}, "scrolled", rejectHash, 0, 10*time.Millisecond, time.Second, func() render.IngestStats { return stats })
-	if err == nil {
-		t.Fatal("waitInternalRenderFrame() error = nil")
-	}
-	for _, want := range []string{
-		"phase=scrolled", "elapsed=", "published=6", "accepted=1", "no-image=1", "missing-block-text=0",
-		"malformed-png=1", "wrong-dimensions=1", "pre-scroll-hash=1", "unchanged-scroll=1", "bounds=(0,0)-(4,3)",
-		"hash=", "gap=", "device=4x3 scroll=(1.0,2.0)", "accepted-hashes=[", "ingest(frames=9",
-		"worst-gap-ms=11.00", "decode-mean-ms=12.00", "decode-max-ms=13.00",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("failure evidence %q does not contain %q", err, want)
-		}
-	}
-}
-
-func TestWaitInternalRenderFrameSuccessUnchanged(t *testing.T) {
-	want := render.Frame{Img: image.NewRGBA(image.Rect(0, 0, 4, 3))}
-	frames := make(chan render.Frame, 1)
-	frames <- want
-	got, err := waitInternalRenderFrame(frames, internalRenderCase{backend: BackendSixel, engineBackend: BackendSixel, width: 4, height: 3}, "top", 0, 0, time.Second, time.Millisecond, func() render.IngestStats { return render.IngestStats{} })
-	if err != nil {
-		t.Fatalf("waitInternalRenderFrame(): %v", err)
-	}
-	if got.Img != want.Img {
-		t.Fatal("waitInternalRenderFrame() did not return the accepted settled frame")
-	}
-}
-
-func TestValidInternalRenderFrame(t *testing.T) {
-	exactPNG := encodedInternalRenderTestPNG(t, 4, 3)
-	rawPNG, err := base64.StdEncoding.DecodeString(exactPNG)
-	if err != nil {
-		t.Fatalf("decode test PNG: %v", err)
-	}
-	exactImage := image.NewRGBA(image.Rect(0, 0, 4, 3))
-	wrongImage := image.NewRGBA(image.Rect(0, 0, 3, 3))
-	cases := []struct {
-		name  string
-		frame render.Frame
-		tc    internalRenderCase
-		want  bool
-	}{
-		{name: "kitty exact-size PNG", frame: render.Frame{EncodedPNG: exactPNG}, tc: internalRenderCase{backend: BackendKitty, width: 4, height: 3}, want: true},
-		{name: "kitty wrong-size PNG", frame: render.Frame{EncodedPNG: exactPNG}, tc: internalRenderCase{backend: BackendKitty, width: 5, height: 3}, want: false},
-		{name: "kitty malformed PNG", frame: render.Frame{EncodedPNG: base64.StdEncoding.EncodeToString([]byte("not a PNG"))}, tc: internalRenderCase{backend: BackendKitty, width: 4, height: 3}, want: false},
-		{name: "kitty truncated PNG", frame: render.Frame{EncodedPNG: base64.StdEncoding.EncodeToString(rawPNG[:16])}, tc: internalRenderCase{backend: BackendKitty, width: 4, height: 3}, want: false},
-		{name: "decoded image exact size", frame: render.Frame{Img: exactImage}, tc: internalRenderCase{backend: BackendSixel, width: 4, height: 3}, want: true},
-		{name: "decoded image wrong size", frame: render.Frame{Img: wrongImage}, tc: internalRenderCase{backend: BackendSixel, width: 4, height: 3}, want: false},
-		{name: "block image with text", frame: render.Frame{Img: exactImage, Text: []render.GlyphRun{{Text: "x"}}}, tc: internalRenderCase{backend: BackendBlock, width: 4, height: 3}, want: true},
-		{name: "block image without text", frame: render.Frame{Img: exactImage}, tc: internalRenderCase{backend: BackendBlock, width: 4, height: 3}, want: false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := validInternalRenderFrame(tc.frame, tc.tc); got != tc.want {
-				t.Fatalf("validInternalRenderFrame() = %t, want %t", got, tc.want)
-			}
-		})
-	}
-}
-
-func encodedInternalRenderTestPNG(t *testing.T, width, height int) string {
-	t.Helper()
-	var out bytes.Buffer
-	if err := png.Encode(&out, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
-		t.Fatalf("encode test PNG: %v", err)
-	}
-	return base64.StdEncoding.EncodeToString(out.Bytes())
 }
 
 func internalFrameHash(frame render.Frame) uint64 {

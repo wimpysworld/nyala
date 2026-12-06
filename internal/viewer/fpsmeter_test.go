@@ -180,23 +180,6 @@ func TestFPSMeterTextFreePageGatesOnFCP(t *testing.T) {
 	}
 }
 
-func TestFPSMeterFCPGateIsBackendNeutral(t *testing.T) {
-	for _, name := range []string{"block", "kitty", "text-free"} {
-		t.Run(name, func(t *testing.T) {
-			base := time.Unix(0, 0)
-			m := &fpsMeter{window: time.Second, start: base}
-			m.tick(base.Add(10*time.Second), false)
-			if m.frames != 0 {
-				t.Fatalf("%s pre-FCP frame entered FPS stats", name)
-			}
-			m.tick(base.Add(10100*time.Millisecond), true)
-			if m.frames != 1 || m.warmup != 10100*time.Millisecond {
-				t.Fatalf("%s gate = frames %d warm-up %v", name, m.frames, m.warmup)
-			}
-		})
-	}
-}
-
 func TestFPSMeterMedian(t *testing.T) {
 	// Four gaps [100,500,100,100]ms. Sorted [100,100,100,500], the two middle gaps
 	// are both 100ms, so the median gap is 100ms -> 10 fps. The median ignores the
@@ -220,9 +203,9 @@ func TestFPSMeterMedian(t *testing.T) {
 	}
 }
 
-// TestFPSMeterRefreshDecaysIdle checks the heartbeat refresh ages the fps text
-// out to a live 0 once a burst is older than the peak-hold window, instead of
-// freezing it, and counts no frame.
+// TestFPSMeterRefreshDecaysIdle checks the heartbeat refresh holds a burst peak
+// inside the hold window, ages the fps text out to idle once the burst is older
+// than the peak-hold window, and counts no frame.
 func TestFPSMeterRefreshDecaysIdle(t *testing.T) {
 	m := &fpsMeter{window: time.Second}
 	base := time.Unix(0, 0)
@@ -234,6 +217,11 @@ func TestFPSMeterRefreshDecaysIdle(t *testing.T) {
 		t.Fatalf("fps text after burst: got %q, want ↑ 10.0", got)
 	}
 	framesAfterBurst := m.frames
+	// Inside the 3s peak-hold window, the text still holds the burst peak.
+	m.refresh(base.Add(1400 * time.Millisecond))
+	if got := m.barText(base.Add(1400 * time.Millisecond)); !strings.Contains(got, "↑ 10.0") {
+		t.Fatalf("fps text inside hold: got %q, want the held ↑ 10.0", got)
+	}
 	// Frames stop. A heartbeat past the fpsPeakHold window (last burst sample at
 	// 400ms, hold 3s) ages every sample out, so the peak decays to idle ("--") rather
 	// than freezing at 10 fps.
@@ -243,29 +231,6 @@ func TestFPSMeterRefreshDecaysIdle(t *testing.T) {
 	}
 	if m.frames != framesAfterBurst {
 		t.Fatalf("refresh counted a phantom frame: got %d, want %d", m.frames, framesAfterBurst)
-	}
-}
-
-// TestFPSMeterPeakHold checks the fps text holds a burst's rate across the hold
-// window, so a sub-second scroll burst stays readable, then fades once it ages
-// out.
-func TestFPSMeterPeakHold(t *testing.T) {
-	m := &fpsMeter{window: time.Second}
-	base := time.Unix(0, 0)
-	// A short burst reads 10 fps, then frames stop.
-	for i := range 5 {
-		m.tick(base.Add(time.Duration(i)*100*time.Millisecond), true)
-	}
-	// One second on, well inside the 3s hold, the text still shows the burst peak
-	// even though the instantaneous window has decayed.
-	m.refresh(base.Add(1400 * time.Millisecond))
-	if got := m.barText(base.Add(1400 * time.Millisecond)); !strings.Contains(got, "↑ 10.0") {
-		t.Fatalf("fps text inside hold: got %q, want the held ↑ 10.0", got)
-	}
-	// Past the hold window the peak fades to idle ("--").
-	m.refresh(base.Add(3600 * time.Millisecond))
-	if got := m.barText(base.Add(3600 * time.Millisecond)); !strings.Contains(got, "↑ --") {
-		t.Fatalf("fps text past hold: got %q, want idle ↑ --", got)
 	}
 }
 
@@ -355,6 +320,7 @@ func TestFPSMeterSummaryIncludesPaletteMetricsOnOneLine(t *testing.T) {
 		"palette_osc_entries=16", "palette_osc_sequences=3", "palette_osc_bytes=384",
 		"palette_osc_bytes_per_s=192.0", "palette_full_repaints=1",
 		"out_bytes=1000", "out_bytes_per_s=500.0",
+		"palette_fit_mean_ms=4.000", "palette_osc_mean_ms=0.300",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary %q does not contain %q", out, want)

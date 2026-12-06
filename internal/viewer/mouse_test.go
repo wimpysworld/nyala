@@ -638,129 +638,15 @@ func assertDispatched(t *testing.T, got []MouseEvent, want ...MouseEvent) {
 	}
 }
 
-// TestForwardMouseCoalescesMotionBurst pins the shape of the coalescer: the
-// first move of a burst goes out at once and every further move inside the
-// window collapses into one held report, which the window edge then sends. It
-// matters because VTE reports motion per pixel, so a pointer crossing a few
-// cells produces dozens of reports the page has no use for, and because the
-// held report must be the newest position, not a stale one the pointer has
-// already left.
-func TestForwardMouseCoalescesMotionBurst(t *testing.T) {
-	s, got := dragSession(t)
+// TestForwardMouseCoalescesBurstAndFlush pins motion coalescing for hover and
+// drag: the first move dispatches immediately, subsequent moves within the
+// coalesce window collapse to the latest position until flush, a second flush
+// is a no-op, and a move at or after the window edge dispatches immediately.
+func TestForwardMouseCoalescesBurstAndFlush(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-
-	s.forwardMouseAt(hoverAt(4, 4), t0)
-	s.forwardMouseAt(hoverAt(5, 5), t0.Add(2*time.Millisecond))
-	s.forwardMouseAt(hoverAt(6, 6), t0.Add(4*time.Millisecond))
-	s.forwardMouseAt(hoverAt(7, 7), t0.Add(6*time.Millisecond))
-	assertDispatched(t, *got, hoverAt(4, 4))
-
-	s.flushMotionAt(t0.Add(motionCoalesceInterval))
-	assertDispatched(t, *got, hoverAt(4, 4), hoverAt(7, 7))
-}
-
-// TestForwardMouseFlushDeliversTheLastMove pins that no burst ends silently:
-// the flush always sends the held report, and a second flush with nothing held
-// sends nothing. It matters because the loop's timer calls the flush blind, and
-// a swallowed last move would leave the page hovering a cell the pointer left.
-func TestForwardMouseFlushDeliversTheLastMove(t *testing.T) {
-	s, got := dragSession(t)
-	t0 := time.Unix(1000, 0)
-
-	s.forwardMouseAt(hoverAt(4, 4), t0)
-	s.forwardMouseAt(hoverAt(9, 9), t0.Add(time.Millisecond))
-	if !s.motionHeld {
-		t.Fatal("the second move of the burst was not held")
-	}
-
-	s.flushMotionAt(t0.Add(motionCoalesceInterval))
-	if s.motionHeld {
-		t.Fatal("the flush left a report held")
-	}
-	s.flushMotionAt(t0.Add(time.Second))
-	assertDispatched(t, *got, hoverAt(4, 4), hoverAt(9, 9))
-}
-
-// TestForwardMousePressFlushesHeldMotion pins that a press never overtakes
-// motion the coalescer is holding: the held move goes out first, so the page
-// sees the pointer arrive before the button falls. Without the flush the press
-// would land at the last dispatched position, which is a click on the wrong
-// element.
-func TestForwardMousePressFlushesHeldMotion(t *testing.T) {
-	s, got := dragSession(t)
-	t0 := time.Unix(1000, 0)
-	press := MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 5}
-
-	s.forwardMouseAt(hoverAt(4, 4), t0)
-	s.forwardMouseAt(hoverAt(5, 5), t0.Add(2*time.Millisecond))
-	s.forwardMouseAt(press, t0.Add(4*time.Millisecond))
-	s.forwardMouseAt(hoverAt(6, 6), t0.Add(6*time.Millisecond))
-	s.flushMotionAt(t0.Add(30 * time.Millisecond))
-
-	assertDispatched(t, *got, hoverAt(4, 4), hoverAt(5, 5), press, hoverAt(6, 6))
-}
-
-// TestForwardMouseReleaseFlushesHeldMotion pins the same rule for a release, so
-// a drag's last move reaches the page before the button comes up. A release
-// that overtook the held move would end the gesture at a stale cell, which
-// truncates a drag-selection.
-func TestForwardMouseReleaseFlushesHeldMotion(t *testing.T) {
-	s, got := dragSession(t)
-	t0 := time.Unix(1000, 0)
-	drag := MouseEvent{Action: MouseActionMove, Button: MouseButtonLeft, Col: 5, Row: 5}
-	release := MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 5}
-
-	s.forwardMouseAt(hoverAt(4, 4), t0)
-	s.forwardMouseAt(drag, t0.Add(2*time.Millisecond))
-	s.forwardMouseAt(release, t0.Add(4*time.Millisecond))
-	s.forwardMouseAt(hoverAt(6, 6), t0.Add(6*time.Millisecond))
-	s.flushMotionAt(t0.Add(30 * time.Millisecond))
-
-	assertDispatched(t, *got, hoverAt(4, 4), drag, release, hoverAt(6, 6))
-}
-
-// TestForwardMouseWheelFlushesHeldMotion pins that a wheel cannot overtake a
-// move either. The engine scrolls at the pointer cell, so a wheel dispatched
-// ahead of the held move would scroll the element the pointer has left.
-func TestForwardMouseWheelFlushesHeldMotion(t *testing.T) {
-	s, got := dragSession(t)
-	t0 := time.Unix(1000, 0)
-	wheel := MouseEvent{Action: MouseActionWheel, WheelDY: 1, Col: 5, Row: 5}
-
-	s.forwardMouseAt(hoverAt(4, 4), t0)
-	s.forwardMouseAt(hoverAt(5, 5), t0.Add(2*time.Millisecond))
-	s.forwardMouseAt(wheel, t0.Add(4*time.Millisecond))
-
-	assertDispatched(t, *got, hoverAt(4, 4), hoverAt(5, 5), wheel)
-}
-
-// TestForwardMouseMotionAfterWindowDispatchesAtOnce pins the leading send: a
-// move arriving once the window has closed goes straight out rather than
-// waiting for a timer. A pointer that moves slowly must still hover at once,
-// because the coalescer exists to cap a burst, not to add latency to a lone
-// move.
-func TestForwardMouseMotionAfterWindowDispatchesAtOnce(t *testing.T) {
-	s, got := dragSession(t)
-	t0 := time.Unix(1000, 0)
-
-	s.forwardMouseAt(hoverAt(4, 4), t0)
-	s.forwardMouseAt(hoverAt(5, 5), t0.Add(motionCoalesceInterval))
-
-	assertDispatched(t, *got, hoverAt(4, 4), hoverAt(5, 5))
-	if s.motionHeld {
-		t.Fatal("a move past the window edge was held rather than dispatched")
-	}
-}
-
-// TestForwardMouseCoalescesDragLikeHover pins that the coalescer never reads
-// the button: a held-button drag collapses exactly as a buttonless hover does.
-// A drag that coalesced differently would either flood CDP or lag the
-// selection, and both halves of mode 1003's motion belong on one code path.
-func TestForwardMouseCoalescesDragLikeHover(t *testing.T) {
 	for _, button := range []MouseButton{MouseButtonNone, MouseButtonLeft} {
-		t.Run(fmt.Sprintf("button %d", button), func(t *testing.T) {
+		t.Run(fmt.Sprintf("burst button %d", button), func(t *testing.T) {
 			s, got := dragSession(t)
-			t0 := time.Unix(1000, 0)
 			move := func(col, row int) MouseEvent {
 				return MouseEvent{Action: MouseActionMove, Button: button, Col: col, Row: row}
 			}
@@ -768,9 +654,76 @@ func TestForwardMouseCoalescesDragLikeHover(t *testing.T) {
 			s.forwardMouseAt(move(4, 4), t0)
 			s.forwardMouseAt(move(5, 5), t0.Add(2*time.Millisecond))
 			s.forwardMouseAt(move(6, 6), t0.Add(4*time.Millisecond))
-			s.flushMotionAt(t0.Add(motionCoalesceInterval))
+			s.forwardMouseAt(move(7, 7), t0.Add(6*time.Millisecond))
+			if !s.motionHeld {
+				t.Fatal("burst moves inside window were not held")
+			}
+			assertDispatched(t, *got, move(4, 4))
 
-			assertDispatched(t, *got, move(4, 4), move(6, 6))
+			s.flushMotionAt(t0.Add(motionCoalesceInterval))
+			if s.motionHeld {
+				t.Fatal("flush left a report held")
+			}
+			s.flushMotionAt(t0.Add(time.Second))
+			assertDispatched(t, *got, move(4, 4), move(7, 7))
+		})
+	}
+
+	t.Run("after window dispatches at once", func(t *testing.T) {
+		s, got := dragSession(t)
+		s.forwardMouseAt(hoverAt(4, 4), t0)
+		s.forwardMouseAt(hoverAt(5, 5), t0.Add(motionCoalesceInterval))
+
+		assertDispatched(t, *got, hoverAt(4, 4), hoverAt(5, 5))
+		if s.motionHeld {
+			t.Fatal("a move past the window edge was held rather than dispatched")
+		}
+	})
+}
+
+// TestForwardMouseNonMoveFlushesHeldMotion pins that press, release, and wheel
+// events never overtake held motion: the held move dispatches first so clicks,
+// drag ends, and scrolls land on the pointer's current cell.
+func TestForwardMouseNonMoveFlushesHeldMotion(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	drag := MouseEvent{Action: MouseActionMove, Button: MouseButtonLeft, Col: 5, Row: 5}
+	cases := []struct {
+		name     string
+		held     MouseEvent
+		nonMove  MouseEvent
+		trailing *MouseEvent
+	}{
+		{
+			name:     "press",
+			held:     hoverAt(5, 5),
+			nonMove:  MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 5},
+			trailing: new(hoverAt(6, 6)),
+		},
+		{
+			name:     "release",
+			held:     drag,
+			nonMove:  MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 5},
+			trailing: new(hoverAt(6, 6)),
+		},
+		{
+			name:    "wheel",
+			held:    hoverAt(5, 5),
+			nonMove: MouseEvent{Action: MouseActionWheel, WheelDY: 1, Col: 5, Row: 5},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, got := dragSession(t)
+			s.forwardMouseAt(hoverAt(4, 4), t0)
+			s.forwardMouseAt(tc.held, t0.Add(2*time.Millisecond))
+			s.forwardMouseAt(tc.nonMove, t0.Add(4*time.Millisecond))
+			want := []MouseEvent{hoverAt(4, 4), tc.held, tc.nonMove}
+			if tc.trailing != nil {
+				s.forwardMouseAt(*tc.trailing, t0.Add(6*time.Millisecond))
+				s.flushMotionAt(t0.Add(30 * time.Millisecond))
+				want = append(want, *tc.trailing)
+			}
+			assertDispatched(t, *got, want...)
 		})
 	}
 }

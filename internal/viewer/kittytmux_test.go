@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -351,23 +350,6 @@ func (f *partialFailWriter) Write(p []byte) (int, error) {
 	return f.w.Write(p)
 }
 
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 // TestTmuxKittyFocusInProbeRetry catches permanent fallback when launched in an
 // unfocused tmux pane, leaked DEC mode 1004 focus reporting, missing tmuxKittyTTY
 // cleanup after promotion, and repeated probe spam on subsequent focus events.
@@ -397,7 +379,7 @@ func TestTmuxKittyFocusInProbeRetry(t *testing.T) {
 			t.Fatal("non-pending teardown unexpectedly emitted mode 1004 disable")
 		}
 
-		out := &syncBuffer{}
+		out := &syncBuf{}
 		tty := &tmuxKittyTTY{tty: out, deletes: p.deletes}
 		diff := &block.GridDiff{}
 		st.SetDiff(diff)

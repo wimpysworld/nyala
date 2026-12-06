@@ -56,32 +56,7 @@ func TestRedirectedStdinWithControllingTTYHelper(_ *testing.T) {
 // termios, or leaked quit summaries on captured stdout when Nyala runs with
 // piped stdin under a controlling terminal.
 func TestRedirectedStdinWithControllingTTY(t *testing.T) {
-	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-	if err != nil {
-		t.Fatalf("open PTY master: %v", err)
-	}
-	defer func() { _ = master.Close() }()
-
-	ptn, err := unix.IoctlGetInt(int(master.Fd()), unix.TIOCGPTN)
-	if err != nil {
-		t.Fatalf("get PTY number: %v", err)
-	}
-	if err := unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatalf("unlock PTY: %v", err)
-	}
-	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", ptn), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatalf("open PTY slave: %v", err)
-	}
-	slaveClosed := false
-	defer func() {
-		if !slaveClosed {
-			_ = slave.Close()
-		}
-	}()
-	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 80, Row: 24}); err != nil {
-		t.Fatalf("set PTY size: %v", err)
-	}
+	master, slave := openLinuxPTY(t)
 
 	beforeTermios, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
 	if err != nil {
@@ -92,7 +67,7 @@ func TestRedirectedStdinWithControllingTTY(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
@@ -146,7 +121,6 @@ func TestRedirectedStdinWithControllingTTY(t *testing.T) {
 	waitErr := cmd.Wait()
 	afterTermios, termiosErr := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
 	_ = slave.Close()
-	slaveClosed = true
 	<-drainDone
 
 	if waitErr != nil {

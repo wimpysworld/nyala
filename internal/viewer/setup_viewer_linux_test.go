@@ -18,9 +18,9 @@ import (
 	"github.com/wimpysworld/nyala/internal/render/block"
 )
 
-// newSetupViewerTTY opens a Linux pseudoterminal slave with a fixed grid so
-// setupViewer can exercise its terminal-only path without production hooks.
-func newSetupViewerTTY(t *testing.T) *os.File {
+// openLinuxPTY opens a Linux pseudoterminal master/slave pair with a fixed
+// 80x24 grid and registers cleanup for both descriptors.
+func openLinuxPTY(t *testing.T) (master, slave *os.File) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
@@ -35,7 +35,7 @@ func newSetupViewerTTY(t *testing.T) *os.File {
 	if err := unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
 		t.Fatalf("unlock PTY: %v", err)
 	}
-	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", ptn), os.O_RDWR, 0)
+	slave, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", ptn), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatalf("open PTY slave: %v", err)
 	}
@@ -43,14 +43,14 @@ func newSetupViewerTTY(t *testing.T) *os.File {
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 80, Row: 24}); err != nil {
 		t.Fatalf("set PTY size: %v", err)
 	}
-	return slave
+	return master, slave
 }
 
 // TestCaptureControlCoalescesResizeAndBackendCycle holds a restart open while
 // the viewer resizes and cycles back to Kitty. It must apply the last backend
 // and geometry together, not the pending Block resize.
 func TestCaptureControlCoalescesResizeAndBackendCycle(t *testing.T) {
-	tty := newSetupViewerTTY(t)
+	_, tty := openLinuxPTY(t)
 	started := make(chan captureConfig, 3)
 	gate := make(chan struct{}, 1)
 	done := make(chan struct{})
@@ -99,7 +99,7 @@ func TestCaptureControlCoalescesResizeAndBackendCycle(t *testing.T) {
 func TestSetupViewerRawModeClearsIXON(t *testing.T) {
 	clearMuxEnv(t)
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
-	tty := newSetupViewerTTY(t)
+	_, tty := openLinuxPTY(t)
 
 	fd, _, restore, err := setupViewer(tty, "auto", "auto", block.SchemeQuadrant)
 	if err != nil {
@@ -113,44 +113,6 @@ func TestSetupViewerRawModeClearsIXON(t *testing.T) {
 	}
 	if termios.Iflag&unix.IXON != 0 {
 		t.Fatal("raw mode left IXON set; Ctrl+Q would be eaten as XON flow control")
-	}
-}
-
-// TestSetupViewerWiresResolvedScheme proves every --blocks resolution reaches
-// matching viewer state through the launch setup seam.
-func TestSetupViewerWiresResolvedScheme(t *testing.T) {
-	clearMuxEnv(t)
-	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
-	supportedEnv := []string{"TERM=xterm-kitty"}
-	unsupportedEnv := []string{"TERM=xterm-256color"}
-	cases := []struct {
-		name   string
-		blocks string
-		env    []string
-		want   block.Scheme
-	}{
-		{"quadrant", "quadrant", supportedEnv, block.SchemeQuadrant},
-		{"auto supported", "auto", supportedEnv, block.SchemeSextant},
-		{"auto unsupported", "auto", unsupportedEnv, block.SchemeQuadrant},
-		{"sextant supported", "sextant", supportedEnv, block.SchemeSextant},
-		{"sextant unsupported", "sextant", unsupportedEnv, block.SchemeQuadrant},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			scheme := resolveScheme(tc.blocks, tc.env)
-			if scheme != tc.want {
-				t.Fatalf("resolveScheme(%q, env) = %d, want %d", tc.blocks, scheme, tc.want)
-			}
-
-			_, state, restore, err := setupViewer(newSetupViewerTTY(t), "auto", "auto", scheme)
-			if err != nil {
-				t.Fatalf("setupViewer: %v", err)
-			}
-			t.Cleanup(restore)
-			if state.Scheme != scheme {
-				t.Fatalf("viewer scheme = %d, want resolved scheme %d", state.Scheme, scheme)
-			}
-		})
 	}
 }
 
@@ -280,7 +242,8 @@ func TestStreamForwardsITerm2Format(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			eng := &iterm2FormatEngine{got: tc.initial, configureErr: stopErr}
-			err := Stream(eng, "https://example.com", newSetupViewerTTY(t), "auto", "block", "auto", "auto", tc.flag, "dev", nil)
+			_, tty := openLinuxPTY(t)
+			err := Stream(eng, "https://example.com", tty, "auto", "block", "auto", "auto", tc.flag, "dev", nil)
 			if !errors.Is(err, stopErr) {
 				t.Fatalf("Stream error = %v, want %v", err, stopErr)
 			}

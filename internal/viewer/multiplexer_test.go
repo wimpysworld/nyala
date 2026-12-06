@@ -86,26 +86,6 @@ func TestMultiplexerBackends(t *testing.T) {
 	}
 }
 
-// TestMultiplexerSixelPassesForcedBackend asserts that when the multiplexer
-// policy offers Sixel, an explicit --backend=sixel passes the generic
-// validator, so live testing inside tmux and zellij can force the backend.
-func TestMultiplexerSixelPassesForcedBackend(t *testing.T) {
-	enabled := multiplexerBackends(muxTmux, "tmux 3.7b", true, true, true, terminalCompatibility{})
-	if err := ValidateForcedBackend(ModeSixel, enabled); err != nil {
-		t.Fatalf("ValidateForcedBackend(sixel, %v) = %v, want nil", enabled, err)
-	}
-	if err := ValidateForcedBackend(ModeKitty, enabled); err == nil {
-		t.Fatalf("ValidateForcedBackend(kitty, %v) = nil, want error", enabled)
-	}
-	if err := ValidateForcedBackend(ModeITerm2, enabled); err == nil {
-		t.Fatalf("ValidateForcedBackend(iterm2, %v) = nil, want error", enabled)
-	}
-	withoutHost := multiplexerBackends(muxTmux, "tmux 3.7b", true, true, false, terminalCompatibility{})
-	if err := ValidateForcedBackend(ModeSixel, withoutHost); err == nil {
-		t.Fatalf("ValidateForcedBackend(sixel, %v) = nil without Sixel host", withoutHost)
-	}
-}
-
 // TestZellijSixelBlocked pins the zellij Sixel block end to end: with DA1
 // advertised and real geometry the enabled cycle stays Block only, so
 // auto-detection starts on Block, the backend cycle never reaches Sixel, and

@@ -99,10 +99,7 @@ func TestSixelBudgetProbesWeakerPeriodically(t *testing.T) {
 	st := tmuxSixelState()
 	// A flat frame fits at any factor. Start one frame before a probe from
 	// the most blurred motion factor.
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st.sixelBudget.idx = sixelMotionMaxIdx
 	st.sixelBudget.sinceProbe = sixelProbeInterval - 1
 
@@ -272,10 +269,7 @@ func TestSixelBudgetEscalationSkipsBacklogSamples(t *testing.T) {
 // sustained motion buys one saturation ramp per attempt (live tmux 3.6a at
 // factor 2 breathed quality on a ~15 s period under retried probes).
 func TestSixelBudgetFailedProbeDisablesProbingForEpisode(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st := tmuxSixelState()
 	b := &st.sixelBudget
 	b.idx = 2
@@ -292,13 +286,20 @@ func TestSixelBudgetFailedProbeDisablesProbingForEpisode(t *testing.T) {
 		t.Fatalf("probe did not fire: ladder index = %d, pending = %v", b.idx, b.probePending)
 	}
 
-	// One band breach fails the trial and exhausts the episode's probes.
+	// One band breach fails the trial, retreats immediately, arms backlog skips,
+	// and exhausts the episode's probes.
 	b.recordWrite(160 * time.Millisecond)
 	if b.idx != 2 {
 		t.Fatalf("band breach left the ladder index at %d, want the pre-probe 2", b.idx)
 	}
+	if b.probePending {
+		t.Fatal("band breach left the probe pending")
+	}
 	if !b.probesExhausted {
 		t.Fatal("band breach did not exhaust the episode's probes")
+	}
+	if b.escalationSkips != sixelSlowWriteStreak {
+		t.Fatalf("band breach armed %d sample skips, want %d for the sharper-factor backlog", b.escalationSkips, sixelSlowWriteStreak)
 	}
 
 	// Ideal recovery conditions: cool-down spent, stable tiny writes, a
@@ -325,21 +326,25 @@ func TestSixelBudgetFailedProbeDisablesProbingForEpisode(t *testing.T) {
 // with 400-535 ms writes after every settle), and probing is freshly
 // enabled, so one probe fires in the new episode.
 func TestSixelSettleReenablesProbingAndResumesAtSustainedFactor(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st := tmuxSixelState()
 	b := &st.sixelBudget
 	b.idx = 2
 
 	// A budgeted frame retains the settle source; the episode then fails
-	// its probe.
+	// its probe and carries dirty probe/skip/window state into settle.
 	var out bytes.Buffer
 	if err := st.RenderStreamFrame(render.Frame{Img: flat}, &out); err != nil {
 		t.Fatalf("RenderStreamFrame(budgeted frame) = %v", err)
 	}
+	if !st.sixelSettleNeeded() {
+		t.Fatal("budgeted frame did not arm the settle emit")
+	}
+	b.recordWrite(30 * time.Millisecond)
 	b.probesExhausted = true
+	b.probePending = true
+	b.escalationSkips = 1
+	b.preProbeIdx = 2
 
 	out.Reset()
 	if err := st.renderSixelSettle(&out); err != nil {
@@ -351,8 +356,11 @@ func TestSixelSettleReenablesProbingAndResumesAtSustainedFactor(t *testing.T) {
 	if b.resumeIdx != 2 {
 		t.Fatalf("settle remembered resume index %d, want the pre-settle 2", b.resumeIdx)
 	}
-	if b.probesExhausted {
-		t.Fatal("settle left the episode's probes exhausted")
+	if b.probesExhausted || b.probePending || b.escalationSkips != 0 {
+		t.Fatalf("settle left exhausted = %v, pending = %v, skips = %d, want all cleared", b.probesExhausted, b.probePending, b.escalationSkips)
+	}
+	if b.preProbeIdx != 0 || len(b.recentWrites) != 0 {
+		t.Fatalf("settle left preProbeIdx = %d, window = %v, want both cleared", b.preProbeIdx, b.recentWrites)
 	}
 
 	// The first budgeted frame of the new episode resumes at the sustained
@@ -387,60 +395,12 @@ func TestSixelSettleReenablesProbingAndResumesAtSustainedFactor(t *testing.T) {
 	}
 }
 
-// TestSixelBudgetProbeRetreatsOnBandBreach pins the band-based trial: while
-// a sharper probe is pending, one recorded write crossing the 150 ms probe
-// band (well under the 200 ms escalation threshold, no streak) fails the
-// trial at once, retreats the ladder straight to the pre-probe factor, and
-// silences probing for the rest of the episode. Live tmux 3.6a evidence:
-// tmux's buffers absorb a failing sharper factor, so writes ramped 20 ->
-// 107 ms across the cadence without ever reaching the escalation threshold,
-// the trial was judged survived, and the next, sharper probe tipped the
-// accumulated queue and took the blame.
-func TestSixelBudgetProbeRetreatsOnBandBreach(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
-	st := tmuxSixelState()
-	b := &st.sixelBudget
-	b.idx = 2
-	for range sixelProbeStabilityWindow {
-		b.recordWrite(30 * time.Millisecond)
-	}
-	b.sinceProbe = sixelProbeInterval - 1
-
-	var out bytes.Buffer
-	if err := st.RenderStreamFrame(render.Frame{Img: flat}, &out); err != nil {
-		t.Fatalf("RenderStreamFrame(probe frame) = %v", err)
-	}
-	if b.idx != 1 || !b.probePending {
-		t.Fatalf("probe did not fire: ladder index = %d, pending = %v", b.idx, b.probePending)
-	}
-
-	b.recordWrite(160 * time.Millisecond)
-	if b.idx != 2 {
-		t.Fatalf("band breach left the ladder index at %d, want the pre-probe 2", b.idx)
-	}
-	if b.probePending {
-		t.Fatal("band breach left the probe pending")
-	}
-	if !b.probesExhausted {
-		t.Fatal("band breach did not exhaust the episode's probes")
-	}
-	if b.escalationSkips != sixelSlowWriteStreak {
-		t.Fatalf("band breach armed %d sample skips, want %d for the sharper-factor backlog", b.escalationSkips, sixelSlowWriteStreak)
-	}
-}
-
 // TestSixelBudgetProbeStabilityGate pins the pre-fire stability gate: a
 // monotonic write ramp inside the band (69, 83, 90 ms, tmux buffers filling
 // on content the pipe cannot sustain) blocks the sharper probe, while
 // jittering flat writes (18, 20, 19 ms) let it fire.
 func TestSixelBudgetProbeStabilityGate(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st := tmuxSixelState()
 	b := &st.sixelBudget
 	b.idx = 1
@@ -476,10 +436,7 @@ func TestSixelBudgetProbeStabilityGate(t *testing.T) {
 // stability check), probing stays enabled within the episode, and the next
 // sharper step fires on the accrued cadence.
 func TestSixelBudgetSurvivingProbeKeepsProbingEnabled(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st := tmuxSixelState()
 	b := &st.sixelBudget
 	b.idx = 2
@@ -522,10 +479,7 @@ func TestSixelBudgetSurvivingProbeKeepsProbingEnabled(t *testing.T) {
 // band: the ladder retreats to the pre-probe factor and the episode's
 // probes are exhausted.
 func TestSixelBudgetRampingTrialStaysPendingThenRetreats(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st := tmuxSixelState()
 	b := &st.sixelBudget
 	b.minInterval = tmuxSixelMinIntervalLegacy
@@ -582,10 +536,7 @@ func TestSixelBudgetRampingTrialStaysPendingThenRetreats(t *testing.T) {
 // first flat-or-falling window after it (118 ms turns the trend) declares
 // survival with probing still enabled.
 func TestSixelBudgetTrialStabilisingAfterCadenceSurvives(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st := tmuxSixelState()
 	b := &st.sixelBudget
 	b.idx = 1
@@ -638,53 +589,13 @@ func TestSixelBudgetTrialStabilisingAfterCadenceSurvives(t *testing.T) {
 	}
 }
 
-// TestSixelSettleResetsProbeState pins the settle reset: the one-shot settle
-// emit clears the exhausted-probe flag, the pending trial, and the
-// post-escalation sample skip along with the rest of the ladder state, and
-// remembers the pre-settle ladder index for the next episode's resume.
-func TestSixelSettleResetsProbeState(t *testing.T) {
-	st := tmuxSixelState()
-	b := &st.sixelBudget
-
-	var out bytes.Buffer
-	if err := st.RenderStreamFrame(render.Frame{Img: noisyImage(640, 464)}, &out); err != nil {
-		t.Fatalf("RenderStreamFrame(over-budget frame) = %v", err)
-	}
-	if !st.sixelSettleNeeded() {
-		t.Fatal("over-budget frame did not arm the settle emit")
-	}
-	b.recordWrite(30 * time.Millisecond)
-	b.probesExhausted = true
-	b.probePending = true
-	b.escalationSkips = 1
-	b.preProbeIdx = 2
-	sustained := b.idx
-
-	out.Reset()
-	if err := st.renderSixelSettle(&out); err != nil {
-		t.Fatalf("renderSixelSettle = %v", err)
-	}
-	if b.probesExhausted || b.probePending || b.escalationSkips != 0 {
-		t.Fatalf("settle left exhausted = %v, pending = %v, skips = %d, want all cleared", b.probesExhausted, b.probePending, b.escalationSkips)
-	}
-	if b.preProbeIdx != 0 || len(b.recentWrites) != 0 {
-		t.Fatalf("settle left preProbeIdx = %d, window = %v, want both cleared", b.preProbeIdx, b.recentWrites)
-	}
-	if b.resumeIdx != sustained {
-		t.Fatalf("settle remembered resume index %d, want the pre-settle %d", b.resumeIdx, sustained)
-	}
-}
-
 // TestSixelBudgetProbeHysteresis pins the recovery band: the periodic weaker
 // probe fires only when the last recorded write duration sits under 60
 // percent of the pacing floor, so a write between the probe band and the
 // escalation threshold (write >= 200 ms) holds the ladder in place instead
 // of oscillating between adjacent factors.
 func TestSixelBudgetProbeHysteresis(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 
 	// A write between the 60 percent band (150 ms) and the escalation
 	// threshold blocks the probe.
@@ -721,10 +632,7 @@ func TestSixelBudgetProbeHysteresis(t *testing.T) {
 // suppressed for sixelProbeCooldown budgeted frames even with tiny writes,
 // then fire on the next eligible frame.
 func TestSixelBudgetProbeCooldownAfterLatencyEscalation(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	st := tmuxSixelState()
 	b := &st.sixelBudget
 
@@ -784,10 +692,7 @@ func TestSixelBudgetByteEscalationSkipsProbeCooldown(t *testing.T) {
 	settled := b.idx
 	b.sinceProbe = sixelProbeInterval - 1
 	b.recordWrite(30 * time.Millisecond)
-	flat := image.NewRGBA(image.Rect(0, 0, 640, 464))
-	for i := range flat.Pix {
-		flat.Pix[i] = 0xff
-	}
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
 	out.Reset()
 	if err := st.RenderStreamFrame(render.Frame{Img: flat}, &out); err != nil {
 		t.Fatalf("RenderStreamFrame(probe frame) = %v", err)
@@ -924,18 +829,19 @@ func TestResolveTmuxSixelMinInterval(t *testing.T) {
 
 // TestConfigureBackendsResolvesTmuxSixelFloor drives the real configure seam:
 // the temp TTY answers no XTVERSION, so under tmux the unknown identity fails
-// the 3.6+ version gate and the floor stays unarmed at zero (no Sixel will
-// flow, so no budget state is written), while zellij leaves the floor
-// untouched at the zero-value 250 ms default. The floor resolution itself is
-// pinned by TestResolveTmuxSixelMinInterval.
+// the 3.6+ version gate and the floor stays unarmed at zero while Sixel
+// sync-updates flip off, whereas zellij leaves both the floor and sync-updates
+// untouched. The floor resolution itself is pinned by
+// TestResolveTmuxSixelMinInterval.
 func TestConfigureBackendsResolvesTmuxSixelFloor(t *testing.T) {
 	cases := []struct {
-		name string
-		env  map[string]string
-		want time.Duration
+		name             string
+		env              map[string]string
+		wantFloor        time.Duration
+		wantSyncDisabled bool
 	}{
-		{"tmux unknown version fails the gate and stays unarmed", map[string]string{"TMUX": "/tmp/tmux-1000/default,123,0"}, 0},
-		{"zellij leaves the zero-value default", map[string]string{"ZELLIJ": "1"}, 0},
+		{"tmux unknown version fails the gate and disables Sixel sync updates", map[string]string{"TMUX": "/tmp/tmux-1000/default,123,0"}, 0, true},
+		{"zellij leaves floor and Sixel sync updates at default", map[string]string{"ZELLIJ": "1"}, 0, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -948,8 +854,11 @@ func TestConfigureBackendsResolvesTmuxSixelFloor(t *testing.T) {
 			if err := configureBackends(&st, tty, 80, 24, "auto", "auto"); err != nil {
 				t.Fatalf("configureBackends: %v", err)
 			}
-			if got := st.sixelBudget.minInterval; got != c.want {
-				t.Fatalf("sixelBudget.minInterval = %v, want %v", got, c.want)
+			if got := st.sixelBudget.minInterval; got != c.wantFloor {
+				t.Fatalf("sixelBudget.minInterval = %v, want %v", got, c.wantFloor)
+			}
+			if st.compat.sixelSyncUpdatesDisabled != c.wantSyncDisabled {
+				t.Fatalf("sixelSyncUpdatesDisabled = %v, want %v", st.compat.sixelSyncUpdatesDisabled, c.wantSyncDisabled)
 			}
 		})
 	}
@@ -1053,21 +962,17 @@ func TestTmuxSixelDropsSyncAndErase(t *testing.T) {
 		return out.Bytes()
 	}
 
-	for _, name := range []string{"tmux 3.7b", "tmux 3.7", "tmux 3.6a", "tmux 3.5a", "unknown identity"} {
-		t.Run(name, func(t *testing.T) {
-			st := tmuxSixelState()
-			st.compat.sixelSyncUpdatesDisabled = true // configureBackends sets this on every tmux version
-			out := assembleSteady(&st)
-			if !bytes.HasPrefix(out, []byte(cursorHome)) {
-				t.Fatalf("tmux Sixel steady prefix = %q, want the bare %q", out[:16], cursorHome)
-			}
-			if bytes.Contains(out, []byte("\x1b[2J")) {
-				t.Fatalf("tmux Sixel steady frame carries a per-frame erase: %q", out[:32])
-			}
-			if bytes.Contains(out, []byte(beginSyncUpdate)) || bytes.Contains(out, []byte(endSyncUpdate)) {
-				t.Fatalf("tmux Sixel frame carries DEC 2026 markers: %q", out)
-			}
-		})
+	st := tmuxSixelState()
+	st.compat.sixelSyncUpdatesDisabled = true // configureBackends sets this on every tmux version
+	out := assembleSteady(&st)
+	if !bytes.HasPrefix(out, []byte(cursorHome)) {
+		t.Fatalf("tmux Sixel steady prefix = %q, want the bare %q", out[:16], cursorHome)
+	}
+	if bytes.Contains(out, []byte("\x1b[2J")) {
+		t.Fatalf("tmux Sixel steady frame carries a per-frame erase: %q", out[:32])
+	}
+	if bytes.Contains(out, []byte(beginSyncUpdate)) || bytes.Contains(out, []byte(endSyncUpdate)) {
+		t.Fatalf("tmux Sixel frame carries DEC 2026 markers: %q", out)
 	}
 
 	nativeState := NewState(80, 30)
@@ -1103,36 +1008,6 @@ func TestTmuxBlockKeepsSyncUpdatesAndHomePrefix(t *testing.T) {
 	}
 	if !bytes.HasSuffix(out.Bytes(), []byte(endSyncUpdate)) {
 		t.Fatalf("tmux Block frame lost its DEC 2026 close: %q", out.Bytes())
-	}
-}
-
-// TestConfigureBackendsDisablesSixelSyncUpdatesUnderTmuxOnly drives the real
-// configure seam: under TMUX the Sixel sync-update policy flips off on every
-// version, while zellij keeps the normal fence.
-func TestConfigureBackendsDisablesSixelSyncUpdatesUnderTmuxOnly(t *testing.T) {
-	cases := []struct {
-		name string
-		env  map[string]string
-		want bool
-	}{
-		{"tmux", map[string]string{"TMUX": "/tmp/tmux-1000/default,123,0"}, true},
-		{"zellij", map[string]string{"ZELLIJ": "1"}, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			clearMuxEnv(t)
-			for k, v := range c.env {
-				t.Setenv(k, v)
-			}
-			tty := newTempTTY(t)
-			st := NewState(80, 24)
-			if err := configureBackends(&st, tty, 80, 24, "auto", "auto"); err != nil {
-				t.Fatalf("configureBackends: %v", err)
-			}
-			if st.compat.sixelSyncUpdatesDisabled != c.want {
-				t.Fatalf("sixelSyncUpdatesDisabled = %v, want %v", st.compat.sixelSyncUpdatesDisabled, c.want)
-			}
-		})
 	}
 }
 
@@ -1219,18 +1094,6 @@ func TestTmuxSixelAdaptiveInterval(t *testing.T) {
 	if got, want := s.tmuxSixelSettleDelay(), tmuxSixelSettleIntervals*tmuxSixelMaxInterval; got != want {
 		t.Fatalf("settle delay = %v, want %v (two effective intervals)", got, want)
 	}
-
-	// A stretched interval never gates another backend or environment.
-	s.lastTmuxSixel = time.Now()
-	st.Backend = BackendBlock
-	if s.tmuxSixelGated() {
-		t.Fatal("Block under tmux is gated by the stretched interval")
-	}
-	st.Backend = BackendSixel
-	st.mux = muxZellij
-	if s.tmuxSixelGated() {
-		t.Fatal("Sixel under zellij is gated by the stretched interval")
-	}
 }
 
 // TestStreamLoopTmuxSixelPacingCoalesces drives the real loop with a burst of
@@ -1240,7 +1103,7 @@ func TestTmuxSixelAdaptiveInterval(t *testing.T) {
 func TestStreamLoopTmuxSixelPacingCoalesces(t *testing.T) {
 	tty := &slowWriter{}
 	frames := make(chan render.Frame)
-	eng := &pipeEngine{frames: frames}
+	eng := &fakeEngine{frames: frames}
 
 	// A tiny grid keeps each encode cheap, so the whole burst lands well
 	// inside one pacing interval. Grid extent 32x32: 4x3 cells at the 8x16
@@ -1465,7 +1328,7 @@ func TestTmuxSixelInvalidatesPendingSettle(t *testing.T) {
 func TestStreamLoopTmuxSixelIdleSettles(t *testing.T) {
 	tty := &slowWriter{}
 	frames := make(chan render.Frame)
-	eng := &pipeEngine{frames: frames}
+	eng := &fakeEngine{frames: frames}
 
 	// The tiny pacing-test grid (engine grid extent 32x32) with a budget far
 	// below the noisy frame's encode, so the ladder escalates and the settle

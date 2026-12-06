@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,16 +16,10 @@ import (
 func signalSession(t *testing.T, eng Engine) *streamSession {
 	t.Helper()
 	st := NewState(80, 24)
-	s := &streamSession{eng: eng, st: &st, tty: &discardWriter{}, launchURL: "https://launch.example/"}
+	s := &streamSession{eng: eng, st: &st, tty: io.Discard, launchURL: "https://launch.example/"}
 	s.firstDrawn.Store(true)
 	return s
 }
-
-// discardWriter stands in for the terminal where a test asserts on session
-// state rather than on the bytes written.
-type discardWriter struct{}
-
-func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 // TestSignalTextTellsOutcomesApart pins the four lines a reader has to tell
 // apart: a completed copy carries the amount it wrote, the over-bound refusal

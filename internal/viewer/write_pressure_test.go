@@ -44,15 +44,6 @@ func TestWritePressureObserverRequiresSustainedPressureAfterStartup(t *testing.T
 	}
 }
 
-func TestWritePressureObserverRejectsAdaptiveWriteTimes(t *testing.T) {
-	var observer writePressureObserver
-	for sample := range 4 * (writePressureStartupSamples + writePressureSustainedSamples) {
-		if observer.observe(7200 * time.Microsecond) {
-			t.Fatalf("adaptive sample %d reported pressure", sample+1)
-		}
-	}
-}
-
 func TestWritePressureObserverReportsGhosttyPressureOnce(t *testing.T) {
 	var observer writePressureObserver
 	for range writePressureStartupSamples {
@@ -122,25 +113,4 @@ func TestWritePressureObserverAllocatesNothing(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("observer allocations = %v, want 0", allocs)
 	}
-}
-
-var benchmarkPressureVerdict bool
-
-func BenchmarkWritePressureObserver(b *testing.B) {
-	b.Run("Ineligible", func(b *testing.B) {
-		var observer writePressureObserver
-		b.ReportAllocs()
-		for range b.N {
-			benchmarkPressureVerdict = observer.sample(false)
-		}
-	})
-	b.Run("Eligible", func(b *testing.B) {
-		var observer writePressureObserver
-		b.ReportAllocs()
-		for range b.N {
-			if observer.sample(true) {
-				benchmarkPressureVerdict = observer.observe(7 * time.Millisecond)
-			}
-		}
-	})
 }

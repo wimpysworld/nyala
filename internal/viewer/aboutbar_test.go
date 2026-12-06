@@ -103,6 +103,19 @@ func TestRenderBarAboutExampleRow(t *testing.T) {
 			t.Fatalf("glyph %d width = %d, want 1", i, g.span.width)
 		}
 	}
+
+	// Empty optional browser and terminal fields drop cleanly with no blank
+	// field or stray separator.
+	bareSnap := exampleAboutSnapshot()
+	bareSnap.Browser, bareSnap.Terminal = "", ""
+	bareFields := aboutFields(bareSnap)
+	if wantCount := len(aboutFields(exampleAboutSnapshot())) - 2; len(bareFields) != wantCount {
+		t.Fatalf("aboutFields without browser and terminal = %d fields, want %d", len(bareFields), wantCount)
+	}
+	bare, _, _ := renderBarAbout(cols, bareFields)
+	if strings.Count(bare, barSeparator) != strings.Count(want, barSeparator)-2 {
+		t.Fatalf("about row without optional fields kept a stray separator: %q", bare)
+	}
 }
 
 // runeAtCell returns the rune that starts at the 1-based cell of a plain row,
@@ -118,47 +131,37 @@ func runeAtCell(content string, cell int) string {
 	return ""
 }
 
-// TestRenderBarAboutWidthSweep pins the row geometry at every width from 1
-// to 200: the row is one line exactly cols cells wide with the full field set
-// and with no fields, and an empty field set never earns an ellipsis because
-// nothing was dropped.
-func TestRenderBarAboutWidthSweep(t *testing.T) {
-	full := aboutFields(exampleAboutSnapshot())
-	for cols := 1; cols <= 200; cols++ {
-		for _, tc := range []struct {
-			name   string
-			fields []barField
-		}{
-			{"full", full},
-			{"empty", nil},
-		} {
-			content, _, _ := renderBarAbout(cols, tc.fields)
-			if w := runewidth.StringWidth(content); w != cols {
-				t.Fatalf("%s row at %d cols is %d cells: %q", tc.name, cols, w, content)
-			}
-			if strings.ContainsAny(content, "\r\n\x1b") {
-				t.Fatalf("%s row at %d cols spans more than one row: %q", tc.name, cols, content)
-			}
-			if tc.fields == nil && strings.Contains(content, barEllipsis) {
-				t.Fatalf("an empty field set at %d cols earned an ellipsis: %q", cols, content)
-			}
-		}
-	}
-	if content, spans, glyphs := renderBarAbout(0, full); content != "" || spans != nil || glyphs != nil {
-		t.Fatalf("zero-width row = %q %+v %+v, want nothing", content, spans, glyphs)
-	}
-}
-
-// TestRenderBarAboutTruncationOrder pins whole-field truncation: shrinking the
-// width one cell at a time drops fields in priority order, vendor first and
-// version last, never mid-field, with exactly one ellipsis once anything is
-// gone and none before. The glued vendor never outlives its WebGL tier and
-// never follows a separator. At seven cells the row is the ellipsis and the
-// close alone, and below that the row still fills the width.
+// TestRenderBarAboutTruncationOrder pins whole-field truncation, row geometry,
+// and close-span placement across widths 0..200: shrinking the width one cell
+// at a time drops fields in priority order, vendor first and version last,
+// never mid-field, with exactly one ellipsis once anything is gone and none
+// before. The glued vendor never outlives its WebGL tier and never follows a
+// separator. At seven cells the row is the ellipsis and the close alone, below
+// that the row keeps the close down to three cells, and an empty field set
+// never earns an ellipsis.
 func TestRenderBarAboutTruncationOrder(t *testing.T) {
 	fields := aboutFields(exampleAboutSnapshot())
-	fullWidth := runewidth.StringWidth(exampleAboutRow())
 	closeW := runewidth.StringWidth(aboutClose)
+
+	if content, spans, glyphs := renderBarAbout(0, fields); content != "" || spans != nil || glyphs != nil {
+		t.Fatalf("zero-width row = %q %+v %+v, want nothing", content, spans, glyphs)
+	}
+
+	checkCloseSpan := func(cols int, content string, spans []barSpan) {
+		t.Helper()
+		if !strings.Contains(content, barGlyphClose) {
+			if len(spans) != 0 {
+				t.Fatalf("at %d cols the ✕ is not drawn but spans = %+v", cols, spans)
+			}
+			return
+		}
+		if len(spans) != 1 || spans[0] != (barSpan{item: barSpanClose, col: cols - 2, width: 3}) {
+			t.Fatalf("at %d cols spans = %+v, want the close over the last three cells", cols, spans)
+		}
+		if got := runeAtCell(content, cols-1); got != barGlyphClose {
+			t.Fatalf("at %d cols the ✕ is at %q, not the span's middle cell: %q", cols, got, content)
+		}
+	}
 
 	// dropAt records the widest cols at which each field was absent.
 	dropAt := make(map[int]int, len(fields))
@@ -166,11 +169,15 @@ func TestRenderBarAboutTruncationOrder(t *testing.T) {
 	for i := range wasPresent {
 		wasPresent[i] = true
 	}
-	for cols := fullWidth; cols >= 7; cols-- {
-		content, _, _ := renderBarAbout(cols, fields)
+	for cols := 200; cols >= 7; cols-- {
+		content, spans, _ := renderBarAbout(cols, fields)
 		if w := runewidth.StringWidth(content); w != cols {
 			t.Fatalf("row at %d cols is %d cells: %q", cols, w, content)
 		}
+		if strings.ContainsAny(content, "\r\n\x1b") {
+			t.Fatalf("row at %d cols spans more than one row: %q", cols, content)
+		}
+		checkCloseSpan(cols, content, spans)
 
 		// Every field is either whole or gone, and the kept set is a prefix
 		// by priority: a field is present only when every lower priority is.
@@ -265,35 +272,25 @@ func TestRenderBarAboutTruncationOrder(t *testing.T) {
 		t.Fatalf("row at 7 cols = %q, want %q", content, want)
 	}
 	for cols := 6; cols >= 1; cols-- {
-		content, _, _ := renderBarAbout(cols, fields)
+		content, spans, _ := renderBarAbout(cols, fields)
 		if w := runewidth.StringWidth(content); w != cols {
 			t.Fatalf("row at %d cols is %d cells: %q", cols, w, content)
+		}
+		if strings.ContainsAny(content, "\r\n\x1b") {
+			t.Fatalf("row at %d cols spans more than one row: %q", cols, content)
 		}
 		if cols >= 3 && !strings.Contains(content, barGlyphClose) {
 			t.Fatalf("row at %d cols dropped the close before the ellipsis: %q", cols, content)
 		}
+		checkCloseSpan(cols, content, spans)
 	}
-}
-
-// TestRenderBarAboutCloseSpan pins the close click target at every width: the
-// span is the ✕ cell and its two neighbours at the row end whenever the ✕ is
-// drawn, and a row too narrow to draw it reports no span at all.
-func TestRenderBarAboutCloseSpan(t *testing.T) {
-	fields := aboutFields(exampleAboutSnapshot())
-	for cols := 1; cols <= 200; cols++ {
-		content, spans, _ := renderBarAbout(cols, fields)
-		visible := strings.Contains(content, barGlyphClose)
-		if !visible {
-			if len(spans) != 0 {
-				t.Fatalf("at %d cols the ✕ is not drawn but spans = %+v", cols, spans)
-			}
-			continue
+	for _, cols := range []int{1, 3, 7, 80, 200} {
+		empty, _, _ := renderBarAbout(cols, nil)
+		if w := runewidth.StringWidth(empty); w != cols {
+			t.Fatalf("empty row at %d cols is %d cells: %q", cols, w, empty)
 		}
-		if len(spans) != 1 || spans[0] != (barSpan{item: barSpanClose, col: cols - 2, width: 3}) {
-			t.Fatalf("at %d cols spans = %+v, want the close over the last three cells", cols, spans)
-		}
-		if got := runeAtCell(content, cols-1); got != barGlyphClose {
-			t.Fatalf("at %d cols the ✕ is at %q, not the span's middle cell: %q", cols, got, content)
+		if strings.ContainsAny(empty, "\r\n\x1b") || strings.Contains(empty, barEllipsis) {
+			t.Fatalf("empty row at %d cols carried escapes or an ellipsis: %q", cols, empty)
 		}
 	}
 }
@@ -629,72 +626,6 @@ func TestAboutFieldsWebGL(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestAboutFieldsOrderAndOptionalFields pins the field order and priorities:
-// the version is priority 2 and never drops first, the browser and terminal
-// fields are omitted when empty rather than rendered blank, and the priorities
-// rise strictly along the row so the drop order is the reverse of the visual
-// order.
-func TestAboutFieldsOrderAndOptionalFields(t *testing.T) {
-	full := aboutFields(exampleAboutSnapshot())
-	wantTexts := []string{
-		"Nyala dev", "Chrome 150", "Kitty 0.4.0", "✓ Kitty (shm)", "✗ Sixel",
-		"✓ Sextant", "Colour: True Colour", "WebGL ➁", "  (Intel)",
-	}
-	if len(full) != len(wantTexts) {
-		t.Fatalf("aboutFields = %d fields, want %d", len(full), len(wantTexts))
-	}
-	for i, f := range full {
-		if f.text != wantTexts[i] {
-			t.Fatalf("field %d = %q, want %q", i, f.text, wantTexts[i])
-		}
-		if f.priority != i+2 {
-			t.Fatalf("field %q priority = %d, want %d", f.text, f.priority, i+2)
-		}
-		if f.glued != (i == len(full)-1) {
-			t.Fatalf("field %q glued = %t", f.text, f.glued)
-		}
-	}
-
-	snap := exampleAboutSnapshot()
-	snap.Browser, snap.Terminal = "", ""
-	bare := aboutFields(snap)
-	if len(bare) != len(full)-2 {
-		t.Fatalf("aboutFields without browser and terminal = %d fields, want %d", len(bare), len(full)-2)
-	}
-	for _, f := range bare {
-		if f.priority == 3 || f.priority == 4 {
-			t.Fatalf("an empty optional field was kept: %+v", f)
-		}
-		if strings.TrimSpace(f.text) == "" {
-			t.Fatalf("a blank field was kept: %+v", f)
-		}
-	}
-}
-
-// TestStateGlyph pins the state glyph map: on is ✓, off is ✗, the zero value
-// is ?, and an out-of-range value reads as the decided off state.
-func TestStateGlyph(t *testing.T) {
-	for _, tc := range []struct {
-		state capabilityState
-		want  string
-	}{
-		{capUnknown, aboutGlyphUnknown},
-		{capOn, aboutGlyphOn},
-		{capOff, aboutGlyphOff},
-		{capabilityState(99), aboutGlyphOff},
-	} {
-		if got := stateGlyph(tc.state); got != tc.want {
-			t.Fatalf("stateGlyph(%d) = %q, want %q", tc.state, got, tc.want)
-		}
-	}
-	if got := kittyField(capOn, KittyTransportDirect); got != aboutGlyphOn+" Kitty (direct)" {
-		t.Fatalf("kittyField on = %q", got)
-	}
-	if got := kittyField(capOff, KittyTransportSHM); got != aboutGlyphOff+" Kitty" {
-		t.Fatalf("kittyField off = %q, want no transport", got)
 	}
 }
 

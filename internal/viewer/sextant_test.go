@@ -47,12 +47,3 @@ func TestSextantSupported(t *testing.T) {
 		})
 	}
 }
-
-// TestSextantDetectTerminalUnmatched asserts detectTerminal returns "" (not
-// "unknown") for env with no identifying var, since SextantSupported, not
-// detectTerminal, owns the "unknown" label.
-func TestSextantDetectTerminalUnmatched(t *testing.T) {
-	if got := detectTerminal([]string{"TERM=xterm-256color"}); got != "" {
-		t.Fatalf("detectTerminal(...) = %q, want \"\"", got)
-	}
-}

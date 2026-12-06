@@ -170,24 +170,49 @@ func TestParseKittyKeyboard(t *testing.T) {
 	}
 }
 
-// TestKittyKeyboardQueryRidesTheHandshake asserts the capability query travels in
-// the one startup batch, ahead of the DA1 fence that bounds the read, so a
-// terminal that never answers cannot hang the probe or leave the reply behind for
-// the key reader. The reduced multiplexer handshake deliberately omits it.
-func TestKittyKeyboardQueryRidesTheHandshake(t *testing.T) {
+// TestHandshakeQueriesPrecedingDA1 asserts every full-handshake capability
+// query travels ahead of the DA1 fence that bounds the read, stays absent from
+// the reduced multiplexer handshake, includes expected pointer-shape names, and
+// never probes OSC 1337 Capabilities.
+func TestHandshakeQueriesPrecedingDA1(t *testing.T) {
 	full := string(queryBytes(""))
-	if !strings.Contains(full, queryKittyKeyboard) {
-		t.Fatalf("full handshake %q omits the keyboard query %q", full, queryKittyKeyboard)
-	}
-	da1 := strings.Index(full, "\x1b[c")
+	reduced := string(reducedQueryBytes())
+	da1 := strings.Index(full, ansi.RequestPrimaryDeviceAttributes)
 	if da1 < 0 {
 		t.Fatalf("full handshake %q has no DA1 fence", full)
 	}
-	if strings.Index(full, queryKittyKeyboard) > da1 {
-		t.Fatal("the keyboard query trails the DA1 fence, so its reply could arrive after the read ends")
+	if strings.Contains(full, "1337;Capabilities") {
+		t.Fatalf("full handshake %q must never probe OSC 1337 Capabilities", full)
 	}
-	if reduced := string(reducedQueryBytes()); strings.Contains(reduced, queryKittyKeyboard) {
-		t.Fatalf("reduced handshake %q carries the keyboard query", reduced)
+	pointerQuery := pointerShapeQuery()
+	if !strings.Contains(pointerQuery, "alias") || !strings.Contains(pointerQuery, "zoom-out") {
+		t.Fatalf("pointer-shape query %q omits queried names", pointerQuery)
+	}
+
+	cases := []struct {
+		name          string
+		query         string
+		reducedAbsent string
+	}{
+		{"kitty keyboard", queryKittyKeyboard, queryKittyKeyboard},
+		{"OSC 11 background", ansi.RequestBackgroundColor, osc11Prefix},
+		{"OSC 22 pointer shapes", pointerQuery, osc22Prefix},
+		{"DEC 2031 colour scheme", ansi.RequestLightDarkReport, ansi.RequestLightDarkReport},
+		{"OSC 1337 ReportCellSize", osc1337ReportCellSizeQuery, "\x1b]1337;"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			at := strings.Index(full, c.query)
+			if at < 0 {
+				t.Fatalf("full handshake %q omits %q", full, c.query)
+			}
+			if at > da1 {
+				t.Fatalf("%s query trails the DA1 fence, so its reply could arrive after the read ends", c.name)
+			}
+			if strings.Contains(reduced, c.reducedAbsent) {
+				t.Fatalf("reduced handshake %q carries %q", reduced, c.reducedAbsent)
+			}
+		})
 	}
 }
 
@@ -367,29 +392,6 @@ func TestParseBackgroundDark(t *testing.T) {
 	}
 }
 
-// TestBackgroundQueryRidesTheHandshake asserts the OSC 11 query travels in the
-// one startup batch, ahead of the DA1 fence that bounds the read, so a
-// terminal that never answers cannot hang the probe and the reply is parsed
-// off the raw fd rather than reaching the page as typed text. The reduced
-// multiplexer handshake omits it, because tmux answers from a cache read once
-// at attach.
-func TestBackgroundQueryRidesTheHandshake(t *testing.T) {
-	full := string(queryBytes(""))
-	if !strings.Contains(full, ansi.RequestBackgroundColor) {
-		t.Fatalf("full handshake %q omits the background query", full)
-	}
-	da1 := strings.Index(full, "\x1b[c")
-	if da1 < 0 {
-		t.Fatalf("full handshake %q has no DA1 fence", full)
-	}
-	if strings.Index(full, ansi.RequestBackgroundColor) > da1 {
-		t.Fatal("the background query trails the DA1 fence, so its reply could arrive after the read ends")
-	}
-	if reduced := string(reducedQueryBytes()); strings.Contains(reduced, osc11Prefix) {
-		t.Fatalf("reduced handshake %q carries the background query", reduced)
-	}
-}
-
 // TestBackgroundReplyKeepsTheOtherParsesIntact asserts an OSC 11 reply in the
 // handshake buffer disturbs no other parse: it holds no "\x1b[?", so it cannot
 // terminate the DA1 read early, and it is not mistaken for a cell-size report,
@@ -544,53 +546,6 @@ func TestParsePaletteQuery(t *testing.T) {
 	}
 }
 
-// TestPointerShapeQueryRidesTheHandshake asserts the OSC 22 capability query
-// travels in the one startup batch, ahead of the DA1 fence that bounds the
-// read, and that the reduced multiplexer handshake omits it, matching the
-// OSC 11 policy.
-func TestPointerShapeQueryRidesTheHandshake(t *testing.T) {
-	full := string(queryBytes(""))
-	query := pointerShapeQuery()
-	at := strings.Index(full, query)
-	if at < 0 {
-		t.Fatalf("full handshake %q omits the pointer-shape query", full)
-	}
-	da1 := strings.Index(full, "\x1b[c")
-	if da1 < 0 {
-		t.Fatalf("full handshake %q has no DA1 fence", full)
-	}
-	if at > da1 {
-		t.Fatal("the pointer-shape query trails the DA1 fence, so its reply could arrive after the read ends")
-	}
-	if !strings.Contains(query, "alias") || !strings.Contains(query, "zoom-out") {
-		t.Fatalf("pointer-shape query %q omits queried names", query)
-	}
-	if reduced := string(reducedQueryBytes()); strings.Contains(reduced, osc22Prefix) {
-		t.Fatalf("reduced handshake %q carries the pointer-shape query", reduced)
-	}
-}
-
-// TestColourSchemeQueryRidesTheHandshake asserts CSI ?996n travels in the full
-// handshake ahead of the DA1 fence and is omitted from the reduced multiplexer
-// handshake.
-func TestColourSchemeQueryRidesTheHandshake(t *testing.T) {
-	full := string(queryBytes(""))
-	at := strings.Index(full, ansi.RequestLightDarkReport)
-	if at < 0 {
-		t.Fatalf("full handshake %q omits the DEC 2031 query %q", full, ansi.RequestLightDarkReport)
-	}
-	da1 := strings.Index(full, ansi.RequestPrimaryDeviceAttributes)
-	if da1 < 0 {
-		t.Fatalf("full handshake %q has no DA1 fence", full)
-	}
-	if at > da1 {
-		t.Fatal("DEC 2031 query trails the DA1 fence, so its reply could arrive after the read ends")
-	}
-	if reduced := string(reducedQueryBytes()); strings.Contains(reduced, ansi.RequestLightDarkReport) {
-		t.Fatalf("reduced handshake %q carries the DEC 2031 query", reduced)
-	}
-}
-
 // TestParseColourScheme pins the DEC 2031 handshake reply parse across valid,
 // silent, and malformed replies alongside other private CSI reports.
 func TestParseColourScheme(t *testing.T) {
@@ -641,30 +596,6 @@ func TestDA1IgnoresPrecedingPrivateCSI(t *testing.T) {
 		if !parseDA1Sixel([]byte(full)) {
 			t.Fatalf("parseDA1Sixel(%q) = false, want true", full)
 		}
-	}
-}
-
-// TestITerm2ReportCellSizeQueryRidesTheHandshake catches a missing or misordered
-// OSC 1337 ReportCellSize probe, an accidental OSC 1337 Capabilities probe, or
-// leakage of OSC 1337 into the reduced multiplexer handshake.
-func TestITerm2ReportCellSizeQueryRidesTheHandshake(t *testing.T) {
-	full := string(queryBytes(""))
-	at := strings.Index(full, osc1337ReportCellSizeQuery)
-	if at < 0 {
-		t.Fatalf("full handshake %q omits OSC 1337 ReportCellSize query %q", full, osc1337ReportCellSizeQuery)
-	}
-	da1 := strings.Index(full, ansi.RequestPrimaryDeviceAttributes)
-	if da1 < 0 {
-		t.Fatalf("full handshake %q has no DA1 fence", full)
-	}
-	if at > da1 {
-		t.Fatal("OSC 1337 ReportCellSize query trails the DA1 fence, so its reply could arrive after the read ends")
-	}
-	if strings.Contains(full, "1337;Capabilities") {
-		t.Fatalf("full handshake %q must never probe OSC 1337 Capabilities", full)
-	}
-	if reduced := string(reducedQueryBytes()); strings.Contains(reduced, "\x1b]1337;") {
-		t.Fatalf("reduced handshake %q carries an OSC 1337 query", reduced)
 	}
 }
 

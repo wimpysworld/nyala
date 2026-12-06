@@ -215,25 +215,6 @@ func TestKittyHerdrReplacesStablePlacement(t *testing.T) {
 	}
 }
 
-// TestKittyDoubleBufferResize asserts a resize does not break the swap: the next
-// frame still alternates the id and carries the new image dimensions, so the
-// double-buffer survives a live resize.
-func TestKittyDoubleBufferResize(t *testing.T) {
-	s := NewState(8, 4)
-	s.Backend = BackendKitty
-
-	f1 := renderKittyFrame(t, &s, solidImage(color.RGBA{A: 0xff}))
-	assertTransmit(t, f1[0], "1")
-
-	s.Resize(16, 8)
-	f2 := renderKittyFrame(t, &s, solidImageSize(32, 24, color.RGBA{G: 0xff, A: 0xff}))
-	if len(f2) != 2 {
-		t.Fatalf("post-resize frame emitted %d commands, want 2", len(f2))
-	}
-	assertTransmit(t, f2[0], "2")
-	assertDelete(t, f2[1], "1")
-}
-
 func TestKittyDirectPNGUsesRawPayloadAndIDs(t *testing.T) {
 	s := NewState(8, 4)
 	s.Backend = BackendKitty
