@@ -197,6 +197,7 @@ func TestHandshakeQueriesPrecedingDA1(t *testing.T) {
 		{"kitty keyboard", queryKittyKeyboard, queryKittyKeyboard},
 		{"OSC 11 background", ansi.RequestBackgroundColor, osc11Prefix},
 		{"OSC 22 pointer shapes", pointerQuery, osc22Prefix},
+		{"OSC 4 palette", paletteQuery, osc4Prefix},
 		{"DEC 2031 colour scheme", ansi.RequestLightDarkReport, ansi.RequestLightDarkReport},
 		{"OSC 1337 ReportCellSize", osc1337ReportCellSizeQuery, "\x1b]1337;"},
 	}
