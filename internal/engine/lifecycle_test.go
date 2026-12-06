@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -413,9 +411,8 @@ func TestRebuildContinuesAfterBoundedTeardown(t *testing.T) {
 }
 
 func TestRecoveryProfileGuardHeldUntilClose(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the rebuild recorder is a POSIX shell script")
-	}
+	browserPath, readArgv := argvRecorder(t)
+	shortDevToolsWait(t)
 	clearProxyEnv(t, nil)
 	profileDir := filepath.Join(t.TempDir(), "profile")
 	e := New("")
@@ -439,24 +436,15 @@ func TestRecoveryProfileGuardHeldUntilClose(t *testing.T) {
 	guard := e.profileGuard
 	fd := guard.file.Fd()
 	// A connected client holds LOCK_SH, so a rebuild starts from that mode.
-	if err := guard.acquireShared(context.Background()); err != nil {
+	if err := guard.acquireShared(t.Context()); err != nil {
 		t.Fatalf("initial acquireShared: %v", err)
 	}
 
-	argvFile := filepath.Join(t.TempDir(), "argv")
-	t.Setenv("NYALA_TEST_ARGV_FILE", argvFile)
-	_, browserPath := fakeExecutable(t, "chromium",
-		"printf '%s\\n' \"$@\" > \"$NYALA_TEST_ARGV_FILE\"\nexit 1\n")
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("NYALA_BROWSER", browserPath)
 	t.Setenv("CHROME_PATH", "")
 	alternateProfile := filepath.Join(t.TempDir(), "alternate-profile")
 	t.Setenv("NYALA_PROFILE", alternateProfile)
-	// The recorder exits without writing DevToolsActivePort, so each launch
-	// attempt would otherwise wait the full production budget.
-	savedWait := devToolsWaitTimeout
-	devToolsWaitTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { devToolsWaitTimeout = savedWait })
 
 	if _, err := e.rebuild(); err == nil {
 		t.Fatal("rebuild with recording browser succeeded, want its start failure")
@@ -467,11 +455,7 @@ func TestRecoveryProfileGuardHeldUntilClose(t *testing.T) {
 	if e.profileDir != profileDir {
 		t.Errorf("profileDir after rebuild = %q, want held path %q", e.profileDir, profileDir)
 	}
-	raw, err := os.ReadFile(argvFile)
-	if err != nil {
-		t.Fatalf("read rebuild argv: %v", err)
-	}
-	argv := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	argv := readArgv()
 	if want := "--user-data-dir=" + profileDir; !slices.Contains(argv, want) {
 		t.Errorf("rebuild argv %v is missing held profile argument %q", argv, want)
 	}

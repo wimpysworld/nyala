@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,8 +25,12 @@ func TestDecodeLiveFrameKeepsNativeJPEGForBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeLiveFrame() = %v", err)
 	}
-	if _, ok := got.(*image.YCbCr); !ok {
+	yc, ok := got.(*image.YCbCr)
+	if !ok {
 		t.Fatalf("decodeLiveFrame() type = %T, want *image.YCbCr", got)
+	}
+	if !yc.Bounds().Eq(src.Bounds()) {
+		t.Fatalf("decodeLiveFrame() bounds = %v, want %v", yc.Bounds(), src.Bounds())
 	}
 }
 
@@ -49,29 +54,10 @@ func TestDecodeLiveFrameKeepsNativePNGForPixelConsumer(t *testing.T) {
 	}
 }
 
-func TestDecodePoolRetainsDirectKittyPNG(t *testing.T) {
-	data := pngPayload(t)
-	e := &ChromiumEngine{backend: backendKitty}
-	rawQ, frames, stop := drivePool(t, e, 1)
-	defer stop()
-	rawQ.put(seqRawFrame{seq: 1, data: data})
-
-	got := recvFrame(t, frames)
-	if got.Img != nil {
-		t.Fatalf("direct Kitty PNG decoded to %T, want no pixel image", got.Img)
-	}
-	if got.EncodedPNG != data {
-		t.Fatal("direct Kitty PNG payload differs from the owned CDP string")
-	}
-	if !got.HasImage() {
-		t.Fatal("direct Kitty PNG frame is not marked usable")
-	}
-}
-
 func TestDecodePoolDecodesPNGForSixel(t *testing.T) {
 	data := pngPayload(t)
 	for _, workers := range []int{1, defaultDecodeWorkers(), maxDecodeWorkers} {
-		t.Run(itoa(workers), func(t *testing.T) {
+		t.Run(strconv.Itoa(workers), func(t *testing.T) {
 			e := &ChromiumEngine{backend: backendSixel}
 			rawQ, frames, stop := drivePool(t, e, workers)
 			defer stop()

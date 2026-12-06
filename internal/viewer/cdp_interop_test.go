@@ -408,10 +408,11 @@ func startCorpusEngine(fixture string, geom cdpGeometry, paintText bool) (*engin
 	}
 	e := engine.New("")
 	e.SetDiagnosticFrameMeta(true)
-	e.SetCellPx(geom.cellW, geom.cellH)
-	e.SetBackend(BackendBlock)
 	e.SetDiagnosticTextPaint(paintText)
-	e.Resize(geom.cols, geom.rows)
+	if err := e.ConfigureCapture(BackendBlock, geom.cols, geom.rows, geom.cellW, geom.cellH, false); err != nil {
+		_ = e.Close()
+		return nil, err
+	}
 	if err := e.Navigate((&url.URL{Scheme: "file", Path: path}).String()); err != nil {
 		_ = e.Close()
 		return nil, err
@@ -680,9 +681,10 @@ func captureCDPInteropFrames(tc cdpInteropCase) ([]render.Frame, error) {
 	}
 	fixtureURL := (&url.URL{Scheme: "file", Path: fixture}).String()
 	e := engine.New("")
-	e.SetCellPx(cdpInteropCellW, cdpInteropCellH)
-	e.SetBackend(cdpInteropBackend(tc.backend))
-	e.Resize(cdpInteropCols, cdpInteropRows)
+	if err := e.ConfigureCapture(cdpInteropBackend(tc.backend), cdpInteropCols, cdpInteropRows, cdpInteropCellW, cdpInteropCellH, false); err != nil {
+		_ = e.Close()
+		return nil, fmt.Errorf("configure capture %s: %w", tc.fixture, err)
+	}
 	if err := e.Navigate(fixtureURL); err != nil {
 		_ = e.Close()
 		return nil, fmt.Errorf("navigate %s: %w", tc.fixture, err)

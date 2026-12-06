@@ -92,7 +92,7 @@ func TestLiveGraphicsStartupClearsBlockForcing(t *testing.T) {
 				t.Fatalf("graphics capture stopped: %v", e.StreamError())
 			}
 			frames++
-			img, err := decodeScreencastNative(frame.EncodedPNG)
+			img, err := e.decodeLiveFrame(frame.EncodedPNG)
 			if err != nil {
 				t.Fatalf("decode Kitty frame: %v", err)
 			}

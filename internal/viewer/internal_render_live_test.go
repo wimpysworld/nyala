@@ -90,9 +90,9 @@ func captureInternalRenderFrames(t *testing.T, fixture string, tc internalRender
 	t.Setenv("NYALA_FPS_TIMING", "1")
 	e := engine.New("")
 	e.SetDiagnosticFrameMeta(true)
-	e.SetCellPx(internalRenderCellW, internalRenderCellH)
-	e.SetBackend(tc.engineBackend)
-	e.Resize(tc.width/internalRenderCellW, tc.height/internalRenderCellH)
+	if err := e.ConfigureCapture(tc.engineBackend, tc.width/internalRenderCellW, tc.height/internalRenderCellH, internalRenderCellW, internalRenderCellH, false); err != nil {
+		t.Fatalf("configure capture: %v", err)
+	}
 	start := time.Now()
 	if err := e.Navigate(fixtureURL); err != nil {
 		t.Fatalf("navigate benchmark fixture: %v", err)

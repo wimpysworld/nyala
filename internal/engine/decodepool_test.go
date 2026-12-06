@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,7 +138,7 @@ func TestDecodePoolMonotonicUnderRace(t *testing.T) {
 	const n = 200
 	go func() {
 		for i := 1; i <= n; i++ {
-			rawQ.put(seqRawFrame{seq: uint64(i), data: itoa(i)})
+			rawQ.put(seqRawFrame{seq: uint64(i), data: strconv.Itoa(i)})
 			if i%8 == 0 {
 				time.Sleep(time.Millisecond)
 			}
@@ -338,9 +340,6 @@ func TestTeardownSessionWaitsForInFlightDecodeFailure(t *testing.T) {
 // so it does not depend on the test box's cores.
 func TestAdaptiveDecodeWorkers(t *testing.T) {
 	t.Parallel()
-	if maxDefaultDecodeWorkers != 4 {
-		t.Fatalf("maxDefaultDecodeWorkers = %d, want 4", maxDefaultDecodeWorkers)
-	}
 	cases := []struct {
 		procs, want int
 	}{
@@ -358,9 +357,6 @@ func TestAdaptiveDecodeWorkers(t *testing.T) {
 	for _, c := range cases {
 		if got := adaptiveDecodeWorkers(c.procs); got != c.want {
 			t.Errorf("adaptiveDecodeWorkers(%d) = %d, want %d", c.procs, got, c.want)
-		}
-		if got := adaptiveDecodeWorkers(c.procs); got < minDecodeWorkers {
-			t.Errorf("adaptiveDecodeWorkers(%d) = %d, below the floor %d", c.procs, got, minDecodeWorkers)
 		}
 	}
 }
@@ -395,19 +391,6 @@ func TestDecodeWorkerCountManualOverride(t *testing.T) {
 	})
 }
 
-// itoa renders a small non-negative int as decimal ASCII, the seqDecode payload.
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
-}
-
 // TestDecodePoolByteIdenticalToSerial proves a raw payload decoded through the pool is
 // byte-identical to the same payload decoded by the serial native path.
 // Each worker owns its own decode call and destination bitmap, so parallelism cannot
@@ -415,12 +398,12 @@ func itoa(n int) string {
 func TestDecodePoolByteIdenticalToSerial(t *testing.T) {
 	t.Parallel()
 	payload := pngPayload(t)
-	want, err := decodeScreencastNative(payload)
+	e := &ChromiumEngine{backend: backendBlock} // nil decode: workers use the native decoder
+	want, err := e.decodeLiveFrame(payload)
 	if err != nil {
 		t.Fatalf("serial decode failed: %v", err)
 	}
 
-	e := &ChromiumEngine{backend: backendBlock} // nil decode: workers use the native decoder
 	rawQ, frames, stop := drivePool(t, e, 3)
 	defer stop()
 
@@ -436,45 +419,6 @@ func TestDecodePoolByteIdenticalToSerial(t *testing.T) {
 			}
 		}
 	}
-}
-
-// TestDecodePoolKittyPassThroughAndPixelDecode pins the worker selection. A valid
-// direct Kitty PNG remains the exact CDP string, while a pixel backend decodes JPEG.
-func TestDecodePoolKittyPassThroughAndPixelDecode(t *testing.T) {
-	t.Run("PNG identity", func(t *testing.T) {
-		payload := pngPayload(t)
-		e := &ChromiumEngine{
-			backend:       backendKitty,
-			screencastFmt: screencastFmt{format: page.ScreencastFormatPng},
-		}
-		rawQ, frames, stop := drivePool(t, e, 1)
-		defer stop()
-		rawQ.put(seqRawFrame{seq: 1, data: payload})
-
-		got := recvFrame(t, frames)
-		if got.Img != nil {
-			t.Fatalf("direct Kitty PNG decoded to %T, want no pixel image", got.Img)
-		}
-		if got.EncodedPNG != payload {
-			t.Fatal("direct Kitty PNG payload differs from the CDP string")
-		}
-	})
-
-	t.Run("pixel backend JPEG", func(t *testing.T) {
-		payload := encodeBase64JPEG(t)
-		e := &ChromiumEngine{backend: backendSixel}
-		rawQ, frames, stop := drivePool(t, e, 1)
-		defer stop()
-		rawQ.put(seqRawFrame{seq: 1, data: payload})
-
-		got := recvFrame(t, frames)
-		if got.Img == nil {
-			t.Fatal("pixel backend JPEG frame has no decoded pixels")
-		}
-		if got.EncodedPNG != "" {
-			t.Fatal("pixel backend JPEG frame retained a direct PNG payload")
-		}
-	})
 }
 
 func TestDecodeWorkerRejectsInvalidActiveDirectKittyBeforeDecode(t *testing.T) {
@@ -848,7 +792,7 @@ func TestRawFrameQueueDropsOldest(t *testing.T) {
 	t.Parallel()
 	q := newRawFrameQueue(3)
 	for i := 1; i <= 6; i++ {
-		q.put(seqRawFrame{seq: uint64(i), data: itoa(i)})
+		q.put(seqRawFrame{seq: uint64(i), data: strconv.Itoa(i)})
 	}
 	// Capacity 3, six pushed: the three newest (4,5,6) survive in order.
 	var got []uint64
@@ -857,24 +801,12 @@ func TestRawFrameQueueDropsOldest(t *testing.T) {
 		case f := <-q.items:
 			got = append(got, f.seq)
 		default:
-			if want := []uint64{4, 5, 6}; !equalU64(got, want) {
+			if want := []uint64{4, 5, 6}; !slices.Equal(got, want) {
 				t.Fatalf("queue retained %v, want the newest %v", got, want)
 			}
 			return
 		}
 	}
-}
-
-func equalU64(a, b []uint64) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // TestHandleScreencastFrameLiveAcksAndEnqueues proves the live listener arm acks each

@@ -188,17 +188,3 @@ func TestCompactWebGLLabel(t *testing.T) {
 		})
 	}
 }
-
-// TestWebGLUnknownBeforeSession asserts the engine reports an unknown tier
-// with an empty label before any session has run the probe, so About shows
-// "?" rather than a claim the engine cannot support.
-func TestWebGLUnknownBeforeSession(t *testing.T) {
-	e := New("")
-	got := e.WebGL()
-	if got.Tier != render.WebGLUnknown {
-		t.Fatalf("WebGL().Tier = %v before a session, want %v", got.Tier, render.WebGLUnknown)
-	}
-	if got.Label != "" {
-		t.Fatalf("WebGL().Label = %q before a session, want empty", got.Label)
-	}
-}

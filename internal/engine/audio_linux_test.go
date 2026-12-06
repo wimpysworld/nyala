@@ -8,52 +8,38 @@ import (
 	"testing"
 )
 
-func TestAudioAvailableNoXDG(t *testing.T) {
-	// No PULSE_SERVER and an empty XDG_RUNTIME_DIR must read as no sink, never
-	// probing a bogus root path.
-	t.Setenv("PULSE_SERVER", "")
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	if audioAvailable() {
-		t.Error("audioAvailable() = true, want false with no PULSE_SERVER and no XDG_RUNTIME_DIR")
+func TestAudioAvailableLinux(t *testing.T) {
+	cases := []struct {
+		name   string
+		xdg    bool
+		socket string
+		want   bool
+	}{
+		{name: "no XDG_RUNTIME_DIR"},
+		{name: "pulse socket", xdg: true, socket: filepath.Join("pulse", "native"), want: true},
+		{name: "pipewire socket", xdg: true, socket: "pipewire-0", want: true},
+		{name: "no sink", xdg: true},
 	}
-}
-
-func TestAudioAvailablePulseSocket(t *testing.T) {
-	// A pulse/native socket under XDG_RUNTIME_DIR marks a PulseAudio sink. The
-	// stat only checks existence, so a plain file stands in for the socket.
-	xdg := t.TempDir()
-	t.Setenv("PULSE_SERVER", "")
-	t.Setenv("XDG_RUNTIME_DIR", xdg)
-	pulse := filepath.Join(xdg, "pulse")
-	if err := os.MkdirAll(pulse, 0o755); err != nil {
-		t.Fatalf("mkdir pulse: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(pulse, "native"), nil, 0o600); err != nil {
-		t.Fatalf("write pulse/native: %v", err)
-	}
-	if !audioAvailable() {
-		t.Error("audioAvailable() = false, want true with a pulse/native socket present")
-	}
-}
-
-func TestAudioAvailablePipewireSocket(t *testing.T) {
-	// A pipewire-0 socket under XDG_RUNTIME_DIR marks a PipeWire sink.
-	xdg := t.TempDir()
-	t.Setenv("PULSE_SERVER", "")
-	t.Setenv("XDG_RUNTIME_DIR", xdg)
-	if err := os.WriteFile(filepath.Join(xdg, "pipewire-0"), nil, 0o600); err != nil {
-		t.Fatalf("write pipewire-0: %v", err)
-	}
-	if !audioAvailable() {
-		t.Error("audioAvailable() = false, want true with a pipewire-0 socket present")
-	}
-}
-
-func TestAudioAvailableNoSink(t *testing.T) {
-	// An XDG_RUNTIME_DIR with neither socket present must read as no sink.
-	t.Setenv("PULSE_SERVER", "")
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	if audioAvailable() {
-		t.Error("audioAvailable() = true, want false with no sink socket present")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PULSE_SERVER", "")
+			var xdg string
+			if tc.xdg {
+				xdg = t.TempDir()
+				if tc.socket != "" {
+					path := filepath.Join(xdg, tc.socket)
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+					}
+					if err := os.WriteFile(path, nil, 0o600); err != nil {
+						t.Fatalf("write %s: %v", tc.socket, err)
+					}
+				}
+			}
+			t.Setenv("XDG_RUNTIME_DIR", xdg)
+			if got := audioAvailable(); got != tc.want {
+				t.Errorf("audioAvailable() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

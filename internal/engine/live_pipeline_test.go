@@ -117,73 +117,51 @@ func TestRunDecodeCollectorReEmitsHeldFrameWithText(t *testing.T) {
 	waitForPipelineStop(t, done)
 }
 
-func TestRunTextSyncReSnapTriggers(t *testing.T) {
+func TestRunTextSyncTriggers(t *testing.T) {
 	t.Parallel()
-	var snaps atomic.Int64
-	e := countingSnapshotEngine(&snaps)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	reSnap := make(chan struct{}, 1)
-	done := make(chan struct{})
-	go func() {
-		e.runTextSync(ctx, &textSync{}, reSnap, make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1))
-		close(done)
-	}()
-
-	waitForSnapshotCount(t, &snaps, 2)
-	reSnap <- struct{}{}
-	waitForSnapshotCount(t, &snaps, 3)
-	cancel()
-	waitForPipelineStop(t, done)
-}
-
-func TestRunTextSyncReflowTriggers(t *testing.T) {
-	t.Parallel()
-	var snaps atomic.Int64
-	e := countingSnapshotEngine(&snaps)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	reflow := make(chan struct{}, 1)
-	done := make(chan struct{})
-	go func() {
-		e.runTextSync(ctx, &textSync{}, make(chan struct{}, 1), reflow, make(chan struct{}, 1), make(chan struct{}, 4))
-		close(done)
-	}()
-
-	waitForSnapshotCount(t, &snaps, 2)
-	reflow <- struct{}{}
-	waitForSnapshotCount(t, &snaps, 3)
-	cancel()
-	waitForPipelineStop(t, done)
-}
-
-func TestRunTextSyncScrollTriggers(t *testing.T) {
-	t.Parallel()
-	var snaps atomic.Int64
-	e := countingSnapshotEngine(&snaps)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	scroll := make(chan struct{}, 1)
-	reEmit := make(chan struct{}, 4)
-	done := make(chan struct{})
-	go func() {
-		e.runTextSync(ctx, &textSync{}, make(chan struct{}, 1), make(chan struct{}, 1), scroll, reEmit)
-		close(done)
-	}()
-
-	waitForSnapshotCount(t, &snaps, 2)
-	for len(reEmit) > 0 {
-		<-reEmit
+	cases := []struct {
+		name       string
+		wantReEmit bool
+		poke       func(reSnap, reflow, scroll chan struct{})
+	}{
+		{name: "reSnap", poke: func(reSnap, _, _ chan struct{}) { reSnap <- struct{}{} }},
+		{name: "reflow", poke: func(_, reflow, _ chan struct{}) { reflow <- struct{}{} }},
+		{name: "scroll", wantReEmit: true, poke: func(_, _, scroll chan struct{}) { scroll <- struct{}{} }},
 	}
-	scroll <- struct{}{}
-	waitForSnapshotCount(t, &snaps, 3)
-	select {
-	case <-reEmit:
-	case <-time.After(time.Second):
-		t.Fatal("scroll re-snapshot did not poke re-emit")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var snaps atomic.Int64
+			e := countingSnapshotEngine(&snaps)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reSnap := make(chan struct{}, 1)
+			reflow := make(chan struct{}, 1)
+			scroll := make(chan struct{}, 1)
+			reEmit := make(chan struct{}, 4)
+			done := make(chan struct{})
+			go func() {
+				e.runTextSync(ctx, &textSync{}, reSnap, reflow, scroll, reEmit)
+				close(done)
+			}()
+
+			waitForSnapshotCount(t, &snaps, 2)
+			for len(reEmit) > 0 {
+				<-reEmit
+			}
+			tc.poke(reSnap, reflow, scroll)
+			waitForSnapshotCount(t, &snaps, 3)
+			if tc.wantReEmit {
+				select {
+				case <-reEmit:
+				case <-time.After(time.Second):
+					t.Fatal("scroll re-snapshot did not poke re-emit")
+				}
+			}
+			cancel()
+			waitForPipelineStop(t, done)
+		})
 	}
-	cancel()
-	waitForPipelineStop(t, done)
 }
 
 func TestScrollSnapDue(t *testing.T) {

@@ -176,120 +176,72 @@ func TestWheelCentreCSSPixels(t *testing.T) {
 	}
 }
 
-// TestKeyStrokeParams asserts the full-stroke builder: Tab emits rawKeyDown
-// then keyUp with the Tab key and virtual key code 9 and no char event, a
-// shifted Tab carries the CDP Shift modifier on every event, Enter emits
-// rawKeyDown, a char with text "\r", then keyUp with virtual key code 13, and
-// an unmapped code returns nil so it stays on the KeyChar path.
+// TestKeyStrokeParams asserts the full-stroke builder and scroll-adopt flag
+// across every mapped key and unmapped fallback: Tab/Shift+Tab, Enter (with
+// its "\r" char event), Ctrl+A select-all (no char text), Backspace/Delete/Escape,
+// the caret keys (marked as scrolling strokes), and unmapped/empty codes.
 func TestKeyStrokeParams(t *testing.T) {
-	tab := keyStrokeParams("Tab", 0)
-	if len(tab) != 2 {
-		t.Fatalf("Tab stroke = %d events, want 2 (rawKeyDown, keyUp)", len(tab))
-	}
-	if tab[0].Type != "rawKeyDown" || tab[1].Type != "keyUp" {
-		t.Fatalf("Tab stroke types = %q, %q, want rawKeyDown, keyUp", tab[0].Type, tab[1].Type)
-	}
-	for i, p := range tab {
-		if p.Key != "Tab" || p.Code != "Tab" || p.WindowsVirtualKeyCode != 9 || p.NativeVirtualKeyCode != 9 {
-			t.Fatalf("Tab event %d = key %q code %q vk %d/%d, want Tab/Tab/9/9",
-				i, p.Key, p.Code, p.WindowsVirtualKeyCode, p.NativeVirtualKeyCode)
-		}
-		if p.Modifiers != 0 {
-			t.Fatalf("Tab event %d modifiers = %d, want 0", i, p.Modifiers)
-		}
-	}
-
-	shiftTab := keyStrokeParams("Tab", 8)
-	for i, p := range shiftTab {
-		if p.Modifiers != 8 {
-			t.Fatalf("Shift+Tab event %d modifiers = %d, want 8 (CDP Shift)", i, p.Modifiers)
-		}
-	}
-
-	enter := keyStrokeParams("Enter", 0)
-	if len(enter) != 3 {
-		t.Fatalf("Enter stroke = %d events, want 3 (rawKeyDown, char, keyUp)", len(enter))
-	}
-	if enter[0].Type != "rawKeyDown" || enter[1].Type != "char" || enter[2].Type != "keyUp" {
-		t.Fatalf("Enter stroke types = %q, %q, %q, want rawKeyDown, char, keyUp",
-			enter[0].Type, enter[1].Type, enter[2].Type)
-	}
-	if enter[1].Text != "\r" || enter[1].UnmodifiedText != "\r" {
-		t.Fatalf("Enter char text = %q/%q, want \"\\r\"", enter[1].Text, enter[1].UnmodifiedText)
-	}
-	for i, p := range enter {
-		if p.Key != "Enter" || p.WindowsVirtualKeyCode != 13 {
-			t.Fatalf("Enter event %d = key %q vk %d, want Enter/13", i, p.Key, p.WindowsVirtualKeyCode)
-		}
-	}
-
-	if got := keyStrokeParams("KeyZ", 0); got != nil {
-		t.Fatalf("unmapped code built a stroke: %v", got)
-	}
-}
-
-// TestKeyStrokeParamsSelectAll asserts the select-all stroke: the A key with
-// the CDP Ctrl bit, as rawKeyDown then keyUp with no char event. The char event
-// is what would type the letter, so a stroke carrying one would insert an "a"
-// into a focused field instead of selecting its text.
-func TestKeyStrokeParamsSelectAll(t *testing.T) {
-	got := keyStrokeParams("KeyA", 2)
-	if len(got) != 2 {
-		t.Fatalf("Ctrl+A stroke = %d events, want 2 (rawKeyDown, keyUp)", len(got))
-	}
-	if got[0].Type != "rawKeyDown" || got[1].Type != "keyUp" {
-		t.Fatalf("Ctrl+A stroke types = %q, %q, want rawKeyDown, keyUp", got[0].Type, got[1].Type)
-	}
-	for i, p := range got {
-		if p.Key != "a" || p.Code != "KeyA" || p.WindowsVirtualKeyCode != 65 || p.NativeVirtualKeyCode != 65 {
-			t.Fatalf("Ctrl+A event %d = key %q code %q vk %d/%d, want a/KeyA/65/65",
-				i, p.Key, p.Code, p.WindowsVirtualKeyCode, p.NativeVirtualKeyCode)
-		}
-		if p.Modifiers != 2 {
-			t.Fatalf("Ctrl+A event %d modifiers = %d, want 2 (CDP Ctrl)", i, p.Modifiers)
-		}
-		if p.Text != "" || p.UnmodifiedText != "" {
-			t.Fatalf("Ctrl+A event %d carries text %q, want none (it selects, it does not type)", i, p.Text)
-		}
-	}
-	if strokeScrolls("KeyA") {
-		t.Fatal("the select-all stroke reports itself as scrolling, so it would adopt a page offset it never moved")
-	}
-}
-
-// TestKeyStrokeParamsEditKeys asserts Backspace, Delete, and Escape stroke as
-// rawKeyDown then keyUp with their virtual key codes and no char event, so
-// Chromium runs its own default action from the key down: Backspace deletes
-// behind the caret, Delete deletes ahead of it, and Escape dismisses page
-// state. The empty text is load-bearing for both delete keys: a char event
-// would type a character rather than remove one.
-func TestKeyStrokeParamsEditKeys(t *testing.T) {
 	cases := []struct {
-		code string
-		vkey int64
+		name      string
+		code      string
+		mod       int
+		wantNil   bool
+		wantKey   string
+		wantVKey  int64
+		wantText  string
+		wantTypes []string
+		scrolls   bool
 	}{
-		{"Backspace", 8},
-		{"Delete", 46},
-		{"Escape", 27},
+		{name: "Tab", code: "Tab", wantKey: "Tab", wantVKey: 9, wantTypes: []string{"rawKeyDown", "keyUp"}},
+		{name: "Shift+Tab", code: "Tab", mod: 8, wantKey: "Tab", wantVKey: 9, wantTypes: []string{"rawKeyDown", "keyUp"}},
+		{name: "Enter", code: "Enter", wantKey: "Enter", wantVKey: 13, wantText: "\r", wantTypes: []string{"rawKeyDown", "char", "keyUp"}},
+		{name: "Ctrl+A", code: "KeyA", mod: 2, wantKey: "a", wantVKey: 65, wantTypes: []string{"rawKeyDown", "keyUp"}},
+		{name: "Backspace", code: "Backspace", wantKey: "Backspace", wantVKey: 8, wantTypes: []string{"rawKeyDown", "keyUp"}},
+		{name: "Delete", code: "Delete", wantKey: "Delete", wantVKey: 46, wantTypes: []string{"rawKeyDown", "keyUp"}},
+		{name: "Escape", code: "Escape", wantKey: "Escape", wantVKey: 27, wantTypes: []string{"rawKeyDown", "keyUp"}},
+		{name: "ArrowLeft", code: "ArrowLeft", wantKey: "ArrowLeft", wantVKey: 37, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "ArrowUp", code: "ArrowUp", wantKey: "ArrowUp", wantVKey: 38, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "ArrowRight", code: "ArrowRight", wantKey: "ArrowRight", wantVKey: 39, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "ArrowDown", code: "ArrowDown", wantKey: "ArrowDown", wantVKey: 40, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "Home", code: "Home", wantKey: "Home", wantVKey: 36, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "End", code: "End", wantKey: "End", wantVKey: 35, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "PageUp", code: "PageUp", wantKey: "PageUp", wantVKey: 33, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "PageDown", code: "PageDown", wantKey: "PageDown", wantVKey: 34, wantTypes: []string{"rawKeyDown", "keyUp"}, scrolls: true},
+		{name: "unmapped KeyZ", code: "KeyZ", wantNil: true},
+		{name: "empty code", code: "", wantNil: true},
 	}
 	for _, c := range cases {
-		t.Run(c.code, func(t *testing.T) {
-			got := keyStrokeParams(c.code, 0)
-			if len(got) != 2 {
-				t.Fatalf("%s stroke = %d events, want 2 (rawKeyDown, keyUp)", c.code, len(got))
+		t.Run(c.name, func(t *testing.T) {
+			if got := strokeScrolls(c.code); got != c.scrolls {
+				t.Errorf("strokeScrolls(%q) = %v, want %v", c.code, got, c.scrolls)
 			}
-			if got[0].Type != "rawKeyDown" || got[1].Type != "keyUp" {
-				t.Fatalf("%s stroke types = %q, %q, want rawKeyDown, keyUp", c.code, got[0].Type, got[1].Type)
+			got := keyStrokeParams(c.code, c.mod)
+			if c.wantNil {
+				if got != nil {
+					t.Fatalf("keyStrokeParams(%q, %d) = %v, want nil", c.code, c.mod, got)
+				}
+				return
+			}
+			if len(got) != len(c.wantTypes) {
+				t.Fatalf("stroke = %d events, want %d (%v)", len(got), len(c.wantTypes), c.wantTypes)
 			}
 			for i, p := range got {
-				if p.Key != c.code || p.Code != c.code {
-					t.Fatalf("%s event %d = key %q code %q, want %s/%s", c.code, i, p.Key, p.Code, c.code, c.code)
+				if string(p.Type) != c.wantTypes[i] {
+					t.Fatalf("event %d type = %q, want %q", i, p.Type, c.wantTypes[i])
 				}
-				if p.WindowsVirtualKeyCode != c.vkey || p.NativeVirtualKeyCode != c.vkey {
-					t.Fatalf("%s event %d vk = %d/%d, want %d", c.code, i, p.WindowsVirtualKeyCode, p.NativeVirtualKeyCode, c.vkey)
+				if p.Key != c.wantKey || p.Code != c.code || p.WindowsVirtualKeyCode != c.wantVKey || p.NativeVirtualKeyCode != c.wantVKey {
+					t.Fatalf("event %d = key %q code %q vk %d/%d, want %q/%q/%d/%d",
+						i, p.Key, p.Code, p.WindowsVirtualKeyCode, p.NativeVirtualKeyCode, c.wantKey, c.code, c.wantVKey, c.wantVKey)
 				}
-				if p.Text != "" {
-					t.Fatalf("%s event %d carries text %q, want none", c.code, i, p.Text)
+				if int(p.Modifiers) != c.mod {
+					t.Fatalf("event %d modifiers = %d, want %d", i, p.Modifiers, c.mod)
+				}
+				wantText := ""
+				if p.Type == "char" {
+					wantText = c.wantText
+				}
+				if p.Text != wantText || p.UnmodifiedText != wantText {
+					t.Fatalf("event %d text = %q/%q, want %q", i, p.Text, p.UnmodifiedText, wantText)
 				}
 			}
 		})
@@ -411,65 +363,6 @@ func TestSendTextWithoutSessionIsInert(t *testing.T) {
 	e.mu.Unlock()
 	if failures != 0 {
 		t.Fatalf("inputFailures = %d, want 0 (no dispatch without a session)", failures)
-	}
-}
-
-// TestCaretKeysStrokeRatherThanScroll asserts the routing decision for the
-// caret keys: each arrow, Home, End, and the Page keys builds a full
-// rawKeyDown/keyUp stroke carrying its own key identity and no char event, so
-// Chromium arbitrates between moving the caret in a focused field and scrolling
-// the page. Each is marked as a scrolling stroke, so its dispatch adopts the
-// page's settled offset afterwards.
-func TestCaretKeysStrokeRatherThanScroll(t *testing.T) {
-	cases := []struct {
-		code string
-		vkey int64
-	}{
-		{"ArrowLeft", 37},
-		{"ArrowUp", 38},
-		{"ArrowRight", 39},
-		{"ArrowDown", 40},
-		{"Home", 36},
-		{"End", 35},
-		{"PageUp", 33},
-		{"PageDown", 34},
-	}
-	for _, c := range cases {
-		t.Run(c.code, func(t *testing.T) {
-			got := keyStrokeParams(c.code, 0)
-			if len(got) != 2 {
-				t.Fatalf("%s stroke = %d events, want 2 (rawKeyDown, keyUp)", c.code, len(got))
-			}
-			if got[0].Type != "rawKeyDown" || got[1].Type != "keyUp" {
-				t.Fatalf("%s stroke types = %q, %q, want rawKeyDown, keyUp", c.code, got[0].Type, got[1].Type)
-			}
-			for i, p := range got {
-				if p.Key != c.code || p.Code != c.code {
-					t.Fatalf("%s event %d = key %q code %q, want %s/%s", c.code, i, p.Key, p.Code, c.code, c.code)
-				}
-				if p.WindowsVirtualKeyCode != c.vkey || p.NativeVirtualKeyCode != c.vkey {
-					t.Fatalf("%s event %d vk = %d/%d, want %d", c.code, i, p.WindowsVirtualKeyCode, p.NativeVirtualKeyCode, c.vkey)
-				}
-				if p.Text != "" {
-					t.Fatalf("%s event %d carries text %q, want none", c.code, i, p.Text)
-				}
-			}
-			if !strokeScrolls(c.code) {
-				t.Fatalf("%s is not marked as a scrolling stroke, so its dispatch would not adopt the page offset", c.code)
-			}
-		})
-	}
-}
-
-// TestStrokeScrollsOnlyCaretKeys asserts the keys whose default action cannot
-// move the page's scroll offset are not marked as scrolling strokes, so they
-// keep the plain one-way dispatch and pay no scroll adopt round trip, and that
-// an unmapped code reports false rather than indexing a missing stroke.
-func TestStrokeScrollsOnlyCaretKeys(t *testing.T) {
-	for _, code := range []string{"Tab", "Enter", "Backspace", "Delete", "Escape", "KeyA", ""} {
-		if strokeScrolls(code) {
-			t.Errorf("strokeScrolls(%q) = true, want false", code)
-		}
 	}
 }
 
