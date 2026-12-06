@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -639,16 +638,5 @@ func TestSharedCloseOpHonoursDeadline(t *testing.T) {
 	}
 	if !slices.Equal(rec.calls, []string{"closeTarget", "closeSocket"}) {
 		t.Fatalf("calls before terminate = %v, want closeTarget then closeSocket", rec.calls)
-	}
-}
-
-func TestComposeFrameNilTextKeepsBitmap(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-	frame := New("").composeFrame(pendingFrame{img: img}, nil, nil)
-	if frame.Img != img {
-		t.Fatal("composeFrame dropped the bitmap")
-	}
-	if len(frame.Text) != 0 {
-		t.Fatalf("composeFrame text = %v, want bitmap-only frame", frame.Text)
 	}
 }

@@ -468,13 +468,10 @@ func (e *ChromiumEngine) runDecodeCollector(ctx context.Context, in <-chan decod
 	// misalignment after a zoom). The re-emit arm compares the tag against the
 	// current geometry and drops a stale hold instead.
 	var heldGeomW, heldGeomH int
-	// lastScroll tracks the scroll offset of the last published frame so a change pokes
-	// a re-snapshot. lastComposed holds the previous frame's composed overlay for one
-	// frame when a bitmap's generation or scroll does not match the latest runs. Both
-	// live on this goroutine, so the tracking is lock-free.
+	// lastScroll tracks the scroll offset of the last published frame so a change
+	// pokes a re-snapshot. It lives on this goroutine, so tracking is lock-free.
 	var lastScroll scrollOffset
 	var haveScroll bool
-	var lastComposed []render.GlyphRun
 	// lastPublishedSeq is the arrival sequence of the last frame the collector drew. A
 	// decoded frame at or below it is stale (a slower worker finished an older frame
 	// after a newer one drew) and is dropped, so the screen never steps backward in time.
@@ -498,7 +495,7 @@ func (e *ChromiumEngine) runDecodeCollector(ctx context.Context, in <-chan decod
 				held, haveHeld = pendingFrame{}, false
 				continue
 			}
-			if !e.emitFrame(ctx, frames, ts, held, &lastComposed) {
+			if !e.emitFrame(ctx, frames, ts, held) {
 				return
 			}
 			timer.markFrame()
@@ -531,7 +528,7 @@ func (e *ChromiumEngine) runDecodeCollector(ctx context.Context, in <-chan decod
 					lastScroll, haveScroll = off, true
 				}
 			}
-			if !e.emitFrame(ctx, frames, ts, pending, &lastComposed) {
+			if !e.emitFrame(ctx, frames, ts, pending) {
 				return
 			}
 			timer.markFrame()

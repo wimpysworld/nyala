@@ -18,9 +18,9 @@ func TestRunTextSyncSnapshotsOncePerPaint(t *testing.T) {
 	var snaps atomic.Int64
 	want := []render.GlyphRun{{Col: 2, Row: 1, Text: "hi"}}
 	e := &ChromiumEngine{backend: backendBlock}
-	e.snapshot = func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState) {
+	e.snapshot = func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState) {
 		snaps.Add(1)
-		return want, scrollOffset{}, 0, overlayState{}
+		return want, scrollOffset{}, overlayState{}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -37,7 +37,7 @@ func TestRunTextSyncSnapshotsOncePerPaint(t *testing.T) {
 	if got := snaps.Load(); got != 2 {
 		t.Fatalf("snapshots = %d on static page, want 2", got)
 	}
-	if got, _, _, _ := ts.latest(); len(got) != 1 || got[0] != want[0] {
+	if got, _, _ := ts.latest(); len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("published runs = %v, want %v", got, want)
 	}
 
@@ -50,9 +50,9 @@ func TestRunTextSyncWaitsForMainFrameFCP(t *testing.T) {
 	var snaps atomic.Int64
 	lifecycle := newSessionLifecycle()
 	e := &ChromiumEngine{backend: backendBlock, lifecycle: lifecycle}
-	e.snapshot = func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState) {
+	e.snapshot = func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState) {
 		snaps.Add(1)
-		return nil, scrollOffset{}, 0, overlayState{}
+		return nil, scrollOffset{}, overlayState{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -103,7 +103,7 @@ func TestRunDecodeCollectorReEmitsHeldFrameWithText(t *testing.T) {
 	}
 
 	runs := []render.GlyphRun{{Col: 1, Row: 0, Text: "ok"}}
-	ts.store(runs, nil, 0, 0)
+	ts.store(runs, nil, 0)
 	reEmit <- struct{}{}
 	reframe := recvFrame(t, frames)
 	if reframe.Img != bitmap {
@@ -277,9 +277,9 @@ func TestRunDecodeCollectorPokesScrollOnOffsetChange(t *testing.T) {
 
 func countingSnapshotEngine(snaps *atomic.Int64) *ChromiumEngine {
 	e := &ChromiumEngine{backend: backendBlock}
-	e.snapshot = func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState) {
+	e.snapshot = func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState) {
 		snaps.Add(1)
-		return nil, scrollOffset{}, 0, overlayState{}
+		return nil, scrollOffset{}, overlayState{}
 	}
 	return e
 }

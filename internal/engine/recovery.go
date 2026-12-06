@@ -63,9 +63,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		scrollX, scrollY = 0, 0
 		e.scrollX, e.scrollY, e.scrollYTarget = 0, 0, 0
 	}
-	if tab0 != nil {
-		tab0.scrollX, tab0.scrollY, tab0.scrollYTarget = e.scrollX, e.scrollY, e.scrollYTarget
-	}
+	tab0.scrollX, tab0.scrollY, tab0.scrollYTarget = e.scrollX, e.scrollY, e.scrollYTarget
 	cx, cy := wheelCentre(e.cols, e.rows, e.cellW, e.cellH, e.layoutScale())
 	e.mu.Unlock()
 	// Cache the browser product, user agent, and native client hints once per engine.
@@ -108,12 +106,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// frame loop, so a static page repaints with text once the snapshot publishes.
 	// Capacity 1 latest-wins, so a burst of publishes coalesces to one re-emit.
 	reEmit := make(chan struct{}, 1)
-	var lifecycle *sessionLifecycle
-	if tab0 != nil && tab0.lifecycle != nil {
-		lifecycle = tab0.lifecycle
-	} else {
-		lifecycle = newSessionLifecycle()
-	}
+	lifecycle := tab0.lifecycle
 	streamCtx, streamCancel := context.WithCancel(ctx)
 	tabOps := newTabOpQueue()
 	crashed = make(chan struct{})
@@ -137,9 +130,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		e.tabOps = tabOps
 		e.sessionCrashed = crashed
 		e.sessionCrashedOnce = crashedOnce
-		if tab0 != nil {
-			tab0.colourScheme = e.colourScheme
-		}
+		tab0.colourScheme = e.colourScheme
 	}); err != nil {
 		streamCancel()
 		e.teardownSession()
@@ -149,15 +140,9 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	// Every listener, queue, worker, collector, and acknowledgement path is live
 	// before navigation. Page.navigate can commit and paint immediately, so no
 	// event or first post-commit frame may race plumbing construction.
-	if tab0 != nil {
-		e.watchTabCrash(tab0, crashed, crashedOnce)
-		e.watchLifecycleForTab(tab0)
-		e.registerTabScreencastListener(tab0)
-	} else {
-		e.watchCrash(crashed)
-		e.watchLifecycle(ctx, lifecycle)
-		e.registerScreencastListener(ctx, rawQ)
-	}
+	e.watchTabCrash(tab0, crashed, crashedOnce)
+	e.watchLifecycleForTab(tab0)
+	e.registerTabScreencastListener(tab0)
 	e.watchBrowserTargets(browserCtx, tabOps)
 	go func() {
 		defer close(ackPumpDone)
@@ -435,24 +420,6 @@ func channelClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// watchCrash registers a ListenTarget handler that closes crashed on the first
-// Target.targetCrashed event. A sync.Once guards the close because the listener
-// may fire more than once, matching the rest of the file's once idiom. The
-// supervisor selects on crashed to trigger a rebuild.
-func (e *ChromiumEngine) watchCrash(crashed chan struct{}) {
-	e.mu.Lock()
-	ctx := e.ctx
-	e.mu.Unlock()
-	var once sync.Once
-	chromedp.ListenTarget(ctx, func(ev any) {
-		if _, ok := ev.(*target.EventTargetCrashed); ok {
-			once.Do(func() {
-				close(crashed)
-			})
-		}
-	})
-}
-
 // navigationCommit is the identity of one committed top-frame document.
 type navigationCommit struct {
 	frameID  cdp.FrameID
@@ -615,30 +582,19 @@ func (e *ChromiumEngine) afterMainFrameFCP() bool {
 	return lifecycle == nil || lifecycle.afterFCP.Load()
 }
 
-// watchLifecycle records top-frame commits, latches the matching main-frame FCP,
-// and retains the existing late-reflow and layout-shift triggers. It also
-// records the committed main-frame URL for CurrentURL, kept fresh across SPA
-// and fragment moves by Page.navigatedWithinDocument, and drops the page-search
-// state on a main-frame commit, because the new document carries neither the
-// highlights nor the page-side match list. It attaches before raw navigation and
-// before screencast start.
-func (e *ChromiumEngine) watchLifecycle(ctx context.Context, lifecycle *sessionLifecycle) {
-	e.watchLifecycleWithTab(ctx, nil, lifecycle)
-}
-
+// watchLifecycleForTab records top-frame commits, latches the matching
+// main-frame FCP, and retains the existing late-reflow and layout-shift
+// triggers. It also records the committed main-frame URL for CurrentURL, kept
+// fresh across SPA and fragment moves by Page.navigatedWithinDocument, and
+// drops the page-search state on a main-frame commit, because the new document
+// carries neither the highlights nor the page-side match list. It attaches
+// before raw navigation and before screencast start.
 func (e *ChromiumEngine) watchLifecycleForTab(tab *tabEntry) {
 	if tab == nil || tab.listenerCtx == nil {
 		return
 	}
-	e.watchLifecycleWithTab(tab.listenerCtx, tab, tab.lifecycle)
-}
-
-func (e *ChromiumEngine) watchLifecycleWithTab(listenCtx context.Context, tab *tabEntry, lifecycle *sessionLifecycle) {
-	targetCtx := listenCtx
-	if tab != nil && tab.ctx != nil {
-		targetCtx = tab.ctx
-	}
-	chromedp.ListenTarget(listenCtx, func(ev any) {
+	lifecycle := tab.lifecycle
+	chromedp.ListenTarget(tab.listenerCtx, func(ev any) {
 		switch t := ev.(type) {
 		case *page.EventFrameNavigated:
 			lifecycle.recordCommit(t.Frame)
@@ -656,7 +612,7 @@ func (e *ChromiumEngine) watchLifecycleWithTab(listenCtx context.Context, tab *t
 				e.refreshTitleForTab(tab)
 			}
 		case *target.EventTargetInfoChanged:
-			e.handleTargetInfoChangedForTab(targetCtx, tab, t.TargetInfo)
+			e.handleTargetInfoChangedForTab(tab, t.TargetInfo)
 		case *page.EventLifecycleEvent:
 			switch t.Name {
 			case "DOMContentLoaded":
@@ -871,15 +827,8 @@ func (e *ChromiumEngine) handleLayoutShiftPayloadForTab(tab *tabEntry, kind stri
 // once the world announces or the page sets it later.
 func (e *ChromiumEngine) refreshTitleForTab(tab *tabEntry) {
 	e.mu.Lock()
-	var ctx context.Context
-	var ctxID runtime.ExecutionContextID
-	if tab != nil {
-		ctx = tab.ctx
-		ctxID = tab.layoutShiftCtxID
-	} else {
-		ctx = e.ctx
-		ctxID = e.layoutShiftCtxID
-	}
+	ctx := tab.ctx
+	ctxID := tab.layoutShiftCtxID
 	e.mu.Unlock()
 	if ctx == nil || ctxID == 0 {
 		return
@@ -945,51 +894,27 @@ func (e *ChromiumEngine) recordTitleForContextForTab(tab *tabEntry, ctxID runtim
 }
 
 // handleTargetInfoChangedForTab records a title change reported by
-// Target.targetInfoChanged for the engine's own page target, which covers SPA
-// title changes without a navigation. It resolves the engine's target id from
-// the chromedp context lazily, because the target attaches after the listener
-// registers, then applies the pure decision in titleFromTargetInfo. It records
-// only when the title differs from the held one, and only while ctx is still
-// the live session's context, so an event delivered as a dying session tears
-// down cannot overwrite the rebuilt session's title.
-func (e *ChromiumEngine) handleTargetInfoChangedForTab(ctx context.Context, tab *tabEntry, info *target.Info) {
-	var ownID target.ID
-	var curTitle string
-	if tab != nil {
-		ownID = tab.id
-		e.mu.Lock()
-		curTitle = tab.currentTitle
-		e.mu.Unlock()
-	} else {
-		c := chromedp.FromContext(ctx)
-		if c == nil || c.Target == nil {
-			return
-		}
-		ownID = c.Target.TargetID
-		curTitle = e.CurrentTitle()
-	}
-	title, ok := titleFromTargetInfo(info, ownID, curTitle)
+// Target.targetInfoChanged for tab's page target, which covers SPA title
+// changes without a navigation. It applies the pure decision in
+// titleFromTargetInfo and records only when the title differs from the held
+// one and tab still belongs to the live session, so an event delivered as a
+// dying session tears down cannot overwrite the rebuilt session's title.
+func (e *ChromiumEngine) handleTargetInfoChangedForTab(tab *tabEntry, info *target.Info) {
+	e.mu.Lock()
+	curTitle := tab.currentTitle
+	e.mu.Unlock()
+	title, ok := titleFromTargetInfo(info, tab.id, curTitle)
 	if !ok {
 		return
 	}
 	changed := false
 	e.mu.Lock()
-	if e.sessionActive {
-		if tab != nil {
-			if e.tabByID[tab.id] == tab {
-				tab.currentTitle = title
-				if e.isActiveTabLocked(tab) {
-					e.currentTitle = title
-				}
-				changed = true
-			}
-		} else if e.ctx == ctx {
+	if e.sessionActive && e.tabByID[tab.id] == tab {
+		tab.currentTitle = title
+		if e.isActiveTabLocked(tab) {
 			e.currentTitle = title
-			if cur := e.activeTabLocked(); cur != nil {
-				cur.currentTitle = title
-			}
-			changed = true
 		}
+		changed = true
 	}
 	e.mu.Unlock()
 	if changed {

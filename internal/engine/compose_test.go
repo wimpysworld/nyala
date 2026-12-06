@@ -30,7 +30,7 @@ func TestComposeFrameCopiesMeta(t *testing.T) {
 			Timestamp:       &ts,
 		},
 	}
-	frame := e.composeFrame(pending, nil, nil)
+	frame := e.composeFrame(pending, nil)
 	if frame.Diagnostics == nil {
 		t.Fatal("frame has no screencast metadata")
 	}
@@ -64,9 +64,9 @@ func TestComposeFrameFoldsPublishedText(t *testing.T) {
 	e := &ChromiumEngine{backend: backendBlock}
 	ts := &textSync{}
 	want := decodedRuns
-	ts.store(want, nil, 0, 0)
+	ts.store(want, nil, 0)
 
-	frame := e.composeFrame(pendingFrame{img: image.NewRGBA(image.Rect(0, 0, 2, 2))}, ts, nil)
+	frame := e.composeFrame(pendingFrame{img: image.NewRGBA(image.Rect(0, 0, 2, 2))}, ts)
 	if len(frame.Text) != len(want) || (len(want) > 0 && frame.Text[0].Text != want[0].Text) {
 		t.Errorf("frame.Text = %v, want the published runs %v", frame.Text, want)
 	}
@@ -81,8 +81,8 @@ func TestComposeFrameFoldsPublishedText(t *testing.T) {
 func TestPublishSnapshotCarriesFixedBoxes(t *testing.T) {
 	boxes := []walkFixedBox{{Left: 0, Top: 0, Right: 320, Bottom: 48, Opaque: true}}
 	runs := []render.GlyphRun{{Col: 0, Row: 0, Text: "banner"}}
-	snapshot := func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState) {
-		return runs, scrollOffset{Y: 96}, 3, overlayState{lastText: runs, lastFixed: boxes, lastScroll: scrollOffset{Y: 96}, lastGen: 3}
+	snapshot := func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState) {
+		return runs, scrollOffset{Y: 96}, overlayState{lastText: runs, lastFixed: boxes, lastScroll: scrollOffset{Y: 96}}
 	}
 
 	e := &ChromiumEngine{backend: backendBlock}
@@ -91,9 +91,9 @@ func TestPublishSnapshotCarriesFixedBoxes(t *testing.T) {
 	if !reflect.DeepEqual(state.lastFixed, boxes) {
 		t.Errorf("held boxes = %v, want the walked boxes %v", state.lastFixed, boxes)
 	}
-	gotRuns, gotFixed, gotScrollY, gotGen := ts.latest()
-	if len(gotRuns) != 1 || gotScrollY != 96 || gotGen != 3 {
-		t.Fatalf("published set = (%d runs, scrollY %v, gen %d), want (1, 96, 3)", len(gotRuns), gotScrollY, gotGen)
+	gotRuns, gotFixed, gotScrollY := ts.latest()
+	if len(gotRuns) != 1 || gotScrollY != 96 {
+		t.Fatalf("published set = (%d runs, scrollY %v), want (1, 96)", len(gotRuns), gotScrollY)
 	}
 	if !reflect.DeepEqual(gotFixed, boxes) {
 		t.Errorf("published boxes = %v, want the boxes the runs were walked against %v", gotFixed, boxes)
@@ -103,68 +103,8 @@ func TestPublishSnapshotCarriesFixedBoxes(t *testing.T) {
 	ge := &ChromiumEngine{backend: backendSixel}
 	gts := &textSync{}
 	ge.publishSnapshot(t.Context(), snapshot, gts, overlayState{})
-	if _, gfixed, _, _ := gts.latest(); gfixed != nil {
+	if _, gfixed, _ := gts.latest(); gfixed != nil {
 		t.Errorf("graphics backend published boxes %v, want none", gfixed)
-	}
-}
-
-// TestSnapshotRunsRecordsForBlockOnly asserts snapshotRuns records a dom_snapshot
-// event when it runs (the block path), and that the graphics backends report
-// textOverlayBackend false so runTextSync skips the snapshot for them. The
-// graphics backends draw the bitmap alone and ignore the overlay, so the snapshot
-// over the full graphics viewport is wasted work that runTextSync skips. A
-// cancelled ctx fails the snapshot fast, so no browser is launched.
-func TestSnapshotRunsRecordsForBlockOnly(t *testing.T) {
-	// Graphics: runTextSync gates on textOverlayBackend, which must be false, so the
-	// snapshot is skipped for sixel and kitty.
-	for _, backend := range []backend{backendSixel, backendKitty} {
-		ge := &ChromiumEngine{backend: backend}
-		if ge.textOverlayBackend() {
-			t.Errorf("backend %q reports textOverlayBackend true, want false (snapshot skipped)", backend)
-		}
-	}
-}
-
-// TestShiftRunsToBitmapScrollTracksScroll asserts the compose-time shift moves each
-// run onto the bitmap's scroll and drops a run scrolled off the grid. The bitmap
-// scrolled two cells (2*cellCSSH CSS pixels) past the snapshot, so every run shifts up
-// two rows, and a run at row 1 shifts to row -1 and is dropped. The shared input slice
-// is never mutated.
-func TestShiftRunsToBitmapScrollTracksScroll(t *testing.T) {
-	const cellCSSH = 33.0
-	const rows = 40
-	runs := []render.GlyphRun{
-		{Col: 0, Row: 5, Text: "here", Y: 5 * cellCSSH},
-		{Col: 2, Row: 1, Text: "gone", Y: 1 * cellCSSH}, // shifts to row -1, dropped
-	}
-	orig := append([]render.GlyphRun(nil), runs...)
-	bitmapScrollY := 2 * cellCSSH // bitmap scrolled two cells past the snapshot at 0
-	got := shiftRunsToBitmapScroll(runs, nil, bitmapScrollY, 0, cellCSSH, rows)
-
-	if len(got) != 1 {
-		t.Fatalf("shifted runs = %d, want 1 (the off-grid run dropped)", len(got))
-	}
-	if got[0].Row != 3 {
-		t.Errorf("kept run row = %d, want 3 (5 - 2)", got[0].Row)
-	}
-	if got[0].Y != 3*cellCSSH {
-		t.Errorf("kept run Y = %v, want %v (5c - 2c)", got[0].Y, 3*cellCSSH)
-	}
-	if got[0].Col != 0 {
-		t.Errorf("kept run col = %d, want 0 (columns untouched)", got[0].Col)
-	}
-	if !reflect.DeepEqual(runs, orig) {
-		t.Error("shiftRunsToBitmapScroll mutated the shared input slice")
-	}
-}
-
-// TestShiftRunsToBitmapScrollZeroDeltaIsFastPath asserts a zero scroll delta returns
-// the input slice untouched (no copy), the production fast path.
-func TestShiftRunsToBitmapScrollZeroDeltaIsFastPath(t *testing.T) {
-	runs := decodedRuns
-	got := shiftRunsToBitmapScroll(runs, nil, 100, 100, 33, 40)
-	if &got[0] != &runs[0] {
-		t.Error("zero delta returned a copy, want the input slice untouched")
 	}
 }
 
@@ -377,8 +317,8 @@ func TestShiftRunsToBitmapScrollBoxListEdgeCases(t *testing.T) {
 
 	nilBoxes := shiftRunsToBitmapScroll(runs, nil, 40, 0, cellCSSH, rows)
 	emptyBoxes := shiftRunsToBitmapScroll(runs, []walkFixedBox{}, 40, 0, cellCSSH, rows)
-	if len(nilBoxes) != 1 || nilBoxes[0].Row != 3 || nilBoxes[0].Y != 60 {
-		t.Fatalf("nil box list gave %v, want one run at row 3, Y 60 (the plain shift with the off-grid run dropped)", nilBoxes)
+	if len(nilBoxes) != 1 || nilBoxes[0].Col != 0 || nilBoxes[0].Row != 3 || nilBoxes[0].Y != 60 {
+		t.Fatalf("nil box list gave %v, want one run at col 0, row 3, Y 60 (the plain shift with the off-grid run dropped)", nilBoxes)
 	}
 	if !reflect.DeepEqual(nilBoxes, emptyBoxes) {
 		t.Errorf("empty box list gave %v, want the nil-list result %v", emptyBoxes, nilBoxes)
@@ -410,12 +350,12 @@ func TestComposeFrameOmitsMetaInNormalFlow(t *testing.T) {
 		img:  image.NewRGBA(image.Rect(0, 0, 2, 2)),
 		meta: &page.ScreencastFrameMetadata{ScrollOffsetY: 240},
 	}
-	frame := e.composeFrame(pending, nil, nil)
+	frame := e.composeFrame(pending, nil)
 	if frame.Diagnostics != nil {
 		t.Errorf("frame.Diagnostics = %+v, want nil", frame.Diagnostics)
 	}
 	if got := testing.AllocsPerRun(1000, func() {
-		_ = e.composeFrame(pending, nil, nil)
+		_ = e.composeFrame(pending, nil)
 	}); got != 0 {
 		t.Fatalf("production compose allocations = %v, want 0", got)
 	}

@@ -322,9 +322,9 @@ type ChromiumEngine struct {
 	// to snapshotRuns. The unit test swaps in a counter to assert the snapshot is
 	// gated to about one call per delivered frame without launching a browser; it is
 	// nil in production, where runTextSync falls back to snapshotRuns. It returns the
-	// decoded runs, the DOM scroll offset the runs were decoded at,
-	// the layout generation read in the same sequence, and the updated hold state.
-	snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState)
+	// decoded runs, the DOM scroll offset the runs were decoded at, and the updated
+	// hold state.
+	snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState)
 
 	// kittyDecode selects the kitty-shm decode mode, guarded by e.mu. When true
 	// and the active backend is Kitty, decode workers decode each screencast
