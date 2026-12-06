@@ -29,35 +29,21 @@ func Downscale(src image.Image, width, height int) *image.RGBA {
 	return dst
 }
 
-// DownscaleLiveInto resizes src into dst by area-averaging, returning the same dst.
-// Only the interactive diff'd block draw calls it; the graphics path still uses
-// Downscale (CatmullRom). Area-averaging is the correct
-// high-quality method for the large reductions the live block draw performs (a full
-// page into an 80-column grid): each destination pixel is the mean of the source
-// pixels its footprint covers, so no aliasing or speckle survives, unlike a bilinear
-// tap that samples only a few source pixels. It is deliberately separate from the
-// pinned AlignFilter: the diagnostics harness and the amd64 byte goldens pin
-// CatmullRom, so this live path must never reach the measured paths. dst's bounds set
-// the output size, and the average fully overwrites every destination pixel, so a
-// reused dst carries no stale content.
-func DownscaleLiveInto(dst *image.RGBA, src image.Image) *image.RGBA {
-	areaAverage(dst, toRGBA(src))
-	return dst
-}
-
 // downscaleBandMinRows is the smallest destination-row count one band covers. The
 // pool never splits below it, so a band always carries at least this many rows and
 // the fan-out stays fat: a tiny grid runs fewer, larger bands, or falls back to
 // serial when it holds fewer than this many rows.
 const downscaleBandMinRows = 16
 
-// ParallelDownscale drives DownscaleLiveInto across a rowband.Pool by splitting the
-// destination into whole-row bands, so the total is byte-identical to the serial
-// DownscaleLiveInto: the maths is per-destination-row independent, each band reads
-// the shared source read-only and writes only its own disjoint destination rows. It
-// holds one band closure built once by NewParallelDownscale, so a reused driver
-// allocates nothing per frame. It is driven from one goroutine (the viewer draw
-// loop), so its pool's reused WaitGroup never overlaps calls.
+// ParallelDownscale resizes frames by area-averaging across a rowband.Pool,
+// splitting the destination into whole-row bands so the result is byte-identical
+// to the serial areaAverage pass. The viewer calls it from the Block
+// (ComposeBlockFrame) and Sixel (fitSixelToGrid, sixelAtFactor) paths. The
+// diagnostics harness and amd64 byte goldens pin CatmullRom via AlignFilter.
+// Each band reads the shared source read-only and writes only its own disjoint
+// destination rows. It holds one band closure built once by NewParallelDownscale,
+// so a reused driver allocates nothing per frame. It is driven from one goroutine
+// (the viewer draw loop), so its pool's reused WaitGroup never overlaps calls.
 type ParallelDownscale struct {
 	dst  *image.RGBA          // current frame's destination; the band reads it
 	src  *image.RGBA          // current frame's source; the band reads it
@@ -74,11 +60,12 @@ func NewParallelDownscale() *ParallelDownscale {
 }
 
 // DownscaleInto resizes src into dst by area-averaging, split across pool by whole
-// destination-row bands, and returns dst. It is the parallel twin of the package
-// DownscaleLiveInto and produces byte-identical output: each band runs the same
-// areaAverageBand kernel over a disjoint destination-row range, so no two bands
-// write the same pixel and the source is read-only. A nil pool or a destination too
-// small to split runs serially on the calling goroutine. The pool barriers every
+// destination-row bands, and returns dst. Each band runs the same areaAverageBand
+// kernel over a disjoint destination-row range, so no two bands write the same
+// pixel, the source is read-only, and output is byte-identical to serial
+// areaAverage. A nil pool or a destination too small to split runs serially on the
+// calling goroutine. dst's bounds set the output size and every pixel is
+// overwritten, so a reused dst carries no stale content. The pool barriers every
 // band before the call returns, so dst is complete on return.
 func (p *ParallelDownscale) DownscaleInto(dst *image.RGBA, src image.Image, pool *rowband.Pool) *image.RGBA {
 	p.dst = dst

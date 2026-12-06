@@ -15,7 +15,7 @@
 //
 // The diff and heatmap use raf555/pixelmatch; the composite and the two cell
 // maps use image/draw; the histogram uses gonum/plot. Every PNG is written
-// through capture.EncodePNG, so no timestamp is embedded and the same inputs
+// through image/png.Encode, so no timestamp is embedded and the same inputs
 // yield byte-identical files. Channel order is RGBA throughout.
 package harness
 
@@ -24,6 +24,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/png"
 	"os"
 	"path/filepath"
 
@@ -37,7 +38,6 @@ import (
 	vgdraw "gonum.org/v1/plot/vg/draw"
 	"gonum.org/v1/plot/vg/vgimg"
 
-	"github.com/wimpysworld/nyala/internal/cellraster"
 	"github.com/wimpysworld/nyala/internal/metrics"
 	"github.com/wimpysworld/nyala/internal/render/block"
 )
@@ -292,12 +292,7 @@ func cellDeltaE(reference, render *image.RGBA, col, row, cw, ch int) float64 {
 // outside 0..1 clamp. The ramp is monotone in brightness, so a larger error
 // always reads as a hotter tile.
 func heatColour(t float64) (r, g float64) {
-	if t < 0 {
-		t = 0
-	}
-	if t > 1 {
-		t = 1
-	}
+	t = min(max(t, 0), 1)
 	if t < 0.5 {
 		// black -> red over the first half.
 		return t * 2, 0
@@ -316,8 +311,8 @@ func histogramPair(reference, render *image.RGBA) (*image.RGBA, error) {
 	p.Y.Label.Text = "fraction of pixels"
 	p.X.Min, p.X.Max = 0, 255
 
-	refR, refG, refB := normChannelHist(reference)
-	rndR, rndG, rndB := normChannelHist(render)
+	refR, refG, refB := metrics.ChannelHist(reference)
+	rndR, rndG, rndB := metrics.ChannelHist(render)
 
 	channels := []struct {
 		ref, rnd []float64
@@ -359,46 +354,17 @@ func histXYs(hist []float64) plotter.XYs {
 	return pts
 }
 
-// normChannelHist returns the per-channel (red, green, blue) normalised 256-bin
-// histograms of an image, each summing to 1 over a non-empty image. Channel
-// order is RGBA; the alpha channel is ignored.
-func normChannelHist(img *image.RGBA) (r, g, b []float64) {
-	r = make([]float64, 256)
-	g = make([]float64, 256)
-	b = make([]float64, 256)
-	bnd := img.Bounds()
-	n := bnd.Dx() * bnd.Dy()
-	if n == 0 {
-		return r, g, b
-	}
-	for y := bnd.Min.Y; y < bnd.Max.Y; y++ {
-		for x := bnd.Min.X; x < bnd.Max.X; x++ {
-			c := img.RGBAAt(x, y)
-			r[c.R]++
-			g[c.G]++
-			b[c.B]++
-		}
-	}
-	inv := 1.0 / float64(n)
-	for i := range 256 {
-		r[i] *= inv
-		g[i] *= inv
-		b[i] *= inv
-	}
-	return r, g, b
-}
-
-// writePNG encodes img to path as a timestamp-free PNG through
-// capture.EncodePNG, so the file is byte-identical for identical inputs. The
-// write is non-atomic: it writes straight to the target, which is acceptable for
-// the gitignored testdata artefacts and not a pattern to copy where a partial
-// write would corrupt durable state.
+// writePNG encodes img to path as a timestamp-free PNG through image/png.Encode,
+// so the file is byte-identical for identical inputs. The write is non-atomic: it
+// writes straight to the target, which is acceptable for the gitignored testdata
+// artefacts and not a pattern to copy where a partial write would corrupt durable
+// state.
 func writePNG(path string, img image.Image) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
-	if err := cellraster.EncodePNG(f, img); err != nil {
+	if err := png.Encode(f, img); err != nil {
 		f.Close()
 		return err
 	}

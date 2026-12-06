@@ -78,15 +78,10 @@ type GlyphRun struct {
 	Col, Row int        // cell position
 	Text     string     // one or more graphemes
 	FG       color.RGBA // foreground colour
-	// BG is the DOM effective background colour resolved for the run's box, in
-	// RGBA order. A zero-alpha BG means "no opaque background resolved". The block
-	// overlay no longer reads it (the bitmap carries the real background with no
-	// painted text ink), but diagnostics retain it for inspection.
-	BG color.RGBA
-	X  float64 // box left, CSS pixels, on-screen (scroll subtracted)
-	Y  float64 // box top, CSS pixels, on-screen (scroll subtracted)
-	W  float64 // box width, CSS pixels
-	H  float64 // box height, CSS pixels
+	X        float64    // box left, CSS pixels, on-screen (scroll subtracted)
+	Y        float64    // box top, CSS pixels, on-screen (scroll subtracted)
+	W        float64    // box width, CSS pixels
+	H        float64    // box height, CSS pixels
 	// CellW is the CSS-pixel cell width the run was snapped with. It is zero when
 	// unknown, which disables the sub-cell recompose for the run.
 	CellW float64
@@ -158,17 +153,12 @@ type IngestStats struct {
 	AckRTTMaxMS float64
 }
 
-// ScreencastMeta is neutral screencast frame metadata: the scroll offset, page
-// scale, and device size of the frame, with no image bytes. It mirrors the
-// fields of the CDP page.ScreencastFrameMetadata
-// without importing the chromedp type, so the render seam stays free of any
-// chromedp dependency. The engine attaches it to decoded frames so diagnostics
-// can check scroll synchronisation.
+// ScreencastMeta is neutral screencast frame metadata: the scroll offset and
+// device size of the frame, with no image bytes. It copies the geometry fields
+// of CDP page.ScreencastFrameMetadata without importing the chromedp type, so
+// the render seam stays free of any chromedp dependency. The engine attaches it
+// to decoded frames so diagnostics can check scroll synchronisation.
 type ScreencastMeta struct {
-	// OffsetTop is the top offset in device-independent pixels.
-	OffsetTop float64
-	// PageScaleFactor is the page zoom scale factor.
-	PageScaleFactor float64
 	// DeviceWidth is the device screen width in device-independent pixels.
 	DeviceWidth float64
 	// DeviceHeight is the device screen height in device-independent pixels.
@@ -177,8 +167,6 @@ type ScreencastMeta struct {
 	ScrollOffsetX float64
 	// ScrollOffsetY is the vertical scroll offset in CSS pixels.
 	ScrollOffsetY float64
-	// Timestamp is the frame timestamp.
-	Timestamp float64
 }
 
 // FrameDiagnostics holds data requested by diagnostics but unused by normal
@@ -191,9 +179,6 @@ type FrameDiagnostics struct {
 	// CalibrationSucceeded reports whether the latest attempt measured and
 	// applied a corrected font size.
 	CalibrationSucceeded bool
-	// CalibratedFontSize is the corrected CSS-pixel font size, or the seed size
-	// when the latest calibration attempt failed.
-	CalibratedFontSize float64
 }
 
 // Frame is one viewport image plus its text overlay. Img keeps the decoder's

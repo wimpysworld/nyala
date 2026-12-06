@@ -104,6 +104,6 @@ func (pc *ParallelCompose) ComposeYCbCrInto(br *Renderer, dst *Grid, f render.Fr
 	} else {
 		pool.Run(dst.Rows, composeBandMinRows, pc.band)
 	}
-	applyOverlayYCbCr(dst, f, br.Scheme, &pc.ycbcr)
+	applyOverlayFrom(dst, f, br.Scheme, &pc.ycbcr)
 	return dst
 }

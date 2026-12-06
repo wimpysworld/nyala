@@ -97,20 +97,10 @@ func GMSD(a, b *image.RGBA) float64 {
 		return 0
 	}
 	gms := make([]float64, n)
-	var mean float64
 	for i := range ga {
-		v := (2*ga[i]*gb[i] + gmsdConstant) / (ga[i]*ga[i] + gb[i]*gb[i] + gmsdConstant)
-		gms[i] = v
-		mean += v
+		gms[i] = (2*ga[i]*gb[i] + gmsdConstant) / (ga[i]*ga[i] + gb[i]*gb[i] + gmsdConstant)
 	}
-	mean /= float64(n)
-	var variance float64
-	for _, v := range gms {
-		d := v - mean
-		variance += d * d
-	}
-	variance /= float64(n)
-	return math.Sqrt(variance)
+	return math.Sqrt(variance(gms))
 }
 
 // SSIM parameters fixed to the scikit-image structural_similarity reference,
@@ -382,17 +372,7 @@ func reflectIndex(i, n int) int {
 func prewittMagnitude(plane []float64, w, h int) []float64 {
 	out := make([]float64, w*h)
 	at := func(x, y int) float64 {
-		if x < 0 {
-			x = 0
-		} else if x >= w {
-			x = w - 1
-		}
-		if y < 0 {
-			y = 0
-		} else if y >= h {
-			y = h - 1
-		}
-		return plane[y*w+x]
+		return plane[min(max(y, 0), h-1)*w+min(max(x, 0), w-1)]
 	}
 	for y := range h {
 		for x := range w {

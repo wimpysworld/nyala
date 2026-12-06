@@ -44,12 +44,9 @@ func TestDarwinSHMWriterMappedAndCopiedPayloads(t *testing.T) {
 			return nil
 		},
 	}
-	name, err := writeSHMObject(fake, payload)
-	if err != nil {
-		t.Fatalf("writeSHMObject() = %v", err)
-	}
-	if name != fake.Name() {
-		t.Errorf("writeSHMObject() name = %q, want %q", name, fake.Name())
+	copy(fake.Data(), payload)
+	if err := fake.Close(); err != nil {
+		t.Fatalf("fake.Close() = %v", err)
 	}
 	if !bytes.Equal(copied, payload) {
 		t.Errorf("copied payload = %q, want %q", copied, payload)
@@ -70,9 +67,9 @@ func TestDarwinSHMWriterNames(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for id := 1; id <= perWriter; id++ {
-				name, err := w.WriteFrame(id, []byte{byte(id)})
+				name, err := writeTestSHMFrame(w, id, []byte{byte(id)})
 				if err != nil {
-					t.Errorf("WriteFrame() = %v", err)
+					t.Errorf("writeTestSHMFrame() = %v", err)
 					return
 				}
 				if err := posixshm.ValidateName(name); err != nil {
@@ -103,27 +100,27 @@ func TestDarwinSHMWriterCleanup(t *testing.T) {
 	w := NewSHMWriter()
 	t.Cleanup(func() { _ = w.Close() })
 
-	consumed, err := w.WriteFrame(1, []byte("consumed"))
+	consumed, err := writeTestSHMFrame(w, 1, []byte("consumed"))
 	if err != nil {
-		t.Fatalf("WriteFrame() = %v", err)
+		t.Fatalf("writeTestSHMFrame() = %v", err)
 	}
 	if err := posixshm.Unlink(consumed); err != nil {
 		t.Fatalf("simulate terminal unlink: %v", err)
 	}
 
-	replaced, err := w.WriteFrame(2, []byte("ignored"))
+	replaced, err := writeTestSHMFrame(w, 2, []byte("ignored"))
 	if err != nil {
-		t.Fatalf("WriteFrame() = %v", err)
+		t.Fatalf("writeTestSHMFrame() = %v", err)
 	}
-	replacement, err := w.WriteFrame(2, []byte("replacement"))
+	replacement, err := writeTestSHMFrame(w, 2, []byte("replacement"))
 	if err != nil {
-		t.Fatalf("replacement WriteFrame() = %v", err)
+		t.Fatalf("replacement writeTestSHMFrame() = %v", err)
 	}
 	assertDarwinSHMNameAvailable(t, replaced)
 
-	atClose, err := w.WriteFrame(3, []byte("close"))
+	atClose, err := writeTestSHMFrame(w, 3, []byte("close"))
 	if err != nil {
-		t.Fatalf("WriteFrame() = %v", err)
+		t.Fatalf("writeTestSHMFrame() = %v", err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("Close() = %v", err)
@@ -141,9 +138,6 @@ func TestDarwinSHMWriterRejectsZeroSize(t *testing.T) {
 
 	if _, err := w.Create(1, 0); err == nil {
 		t.Fatal("Create(0) succeeded")
-	}
-	if _, err := w.WriteFrame(1, nil); err == nil {
-		t.Fatal("WriteFrame(nil) succeeded")
 	}
 	if len(w.last) != 0 {
 		t.Errorf("tracked objects after rejected sizes = %d, want 0", len(w.last))

@@ -91,7 +91,7 @@ func TestGoldenTrack(t *testing.T) {
 	for _, fx := range goldenFixtures {
 		t.Run(fx.page, func(t *testing.T) {
 			g := goldenGrid(t, fx.png)
-			ok, _, err := CompareGolden(goldenPath(fx.page), fx.page, g, nil, update)
+			ok, _, err := CompareGolden(goldenPath(fx.page), g, nil, update)
 			if err != nil {
 				t.Fatalf("CompareGolden: %v", err)
 			}
@@ -106,8 +106,8 @@ func TestGoldenTrack(t *testing.T) {
 // the same grid.
 func TestEncodeGridDeterministic(t *testing.T) {
 	g := goldenGrid(t, "testpage-01-grayscale.png")
-	a := EncodeGrid("testpage-01-grayscale", g, nil)
-	b := EncodeGrid("testpage-01-grayscale", g, nil)
+	a := EncodeGrid(g, nil)
+	b := EncodeGrid(g, nil)
 	if string(a) != string(b) {
 		t.Fatal("EncodeGrid output differs across identical calls")
 	}
@@ -117,7 +117,7 @@ func TestEncodeGridDeterministic(t *testing.T) {
 func TestDriftFails(t *testing.T) {
 	g := goldenGrid(t, "testpage-02-basic.png")
 	*g.At(0, 0) = block.Cell{Glyph: '?', FG: color.RGBA{A: 0xff}, BG: color.RGBA{A: 0xff}}
-	ok, wrote, err := CompareGolden(goldenPath("testpage-02-basic"), "testpage-02-basic", g, nil, false)
+	ok, wrote, err := CompareGolden(goldenPath("testpage-02-basic"), g, nil, false)
 	if err != nil {
 		t.Fatalf("CompareGolden: %v", err)
 	}
@@ -131,11 +131,11 @@ func TestDriftFails(t *testing.T) {
 func TestUpdateWritesOnlyOnChange(t *testing.T) {
 	g := goldenGrid(t, "testpage-03-cmyk.png")
 	tmp := filepath.Join(t.TempDir(), "page.txtar")
-	if err := os.WriteFile(tmp, EncodeGrid("testpage-03-cmyk", g, nil), 0o644); err != nil {
+	if err := os.WriteFile(tmp, EncodeGrid(g, nil), 0o644); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	ok, wrote, err := CompareGolden(tmp, "testpage-03-cmyk", g, nil, true)
+	ok, wrote, err := CompareGolden(tmp, g, nil, true)
 	if err != nil || !ok {
 		t.Fatalf("matching update: ok=%v wrote=%v err=%v", ok, wrote, err)
 	}
@@ -144,7 +144,7 @@ func TestUpdateWritesOnlyOnChange(t *testing.T) {
 	}
 
 	*g.At(1, 1) = block.Cell{Glyph: '#', FG: color.RGBA{A: 0xff}, BG: color.RGBA{A: 0xff}}
-	ok, wrote, err = CompareGolden(tmp, "testpage-03-cmyk", g, nil, true)
+	ok, wrote, err = CompareGolden(tmp, g, nil, true)
 	if err != nil || !ok {
 		t.Fatalf("drifted update: ok=%v wrote=%v err=%v", ok, wrote, err)
 	}

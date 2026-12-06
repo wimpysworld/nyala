@@ -297,21 +297,3 @@ func scaleHex(digits string) (uint8, error) {
 	full := uint64(1)<<(4*len(digits)) - 1
 	return uint8((value*255 + full/2) / full), nil //nolint:gosec // the division bounds the value to 255.
 }
-
-// DecodeWithPalette decodes a Block stream whose indexed colours change meaning
-// mid-stream. It tracks the palette through the stream, resolves every cell
-// colour through the registers in force where that cell was written, and
-// returns the visible grid together with the palette events in stream order.
-// The grid can be compared directly with the composed grid the writer consumed,
-// so a palette written for one frame and applied to another fails the compare.
-func DecodeWithPalette(payload []byte, cols, rows int) (block.Grid, []PaletteEvent, error) {
-	rewritten, events, err := NewPaletteTracker().Rewrite(payload)
-	if err != nil {
-		return block.Grid{}, nil, err
-	}
-	grid, err := Decode(rewritten, cols, rows)
-	if err != nil {
-		return block.Grid{}, nil, err
-	}
-	return grid, events, nil
-}

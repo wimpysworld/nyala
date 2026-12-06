@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image/color"
 	"io"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -89,9 +90,9 @@ func (d *GridDiff) emit(w io.Writer, grid Grid, fg, bg SGRFunc, trueColour bool)
 	for row := range grid.Rows {
 		for col := range grid.Cols {
 			c := grid.At(col, row)
-			// A Wide trailing cell emits nothing (WriteCell owns that rule) and the
-			// lead cell already advanced the cursor across it, so skip it here. Its
-			// prev copy still updates below via the full grid retain.
+			// A Wide trailing cell emits nothing and the lead cell already advanced
+			// the cursor across it, so skip it here. Its prev copy still updates
+			// below via the full grid retain.
 			if c.Wide {
 				continue
 			}
@@ -237,7 +238,7 @@ func (d *GridDiff) writeColour(w io.Writer, c *Cell, fg, bg SGRFunc) error {
 }
 
 // writeCellGlyph writes the cell's drawable text alone: the overlay grapheme when
-// Text is set, otherwise the bitmap glyph rune. It mirrors WriteCell's Text-over-
+// Text is set, otherwise the bitmap glyph rune. It mirrors renderGrid's Text-over-
 // Glyph rule without re-emitting the SGR, because writeColour already owns the
 // colour with caching. The bitmap rune encodes into the reused buffer with
 // utf8.AppendRune, so a bitmap cell costs no per-cell string allocation.
@@ -296,27 +297,12 @@ func cellUnchanged(a, b *Cell) bool {
 func (d *GridDiff) writeCUP(w io.Writer, row, col int) error {
 	b := d.cupBuf[:0]
 	b = append(b, '\x1b', '[')
-	b = appendInt(b, row+1)
+	b = strconv.AppendInt(b, int64(row+1), 10)
 	b = append(b, ';')
-	b = appendInt(b, col+1)
+	b = strconv.AppendInt(b, int64(col+1), 10)
 	b = append(b, 'H')
 	_, err := w.Write(b)
 	return err
-}
-
-// appendInt appends the base-10 digits of a non-negative int to b.
-func appendInt(b []byte, v int) []byte {
-	if v == 0 {
-		return append(b, '0')
-	}
-	var tmp [12]byte
-	i := len(tmp)
-	for v > 0 {
-		i--
-		tmp[i] = byte('0' + v%10)
-		v /= 10
-	}
-	return append(b, tmp[i:]...)
 }
 
 // retainPrev copies grid into d.prev so the retained previous frame is

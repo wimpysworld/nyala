@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/wimpysworld/nyala/internal/blockinterop"
-	"github.com/wimpysworld/nyala/internal/cellraster"
 	"github.com/wimpysworld/nyala/internal/engine"
 	"github.com/wimpysworld/nyala/internal/iterm2interop"
 	"github.com/wimpysworld/nyala/internal/kittyinterop"
@@ -1049,7 +1048,7 @@ func writeCDPInteropPNG(path string, img image.Image) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
 	}
-	if err := cellraster.EncodePNG(f, img); err != nil {
+	if err := png.Encode(f, img); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("encode %s: %w", path, err)
 	}

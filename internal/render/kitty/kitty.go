@@ -60,21 +60,7 @@ func (*Renderer) Name() string { return "kitty" }
 // nil frame image emits an empty but well-framed payload. The encoder reads the
 // image through image.Image and emits RGBA channel order. Render transmits
 // without an explicit image id, so the protocol round-trip stays stateless.
-func (r *Renderer) Render(f render.Frame, w io.Writer) error {
-	return r.render(f, 0, w)
-}
-
-// RenderID renders like Render but tags the transmitted image with the given
-// Kitty image id (i=<id>), so a caller can double-buffer by alternating two ids
-// and deleting the previous one with DeleteImage. An id of zero omits the i= key
-// and matches Render byte for byte when id is zero.
-func (r *Renderer) RenderID(f render.Frame, id int, w io.Writer) error {
-	return r.render(f, id, w)
-}
-
-// render is the shared transmit-and-place body for Render and RenderID. A
-// positive id adds the i= key; a zero id omits it.
-func (*Renderer) render(f render.Frame, id int, w io.Writer) error {
+func (*Renderer) Render(f render.Frame, w io.Writer) error {
 	opts := kitty.Options{
 		Format:          kitty.RGBA,
 		Compression:     kitty.Zlib,
@@ -82,9 +68,6 @@ func (*Renderer) render(f render.Frame, id int, w io.Writer) error {
 		Action:          kitty.TransmitAndPut,
 		Quiet:           2, // q=2, suppress OK and error replies
 		DoNotMoveCursor: true,
-	}
-	if id > 0 {
-		opts.ID = id
 	}
 
 	var payload []byte

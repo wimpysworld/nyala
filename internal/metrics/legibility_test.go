@@ -46,11 +46,10 @@ func TestWCAGContrastSymmetric(t *testing.T) {
 	}
 }
 
-// TestWCAGGridBelowCount builds a synthetic grid with a known split: three
+// TestWCAGGridMinimum builds a synthetic grid with a known split: three
 // high-contrast cells (black on white, 21:1) and two low-contrast cells (grey
-// on white, below 4.5:1). It asserts the below-threshold count, the minimum,
-// and the mean.
-func TestWCAGGridBelowCount(t *testing.T) {
+// on white, below 4.5:1). It asserts WCAGGrid returns the lowest cell contrast.
+func TestWCAGGridMinimum(t *testing.T) {
 	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
 	black := color.RGBA{R: 0, G: 0, B: 0, A: 255}
 	grey := color.RGBA{R: 0xaa, G: 0xaa, B: 0xaa, A: 255} // grey on white < 4.5:1
@@ -63,30 +62,20 @@ func TestWCAGGridBelowCount(t *testing.T) {
 		g.Cells[i] = block.Cell{Glyph: 'X', FG: grey, BG: white}
 	}
 
-	stats := WCAGGrid(g)
-	if stats.BelowThreshold != 2 {
-		t.Fatalf("BelowThreshold = %d, want 2", stats.BelowThreshold)
-	}
-
+	got := WCAGGrid(g)
 	greyRatio := WCAGContrast(grey.R, grey.G, grey.B, white.R, white.G, white.B)
 	if greyRatio >= WCAGThreshold {
 		t.Fatalf("grey-on-white ratio %.3f unexpectedly >= %.1f", greyRatio, WCAGThreshold)
 	}
-	if math.Abs(stats.Min-greyRatio) > 1e-9 {
-		t.Fatalf("Min = %.6f, want grey ratio %.6f", stats.Min, greyRatio)
-	}
-	wantMean := (3*21.0 + 2*greyRatio) / 5
-	if math.Abs(stats.Mean-wantMean) > 1e-9 {
-		t.Fatalf("Mean = %.6f, want %.6f", stats.Mean, wantMean)
+	if math.Abs(got-greyRatio) > 1e-9 {
+		t.Fatalf("WCAGGrid = %.6f, want grey ratio %.6f", got, greyRatio)
 	}
 }
 
-// TestWCAGGridEmpty confirms an empty grid yields the zero-value stats with no
-// divide-by-zero.
+// TestWCAGGridEmpty confirms an empty grid yields 0 with no divide-by-zero.
 func TestWCAGGridEmpty(t *testing.T) {
-	stats := WCAGGrid(block.Grid{})
-	if stats != (WCAGStats{}) {
-		t.Fatalf("WCAGGrid(empty) = %+v, want zero value", stats)
+	if got := WCAGGrid(block.Grid{}); got != 0 {
+		t.Fatalf("WCAGGrid(empty) = %v, want 0", got)
 	}
 }
 

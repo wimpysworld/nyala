@@ -900,13 +900,11 @@ func (e *ChromiumEngine) composeFrame(pending pendingFrame, ts *textSync) render
 		e.mu.Lock()
 		serial := e.diagnosticCalibrationSerial
 		succeeded := e.diagnosticCalibrationSucceeded
-		fontSize := e.diagnosticCalibratedFontSize
 		e.mu.Unlock()
 		frame.Diagnostics = &render.FrameDiagnostics{
 			Meta:                 screencastMeta(pending.meta),
 			CalibrationSerial:    serial,
 			CalibrationSucceeded: succeeded,
-			CalibratedFontSize:   fontSize,
 		}
 	}
 	return frame
@@ -1079,22 +1077,13 @@ func (e *ChromiumEngine) snapshotRuns(ctx context.Context, state overlayState) (
 
 // screencastMeta copies the CDP screencast frame metadata into a neutral
 // render.ScreencastMeta so diagnostics can read scroll and device geometry without
-// the render seam importing the page type. The timestamp is
-// the frame swap time as float64 seconds since the Unix epoch, or 0 when absent.
+// the render seam importing the page type.
 func screencastMeta(meta *page.ScreencastFrameMetadata) render.ScreencastMeta {
-	var ts float64
-	if meta.Timestamp != nil {
-		t := time.Time(*meta.Timestamp)
-		ts = float64(t.UnixNano()) / float64(time.Second)
-	}
 	return render.ScreencastMeta{
-		OffsetTop:       meta.OffsetTop,
-		PageScaleFactor: meta.PageScaleFactor,
-		DeviceWidth:     meta.DeviceWidth,
-		DeviceHeight:    meta.DeviceHeight,
-		ScrollOffsetX:   meta.ScrollOffsetX,
-		ScrollOffsetY:   meta.ScrollOffsetY,
-		Timestamp:       ts,
+		DeviceWidth:   meta.DeviceWidth,
+		DeviceHeight:  meta.DeviceHeight,
+		ScrollOffsetX: meta.ScrollOffsetX,
+		ScrollOffsetY: meta.ScrollOffsetY,
 	}
 }
 

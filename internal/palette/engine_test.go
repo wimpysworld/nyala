@@ -105,7 +105,7 @@ func TestPaletteReuseGeometryChangeInvalidates(t *testing.T) {
 		t.Fatal("a geometry change reused the retained palette")
 	}
 	result := engine.Requantise(second.Bounds(), sample, paletteColours)
-	if result.PriorValid || result.ExactNoOp {
+	if result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("geometry-change result = %+v, want no valid prior state", result)
 	}
 	if engine.RequantCount != 2 {
@@ -119,7 +119,7 @@ func TestRequantiseReportsExactNoOpAndKeepsBytes(t *testing.T) {
 	var engine Engine
 	sample := engine.Sample(img)
 	first := engine.Requantise(img.Bounds(), sample, paletteColours)
-	if first.PriorValid || first.LengthEqual || first.PaletteEqual || first.LUTEqual || first.ExactNoOp {
+	if first.LengthEqual || first.PaletteEqual || first.LUTEqual || first.ExactNoOp {
 		t.Fatalf("initial result = %+v, want no prior equality", first)
 	}
 	if first.ChangedEntries != len(engine.Palette) {
@@ -129,7 +129,7 @@ func TestRequantiseReportsExactNoOpAndKeepsBytes(t *testing.T) {
 	wantLUT := slices.Clone(engine.LUT)
 
 	result := engine.Requantise(img.Bounds(), sample, paletteColours)
-	if !result.PriorValid || !result.LengthEqual || !result.PaletteEqual || !result.LUTEqual || !result.ExactNoOp {
+	if !result.LengthEqual || !result.PaletteEqual || !result.LUTEqual || !result.ExactNoOp {
 		t.Fatalf("second result = %+v, want exact no-op", result)
 	}
 	if result.ChangedEntries != 0 {
@@ -150,7 +150,7 @@ func TestRequantiseReportsOneChangedEntry(t *testing.T) {
 	var engine Engine
 	engine.Requantise(black.Bounds(), engine.Sample(black), 2)
 	result := engine.Requantise(white.Bounds(), engine.Sample(white), 2)
-	if !result.PriorValid || !result.LengthEqual || result.PaletteEqual || !result.LUTEqual || result.ExactNoOp {
+	if !result.LengthEqual || result.PaletteEqual || !result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("changed-colour result = %+v", result)
 	}
 	if result.ChangedEntries != 1 {
@@ -179,7 +179,7 @@ func TestRequantiseAfterInvalidationIsNotNoOp(t *testing.T) {
 	engine.Requantise(img.Bounds(), sample, paletteColours)
 	engine.Invalidate()
 	result := engine.Requantise(img.Bounds(), sample, paletteColours)
-	if result.PriorValid || result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
+	if result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("invalidated result = %+v, want no prior equality", result)
 	}
 	if result.ChangedEntries != len(engine.Palette) {
@@ -264,7 +264,9 @@ func TestPaletteHysteresisFreezesSubJNDRegisters(t *testing.T) {
 	})
 	// Premise: quantising frame B without history yields the shifted flat
 	// colour exactly, so any surviving base entry proves the freeze.
-	fresh := SamplePalette(frameB, paletteColours)
+	var freshEngine Engine
+	driveFrame(&freshEngine, frameB)
+	fresh := freshEngine.Palette
 	if !containsRGBA(fresh, shifted) {
 		t.Fatal("fresh quantisation did not isolate the shifted flat colour; fixture invalid")
 	}

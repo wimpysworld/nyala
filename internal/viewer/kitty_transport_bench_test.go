@@ -425,7 +425,18 @@ func TestKittyTransportBenchmark(t *testing.T) {
 
 	shmw := kitty.NewSHMWriter()
 	defer shmw.Close()
-	if _, err := shmw.WriteFrame(benchIDA, []byte{0}); err != nil {
+	writeSHM := func(id int, payload []byte) (string, error) {
+		obj, err := shmw.Create(id, len(payload))
+		if err != nil {
+			return "", err
+		}
+		copy(obj.Data(), payload)
+		if err := obj.Close(); err != nil {
+			return "", err
+		}
+		return obj.Name(), nil
+	}
+	if _, err := writeSHM(benchIDA, []byte{0}); err != nil {
 		t.Logf("skipping t=s variants, shared memory unavailable: %v", err)
 	} else {
 		variants = append(variants, benchVariant{
@@ -433,7 +444,7 @@ func TestKittyTransportBenchmark(t *testing.T) {
 			payload: len(fix.pngBytes),
 			ack:     true,
 			send: func(id int) error {
-				name, err := shmw.WriteFrame(id, fix.pngBytes)
+				name, err := writeSHM(id, fix.pngBytes)
 				if err != nil {
 					return err
 				}
@@ -445,7 +456,7 @@ func TestKittyTransportBenchmark(t *testing.T) {
 			payload: len(fix.rawPix),
 			ack:     true,
 			send: func(id int) error {
-				name, err := shmw.WriteFrame(id, fix.rawPix)
+				name, err := writeSHM(id, fix.rawPix)
 				if err != nil {
 					return err
 				}

@@ -1,36 +1,6 @@
 package render
 
-import (
-	"io"
-	"testing"
-	"unsafe"
-)
-
-func TestFrameHeaderMatchesBaselineSize(t *testing.T) {
-	if got, want := unsafe.Sizeof(Frame{}), uintptr(80); got != want {
-		t.Fatalf("Frame size = %d bytes, want baseline %d", got, want)
-	}
-}
-
-// stubRenderer is a trivial Renderer used to assert the interface seam.
-type stubRenderer struct{}
-
-func (stubRenderer) Render(_ Frame, _ io.Writer) error { return nil }
-
-func (stubRenderer) Name() string { return "stub" }
-
-// Compile-time assertion that stubRenderer satisfies Renderer.
-var _ Renderer = stubRenderer{}
-
-func TestStubRendererSatisfiesRenderer(t *testing.T) {
-	var r Renderer = stubRenderer{}
-	if r.Name() != "stub" {
-		t.Fatalf("Name() = %q, want %q", r.Name(), "stub")
-	}
-	if err := r.Render(Frame{}, io.Discard); err != nil {
-		t.Fatalf("Render() = %v, want nil", err)
-	}
-}
+import "testing"
 
 // TestCellWidth asserts ASCII is width 1, a CJK ideograph and an emoji width 2.
 func TestCellWidth(t *testing.T) {

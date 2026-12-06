@@ -14,11 +14,6 @@ import (
 // keeps it out of the normal `just test` gate and reserves it for `just
 // diagnostics`. It runs the shared corpus sweep once and gates on the committed
 // baseline and thresholds.
-//
-// It also runs the golden track, so `just update-golden` (this test with
-// UPDATE_GOLDEN=1) regenerates the committed testdata/golden archives. The
-// UPDATE_GOLDEN flag is read from the environment and neither set nor unset here,
-// so a plain run leaves the golden archives untouched.
 func TestDiagnostics(t *testing.T) {
 	res, _ := sharedSweep(t)
 
@@ -27,20 +22,6 @@ func TestDiagnostics(t *testing.T) {
 			t.Errorf("threshold breach: %s", b)
 		}
 		t.Fatalf("diagnostics: %d threshold breach(es)", len(res.Breaches))
-	}
-
-	// Run the golden track so UPDATE_GOLDEN=1 regenerates the committed archives
-	// through this test. A plain run compares and fails on drift.
-	update := updateGolden()
-	for _, fx := range goldenFixtures {
-		g := goldenGrid(t, fx.png)
-		ok, _, err := CompareGolden(goldenPath(fx.page), fx.page, g, nil, update)
-		if err != nil {
-			t.Fatalf("CompareGolden %s: %v", fx.page, err)
-		}
-		if !ok {
-			t.Fatalf("golden mismatch for %s; rerun with UPDATE_GOLDEN=1 to refresh", fx.page)
-		}
 	}
 }
 
@@ -105,15 +86,15 @@ func TestSweepGatesAgainstCommittedBaseline(t *testing.T) {
 	fresh := BaselineFromReports(Viewport{Cols: CalibCols, Rows: CalibRows}, res.Reports)
 
 	update := updateBaseline()
-	if _, bWrote, err := CompareBaseline(baselinePath(), fresh, update); err != nil {
-		t.Fatalf("CompareBaseline: %v", err)
+	if _, bWrote, err := compareJSON(baselinePath(), fresh, update); err != nil {
+		t.Fatalf("compareJSON baseline: %v", err)
 	} else if update && bWrote {
 		t.Logf("baseline refreshed")
 	}
 	thresholds := DefaultThresholds()
-	tOK, tWrote, err := CompareThresholds(thresholdsPath(), thresholds, update)
+	tOK, tWrote, err := compareJSON(thresholdsPath(), thresholds, update)
 	if err != nil {
-		t.Fatalf("CompareThresholds: %v", err)
+		t.Fatalf("compareJSON thresholds: %v", err)
 	}
 	if !tOK {
 		t.Fatalf("thresholds mismatch; rerun with UPDATE_BASELINE=1 to refresh")

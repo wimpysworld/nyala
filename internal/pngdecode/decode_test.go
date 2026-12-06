@@ -12,84 +12,6 @@ import (
 	woozypng "github.com/woozymasta/png"
 )
 
-func TestBufferPoolReusesBuffer(t *testing.T) {
-	p := make(bufferPool, 1)
-	want := make([]byte, 4, 8)
-	p.Put(want)
-
-	got := p.Get(8)
-	if &got[0] != &want[0] {
-		t.Fatal("Get did not reuse the pooled buffer")
-	}
-}
-
-func TestBufferPoolEmptyGetAllocates(t *testing.T) {
-	p := make(bufferPool, 1)
-	done := make(chan []byte)
-	go func() { done <- p.Get(8) }()
-
-	select {
-	case got := <-done:
-		if len(got) != 8 {
-			t.Fatalf("Get returned %d bytes, want 8", len(got))
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Get blocked when the pool was empty")
-	}
-}
-
-func TestBufferPoolOverflowDoesNotBlock(t *testing.T) {
-	p := make(bufferPool, 1)
-	p.Put(make([]byte, 1))
-	done := make(chan struct{})
-	go func() {
-		p.Put(make([]byte, 1))
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Put blocked when the pool was full")
-	}
-}
-
-func TestProductionPoolRetentionBound(t *testing.T) {
-	p, ok := decoder.BufferPool.(bufferPool)
-	if !ok {
-		t.Fatalf("production pool type = %T, want bufferPool", decoder.BufferPool)
-	}
-	for len(p) > 0 {
-		<-p
-	}
-	t.Cleanup(func() {
-		for len(p) > 0 {
-			<-p
-		}
-	})
-	for range poolDepth + 1 {
-		p.Put(make([]byte, 1))
-	}
-	if len(p) != poolDepth {
-		t.Fatalf("production pool retains %d buffers, want %d", len(p), poolDepth)
-	}
-}
-
-func TestDecodeMatchesUnpooled(t *testing.T) {
-	raw := testPNG(t)
-	want, err := woozypng.Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("unpooled decode: %v", err)
-	}
-	got, err := Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("pooled decode: %v", err)
-	}
-	if !imagesEqual(want, got) {
-		t.Fatal("pooled decode pixels differ from unpooled decode")
-	}
-}
-
 func TestDecodeConcurrent(t *testing.T) {
 	raw := testPNG(t)
 	want, err := woozypng.Decode(bytes.NewReader(raw))
@@ -131,29 +53,6 @@ func TestDecodeConcurrent(t *testing.T) {
 		if !result.equal {
 			t.Fatal("concurrent decode pixels differ from reference")
 		}
-	}
-}
-
-func TestDecoderReturnsBuffersAfterError(t *testing.T) {
-	raw := testPNG(t)
-	p := make(bufferPool, 2)
-	dec := woozypng.Decoder{BufferPool: p}
-	if _, err := dec.Decode(bytes.NewReader(raw[:len(raw)-8])); err == nil {
-		t.Fatal("truncated PNG decode succeeded")
-	}
-	if len(p) != 2 {
-		t.Fatalf("pool contains %d buffers after error, want 2", len(p))
-	}
-	want, err := woozypng.Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("reference decode: %v", err)
-	}
-	got, err := dec.Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("valid decode after error: %v", err)
-	}
-	if !imagesEqual(want, got) {
-		t.Fatal("valid decode after error differs from reference")
 	}
 }
 

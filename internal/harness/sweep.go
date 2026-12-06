@@ -28,7 +28,6 @@ package harness
 import (
 	"bytes"
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
 	"image"
 	"io"
@@ -371,19 +370,18 @@ func (g graphicsBackend) roundTrip(img *image.RGBA) (*image.RGBA, error) {
 func scoreQuality(mode Mode, renderImg, reference *image.RGBA, grid *block.Grid) Quality {
 	abs := metrics.ScorePair(renderImg, reference)
 	q := Quality{
-		MSSSIM:         f64v(abs.MSSSIM),
-		SSIM:           f64v(abs.SSIM),
-		PSNR:           f64v(abs.PSNR),
-		DeltaE2000Mean: f64v(abs.DeltaEMean),
-		DeltaE2000P95:  f64v(abs.DeltaEP95),
-		HistDivergence: f64v(1 - abs.HistIntersection),
-		Sharpness:      f64v(metrics.LaplacianVariance(renderImg)),
+		MSSSIM:         new(abs.MSSSIM),
+		SSIM:           new(abs.SSIM),
+		PSNR:           new(abs.PSNR),
+		DeltaE2000Mean: new(abs.DeltaEMean),
+		DeltaE2000P95:  new(abs.DeltaEP95),
+		HistDivergence: new(1 - abs.HistIntersection),
+		Sharpness:      new(metrics.LaplacianVariance(renderImg)),
 	}
 	if mode == ModeBlock && grid != nil {
-		wc := metrics.WCAGGrid(*grid)
-		q.ContrastMin = f64v(wc.Min)
+		q.ContrastMin = new(metrics.WCAGGrid(*grid))
 	} else {
-		q.ContrastMin = f64v(metrics.PixelContrast(renderImg))
+		q.ContrastMin = new(metrics.PixelContrast(renderImg))
 	}
 	return q
 }
@@ -397,14 +395,14 @@ func scoreQuality(mode Mode, renderImg, reference *image.RGBA, grid *block.Grid)
 func scoreQualityRelative(renderImg, idealImg *image.RGBA) QualityRelative {
 	rel := metrics.ScorePair(renderImg, idealImg)
 	return QualityRelative{
-		MSSSIM:         f64v(rel.MSSSIM),
-		SSIM:           f64v(rel.SSIM),
-		PSNR:           f64v(rel.PSNR),
-		MSE:            f64v(rel.MSE),
-		GMSD:           f64v(rel.GMSD),
-		DeltaE2000Mean: f64v(rel.DeltaEMean),
-		DeltaE2000P95:  f64v(rel.DeltaEP95),
-		HistDivergence: f64v(1 - rel.HistIntersection),
+		MSSSIM:         new(rel.MSSSIM),
+		SSIM:           new(rel.SSIM),
+		PSNR:           new(rel.PSNR),
+		MSE:            new(rel.MSE),
+		GMSD:           new(rel.GMSD),
+		DeltaE2000Mean: new(rel.DeltaEMean),
+		DeltaE2000P95:  new(rel.DeltaEP95),
+		HistDivergence: new(1 - rel.HistIntersection),
 	}
 }
 
@@ -422,16 +420,13 @@ func cellStats(cfg SweepConfig, grid *block.Grid) CellStats {
 // reported in milliseconds; the byte and alloc counts are present, so they are
 // non-null pointers.
 func toPerf(p metrics.FramePerf) Perf {
-	bytesPerFrame := int(p.Bytes)
-	allocs := clampUint64ToInt(p.AllocBytes)
-	rss := clampUint64ToInt(p.PeakRSSBytes)
 	return Perf{
-		RenderMs:       f64v(float64(p.Compose.Nanoseconds()) / 1e6),
-		EncodeMs:       f64v(float64(p.Encode.Nanoseconds()) / 1e6),
-		BytesPerFrame:  &bytesPerFrame,
-		FPS:            f64v(p.FPS),
-		AllocsPerFrame: &allocs,
-		PeakRSSBytes:   &rss,
+		RenderMs:       new(float64(p.Compose.Nanoseconds()) / 1e6),
+		EncodeMs:       new(float64(p.Encode.Nanoseconds()) / 1e6),
+		BytesPerFrame:  new(int(p.Bytes)),
+		FPS:            new(p.FPS),
+		AllocsPerFrame: new(clampUint64ToInt(p.AllocBytes)),
+		PeakRSSBytes:   new(clampUint64ToInt(p.PeakRSSBytes)),
 	}
 }
 
@@ -445,14 +440,10 @@ func toArtefacts(a ArtefactSet) Artefacts {
 		Histogram: a.Histogram,
 	}
 	if a.QuantMap != "" {
-		q := a.QuantMap
-		out.QuantMap = &q
+		out.QuantMap = new(a.QuantMap)
 	}
 	return out
 }
-
-// f64v returns a pointer to v, for the nullable report fields.
-func f64v(v float64) *float64 { return &v }
 
 // clampUint64ToInt converts a uint64 byte count to int, saturating at the
 // platform int max so a value beyond int range cannot wrap to a negative count.
@@ -488,11 +479,11 @@ func writeReports(res SweepResult) error {
 // writeJSON marshals the reports to deterministic, indented JSON with a trailing
 // newline so the file diffs cleanly.
 func writeJSON(path string, reports []Report) error {
-	b, err := json.MarshalIndent(reports, "", "  ")
+	b, err := marshalJSON(reports)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
+	return os.WriteFile(path, b, 0o644)
 }
 
 // csvHeader is the report.csv column order: the keys, then the headline quality

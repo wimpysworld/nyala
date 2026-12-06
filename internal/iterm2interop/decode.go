@@ -253,10 +253,8 @@ func parseCUPCoord(s string) (int, bool) {
 	if s == "" {
 		return 1, true
 	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, false
-		}
+	if s[0] < '0' || s[0] > '9' {
+		return 0, false
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
@@ -360,13 +358,8 @@ func parseOptions(raw string) (map[string]string, error) {
 }
 
 func parseCellCount(value string) int {
-	if value == "" {
+	if value == "" || value[0] < '0' || value[0] > '9' {
 		return 0
-	}
-	for i := range len(value) {
-		if value[i] < '0' || value[i] > '9' {
-			return 0
-		}
 	}
 	n, err := strconv.Atoi(value)
 	if err != nil || n <= 0 {

@@ -169,32 +169,40 @@ func (br *Renderer) renderGrid(grid Grid, w io.Writer) error {
 	// global terminal state like SGR, so one open brackets a whole run of
 	// equal-link cells and a state compare decides each transition.
 	var curLink *Hyperlink
-	var linkBuf []byte
+	var buf []byte
 	for row := range grid.Rows {
 		for col := range grid.Cols {
 			c := grid.At(col, row)
-			// A Wide trailing cell emits nothing, so it never changes link state.
-			if !c.Wide && !sameHyperlink(curLink, c.Link) {
-				linkBuf = linkBuf[:0]
+			// A Wide trailing cell emits nothing because the lead cell's
+			// width-2 grapheme already paints both columns.
+			if c.Wide {
+				continue
+			}
+			buf = buf[:0]
+			if !sameHyperlink(curLink, c.Link) {
 				if curLink != nil {
-					linkBuf = appendLinkClose(linkBuf)
+					buf = appendLinkClose(buf)
 				}
 				if c.Link != nil {
-					linkBuf = appendLinkOpen(linkBuf, c.Link)
-				}
-				if _, err := bw.Write(linkBuf); err != nil {
-					return err
+					buf = appendLinkOpen(buf, c.Link)
 				}
 				curLink = c.Link
 			}
-			if err := WriteCell(bw, c, TrueColorFG(c.FG), TrueColorBG(c.BG)); err != nil {
+			buf = AppendTrueColorFG(buf, c.FG)
+			buf = AppendTrueColorBG(buf, c.BG)
+			if c.Text != "" {
+				buf = append(buf, c.Text...)
+			} else {
+				buf = utf8.AppendRune(buf, c.Glyph)
+			}
+			if _, err := bw.Write(buf); err != nil {
 				return err
 			}
 		}
 		// Close an open link before the row terminator, so no link ever spans
 		// the SGR reset and CRLF.
 		if curLink != nil {
-			if _, err := bw.Write(appendLinkClose(linkBuf[:0])); err != nil {
+			if _, err := bw.Write(appendLinkClose(buf[:0])); err != nil {
 				return err
 			}
 			curLink = nil
@@ -206,44 +214,12 @@ func (br *Renderer) renderGrid(grid Grid, w io.Writer) error {
 	return bw.Flush()
 }
 
-// WriteCell writes one composed cell to w: its foreground and background SGR
-// (the caller supplies the strings, so it owns the colour mode), then the cell's
-// drawable text, the overlay grapheme when Text is set, otherwise the bitmap
-// glyph rune. It emits nothing for a Wide trailing cell, because the lead cell's
-// width-2 grapheme already paints both columns; this Wide-skip rule lives here
-// alone, so every grid emitter shares it.
-func WriteCell(w io.Writer, c *Cell, fgSGR, bgSGR string) error {
-	if c.Wide {
-		return nil
-	}
-	if _, err := io.WriteString(w, fgSGR); err != nil {
-		return err
-	}
-	if _, err := io.WriteString(w, bgSGR); err != nil {
-		return err
-	}
-	if c.Text != "" {
-		_, err := io.WriteString(w, c.Text)
-		return err
-	}
-	var glyph [utf8.UTFMax]byte
-	_, err := w.Write(utf8.AppendRune(glyph[:0], c.Glyph))
-	return err
-}
-
 // Compose composites the frame image onto a fresh Cols x Rows grid, dispatching
 // on the renderer's Scheme, then folds any text overlay onto the grid. The
 // result is deterministic for a given Frame.
 func (br *Renderer) Compose(f render.Frame) Grid {
-	f = rgbaFrame(f)
 	var g Grid
-	switch br.Scheme {
-	case SchemeSextant:
-		g = br.composeSextant(f)
-	default:
-		g = br.composeQuadrant(f)
-	}
-	applyOverlay(&g, f, br.Scheme)
+	br.ComposeInto(&g, f)
 	return g
 }
 
@@ -255,12 +231,7 @@ func (br *Renderer) Compose(f render.Frame) Grid {
 func (br *Renderer) ComposeInto(dst *Grid, f render.Frame) *Grid {
 	f = rgbaFrame(f)
 	reuseGrid(dst, br.Cols, br.Rows)
-	switch br.Scheme {
-	case SchemeSextant:
-		br.composeSextantInto(dst, f)
-	default:
-		br.composeQuadrantInto(dst, f)
-	}
+	br.composeBand(dst, f, 0, dst.Rows)
 	applyOverlay(dst, f, br.Scheme)
 	return dst
 }
@@ -270,7 +241,7 @@ func (br *Renderer) ComposeInto(dst *Grid, f render.Frame) *Grid {
 // helper for the *Into compose and fit paths, which reuse one grid per frame.
 func reuseGrid(g *Grid, cols, rows int) {
 	n := cols * rows
-	if cap(g.Cells) < n {
+	if g.Cells == nil || cap(g.Cells) < n {
 		g.Cells = make([]Cell, n)
 	} else {
 		g.Cells = g.Cells[:n]
@@ -279,29 +250,8 @@ func reuseGrid(g *Grid, cols, rows int) {
 	g.Rows = rows
 }
 
-// composeQuadrant binarises the frame image onto a fresh Cols x Rows quadrant
-// grid. Each cell samples a 2x4 source block; an empty or nil image yields an
-// all-black grid (every quadrant black, a flat 0000 mask, so the full-block
-// glyph with black fg and bg).
-func (br *Renderer) composeQuadrant(f render.Frame) Grid {
-	g := Grid{
-		Cols:  br.Cols,
-		Rows:  br.Rows,
-		Cells: make([]Cell, br.Cols*br.Rows),
-	}
-	br.composeQuadrantInto(&g, f)
-	return g
-}
-
-// composeQuadrantInto binarises the frame image onto g, which the caller has
-// already sized to Cols x Rows. It is the shared body of composeQuadrant (fresh
-// grid) and ComposeInto (reused grid), so both fill cells the same way.
-func (br *Renderer) composeQuadrantInto(g *Grid, f render.Frame) {
-	br.composeQuadrantRows(g, f, 0, g.Rows)
-}
-
 // composeQuadrantRows binarises grid rows [row0, row1) of g from the frame image.
-// It is the per-band body of composeQuadrantInto: each cell samples its own 2x4
+// It is the quadrant per-band body of composeBand: each cell samples its own 2x4
 // source block and writes only its own cell, so a call over a disjoint row range
 // writes byte-for-byte the same cells the whole-grid pass writes for those rows.
 // The row split is purely which rows a call fills, so the parallel band-join is
@@ -578,23 +528,16 @@ func quadrantColours(mask int, x, y, z, w color.RGBA) (fg, bg color.RGBA) {
 // Channel order is RGBA. An empty set returns opaque black. It averages any
 // number of sub-cells, mirroring Carbonyl's avg_with for two.
 func avgRGBA(cs ...color.RGBA) color.RGBA {
+	if len(cs) == 0 {
+		return color.RGBA{A: 0xff}
+	}
 	var rs, gs, bs int
 	for _, c := range cs {
 		rs += int(c.R)
 		gs += int(c.G)
 		bs += int(c.B)
 	}
-	return avgChannels(rs, gs, bs, len(cs))
-}
-
-// avgChannels averages pre-summed R, G, B channel sums over n sub-cells, with
-// alpha forced opaque and channel order RGBA. It is the shared tail of avgRGBA
-// and the inlined quadrant/sextant colour sums, so all three round identically.
-// A zero count returns opaque black, matching an empty avgRGBA set.
-func avgChannels(rs, gs, bs, n int) color.RGBA {
-	if n == 0 {
-		return color.RGBA{A: 0xff}
-	}
+	n := len(cs)
 	return color.RGBA{
 		R: clampByte(rs / n),
 		G: clampByte(gs / n),

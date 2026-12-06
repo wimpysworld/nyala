@@ -81,13 +81,13 @@ func XTermGrey(c color.RGBA) uint8 {
 }
 
 // XTerm256RGBA returns the canonical RGBA value of an xterm-256 palette index.
-// Indices 0..15 return the canonical ANSI colours through ANSI16RGBA, 16..231
-// the 6x6x6 colour cube on levels 0, 95, 135, 175, 215, 255, and 232..255 the
-// greyscale ramp 8..238 in steps of 10. Terminals can redefine indices 0..15;
-// the canonical values are the reference model.
+// Indices 0..15 return the canonical ANSI colours, 16..231 the 6x6x6 colour
+// cube on levels 0, 95, 135, 175, 215, 255, and 232..255 the greyscale ramp
+// 8..238 in steps of 10. Terminals can redefine indices 0..15; the canonical
+// values are the reference model.
 func XTerm256RGBA(idx uint8) color.RGBA {
 	if idx < 16 {
-		return ANSI16RGBA(idx)
+		return ansi16RGBA[idx]
 	}
 	if idx >= 232 {
 		v := 8 + 10*(idx-232)
@@ -124,25 +124,6 @@ var ansi16RGBA = [16]color.RGBA{
 	{R: 255, B: 255, A: 0xff},
 	{G: 255, B: 255, A: 0xff},
 	{R: 255, G: 255, B: 255, A: 0xff},
-}
-
-// ANSI16RGBA returns the canonical RGBA value of an ANSI index 0..15. An index
-// past 15 returns opaque black, the palette's own index 0.
-func ANSI16RGBA(idx uint8) color.RGBA {
-	if idx >= 16 {
-		return color.RGBA{A: 0xff}
-	}
-	return ansi16RGBA[idx]
-}
-
-// XTermGreyRGBA returns the canonical RGBA value of an xterm greyscale ramp
-// index 232..255. An index outside the ramp returns opaque black.
-func XTermGreyRGBA(idx uint8) color.RGBA {
-	if idx < 232 {
-		return color.RGBA{A: 0xff}
-	}
-	v := 8 + 10*(idx-232)
-	return color.RGBA{R: v, G: v, B: v, A: 0xff}
 }
 
 // trueFGPrefix and trueBGPrefix are the truecolour foreground and background SGR
@@ -199,18 +180,4 @@ func appendTrueColors(dst []byte, fg, bg color.RGBA) []byte {
 	dst = append(dst, ';')
 	dst = append(dst, decByte[bg.B]...)
 	return append(dst, 'm')
-}
-
-// TrueColorFG returns the SGR sequence that sets the foreground to an exact
-// 24-bit RGBA colour. The alpha channel is ignored. The form is
-// "\x1b[38;2;R;G;Bm".
-func TrueColorFG(c color.RGBA) string {
-	return string(AppendTrueColorFG(nil, c))
-}
-
-// TrueColorBG returns the SGR sequence that sets the background to an exact
-// 24-bit RGBA colour. The alpha channel is ignored. The form is
-// "\x1b[48;2;R;G;Bm".
-func TrueColorBG(c color.RGBA) string {
-	return string(AppendTrueColorBG(nil, c))
 }

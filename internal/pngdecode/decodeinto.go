@@ -208,9 +208,6 @@ func decodeTruecolourInto(st *intoState, r io.Reader, dst []byte, w, h, colour i
 
 	for y := range h {
 		if _, err := io.ReadFull(st.zr, cr); err != nil {
-			if errors.Is(err, ErrUnsupportedPNG) {
-				return 0, 0, ErrUnsupportedPNG
-			}
 			return 0, 0, errFormat
 		}
 		cdat, pdat := cr[1:], pr[1:]

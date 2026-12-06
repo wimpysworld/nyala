@@ -156,28 +156,8 @@ func sextantColours(mask int, tl, tr, ml, mr, bl, br color.RGBA) (fg, bg color.R
 	return avgChannelsCount(brs, bgs, bbs, meta.brightN), avgChannelsCount(drs, dgs, dbs, meta.darkN)
 }
 
-// composeSextant binarises the frame image onto a fresh Cols x Rows sextant
-// grid. Each cell samples a 2x3 source block; an empty or nil image yields an
-// all-black grid (every sub-cell black, the flat mask-0 space glyph).
-func (br *Renderer) composeSextant(f render.Frame) Grid {
-	g := Grid{
-		Cols:  br.Cols,
-		Rows:  br.Rows,
-		Cells: make([]Cell, br.Cols*br.Rows),
-	}
-	br.composeSextantInto(&g, f)
-	return g
-}
-
-// composeSextantInto binarises the frame image onto g, which the caller has
-// already sized to Cols x Rows. It is the shared body of composeSextant (fresh
-// grid) and ComposeInto (reused grid), so both fill cells the same way.
-func (br *Renderer) composeSextantInto(g *Grid, f render.Frame) {
-	br.composeSextantRows(g, f, 0, g.Rows)
-}
-
 // composeSextantRows binarises grid rows [row0, row1) of g from the frame image.
-// It is the per-band body of composeSextantInto: each cell samples its own 2x3
+// It is the sextant per-band body of composeBand: each cell samples its own 2x3
 // source block and writes only its own cell, so a call over a disjoint row range
 // writes byte-for-byte the same cells the whole-grid pass writes for those rows.
 func (br *Renderer) composeSextantRows(g *Grid, f render.Frame, row0, row1 int) {

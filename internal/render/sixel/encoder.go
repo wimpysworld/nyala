@@ -137,7 +137,7 @@ func (e *opaqueEncoder) appendBands(dst []byte, paletted *image.Paletted) []byte
 	bounds := paletted.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	bandCount := (height + 5) / 6
-	workers := sixelWorkerCount()
+	workers := palette.WorkerCount()
 	if !parallelBands(len(paletted.Palette), width, bandCount, workers) ||
 		!parallelBands(presentColourCount(paletted), width, bandCount, workers) {
 		e.growBandScratch(1)
@@ -337,14 +337,9 @@ func (e *opaqueEncoder) toRGBA(img image.Image) *image.RGBA {
 	return e.rgba
 }
 
-// sixelWorkerCount is the band and mapping goroutine budget. It shares
-// palette.WorkerCount so band emission, pixel mapping, and the LUT build split
-// their work the same way.
-func sixelWorkerCount() int { return palette.WorkerCount() }
-
 func mapPaletted(dst *image.Paletted, src *image.RGBA, lut []uint8) {
 	bounds := src.Bounds()
-	workers := sixelWorkerCount()
+	workers := palette.WorkerCount()
 	if !parallelMapping(bounds.Dx()*bounds.Dy(), workers) {
 		mapPalettedRows(dst, src, lut, bounds.Min.Y, bounds.Max.Y)
 		return
@@ -376,14 +371,6 @@ func mapPalettedRows(dst *image.Paletted, src *image.RGBA, lut []uint8, first, l
 			dstOffset++
 		}
 	}
-}
-
-func palettedFromRGBA(img *image.RGBA, maxColours int) (*image.Paletted, bool) {
-	return palettedFromOpaquePixels(img.Bounds(), img.Pix, img.PixOffset, maxColours)
-}
-
-func palettedFromOpaquePixels(bounds image.Rectangle, pix []byte, offset func(int, int) int, maxColours int) (*image.Paletted, bool) {
-	return palettedFromOpaquePixelsInto(nil, bounds, pix, offset, maxColours)
 }
 
 func palettedFromOpaquePixelsInto(dst *image.Paletted, bounds image.Rectangle, pix []byte, offset func(int, int) int, maxColours int) (*image.Paletted, bool) {

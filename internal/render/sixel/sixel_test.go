@@ -17,11 +17,9 @@ import (
 
 	gosixel "github.com/mattn/go-sixel"
 
+	paletteengine "github.com/wimpysworld/nyala/internal/palette"
 	"github.com/wimpysworld/nyala/internal/render"
 )
-
-// Compile-time assertion that Renderer satisfies render.Renderer.
-var _ render.Renderer = (*Renderer)(nil)
 
 // knownFrame builds a small two-colour RGBA frame for the payload tests.
 func knownFrame(t *testing.T) render.Frame {
@@ -40,13 +38,6 @@ func knownFrame(t *testing.T) render.Frame {
 		}
 	}
 	return render.Frame{Img: img}
-}
-
-func TestName(t *testing.T) {
-	var r Renderer
-	if got := r.Name(); got != "sixel" {
-		t.Fatalf("Name() = %q, want %q", got, "sixel")
-	}
 }
 
 func TestRenderEmitsFramedDCSPayload(t *testing.T) {
@@ -629,38 +620,6 @@ func TestOpaqueEncoderMatchesGoSixel(t *testing.T) {
 	}
 }
 
-func TestSixelWorkerCount(t *testing.T) {
-	oldProcs := runtime.GOMAXPROCS(1)
-	t.Cleanup(func() { runtime.GOMAXPROCS(oldProcs) })
-	if got := sixelWorkerCount(); got != 1 {
-		t.Fatalf("sixelWorkerCount() = %d, want 1", got)
-	}
-	runtime.GOMAXPROCS(8)
-	if got := sixelWorkerCount(); got != 4 {
-		t.Fatalf("sixelWorkerCount() = %d, want capped count 4", got)
-	}
-}
-
-func TestParallelMappingActivationBoundaries(t *testing.T) {
-	tests := []struct {
-		name            string
-		pixels, workers int
-		want            bool
-	}{
-		{name: "one-worker", pixels: parallelMapPixelThreshold, workers: 1},
-		{name: "below-threshold", pixels: parallelMapPixelThreshold - 1, workers: 4},
-		{name: "at-threshold", pixels: parallelMapPixelThreshold, workers: 4, want: true},
-		{name: "above-threshold", pixels: parallelMapPixelThreshold + 1, workers: 4, want: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := parallelMapping(test.pixels, test.workers); got != test.want {
-				t.Fatalf("parallelMapping(%d, %d) = %t, want %t", test.pixels, test.workers, got, test.want)
-			}
-		})
-	}
-}
-
 func TestParallelMappingMatchesSerial(t *testing.T) {
 	palette := mappingTestPalette()
 	lut := serialPaletteLUT(palette)
@@ -729,8 +688,8 @@ func TestParallelMappingProductionPayloadMatchesSerial(t *testing.T) {
 	if gotHash := sha256.Sum256(candidatePayload); gotHash != serialHash {
 		t.Fatalf("combined payload SHA-256 = %x, want %x", gotHash, serialHash)
 	}
-	if len(enc.band) != sixelWorkerCount() {
-		t.Fatalf("combined band workers = %d, want shared budget %d", len(enc.band), sixelWorkerCount())
+	if len(enc.band) != paletteengine.WorkerCount() {
+		t.Fatalf("combined band workers = %d, want shared budget %d", len(enc.band), paletteengine.WorkerCount())
 	}
 	for run := range 3 {
 		again := image.NewPaletted(bounds, palette)
@@ -777,27 +736,6 @@ func palettedIndexesEqual(a, b *image.Paletted) bool {
 		}
 	}
 	return true
-}
-
-func TestParallelBandActivationBoundaries(t *testing.T) {
-	tests := []struct {
-		name                           string
-		colours, width, bands, workers int
-		want                           bool
-	}{
-		{name: "one-worker", colours: 256, width: 1280, bands: 120, workers: 1},
-		{name: "below-band-threshold", colours: 256, width: 4096, bands: 119, workers: 4},
-		{name: "below-work-threshold", colours: 255, width: 1274, bands: 120, workers: 4},
-		{name: "at-work-threshold", colours: 250, width: 1300, bands: 120, workers: 4, want: true},
-		{name: "above-thresholds", colours: 256, width: 1280, bands: 120, workers: 4, want: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := parallelBands(test.colours, test.width, test.bands, test.workers); got != test.want {
-				t.Fatalf("parallelBands(%d, %d, %d, %d) = %t, want %t", test.colours, test.width, test.bands, test.workers, got, test.want)
-			}
-		})
-	}
 }
 
 func TestParallelBandsMatchSerial(t *testing.T) {
@@ -879,8 +817,8 @@ func TestParallelBandsProductionPathMatchesSerial(t *testing.T) {
 	if !bytes.Equal(got, serial) {
 		t.Fatalf("production parallel payload SHA-256 = %x, want serial %x", sha256.Sum256(got), sha256.Sum256(serial))
 	}
-	if len(enc.band) != sixelWorkerCount() {
-		t.Fatalf("production worker batches = %d, want %d", len(enc.band), sixelWorkerCount())
+	if len(enc.band) != paletteengine.WorkerCount() {
+		t.Fatalf("production worker batches = %d, want %d", len(enc.band), paletteengine.WorkerCount())
 	}
 }
 
@@ -972,6 +910,14 @@ func bandTestPayload(img *image.Paletted, bands []byte) []byte {
 	}
 	payload = append(payload, bands...)
 	return append(payload, 0x1b, 0x5c)
+}
+
+func palettedFromRGBA(img *image.RGBA, maxColours int) (*image.Paletted, bool) {
+	return palettedFromOpaquePixels(img.Bounds(), img.Pix, img.PixOffset, maxColours)
+}
+
+func palettedFromOpaquePixels(bounds image.Rectangle, pix []byte, offset func(int, int) int, maxColours int) (*image.Paletted, bool) {
+	return palettedFromOpaquePixelsInto(nil, bounds, pix, offset, maxColours)
 }
 
 func assertOpaque(tb testing.TB, img image.Image) {

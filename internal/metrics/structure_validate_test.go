@@ -26,14 +26,6 @@ import (
 //     renormalised weights), an independent code path from this package's
 //     MSSSIM. Both Python oracle scripts ran against the identical luma planes
 //     this fixture builds.
-//
-//   - ImageMagick and kornelski/dssim are optional corroborating cross-checks.
-//     They are skipped here, not committed as constants:
-//     ImageMagick 7.1.2-23 `compare -metric SSIM` is broken on this build
-//     (identical inputs report 0, not 1; it also ignores compare:ssim-radius and
-//     compare:ssim-sigma), so it cannot agree even within a loose tolerance, and
-//     `dssim` is not available in the environment. The skipped tests below give
-//     the commands for running both cross-checks when the tools are present.
 
 const (
 	// ssimFixtureW and ssimFixtureH are the fixture dimensions. 64x48 fits three
@@ -109,29 +101,4 @@ func TestMSSSIMValidatesAgainstScikitImage(t *testing.T) {
 		t.Errorf("MSSSIM = %.10f, reference = %.10f, diff %.2e exceeds %.0e",
 			got, skMSSSIM, math.Abs(got-skMSSSIM), ssimOracleTol)
 	}
-}
-
-// TestSSIMValidationCrossChecks records optional ImageMagick and kornelski/dssim
-// cross-checks. Both are skipped with their reason and the exact
-// regeneration command rather than committing values from a broken or absent
-// tool. Once the tools are present and agree within their documented tolerance,
-// turn these skips into asserts.
-func TestSSIMValidationCrossChecks(t *testing.T) {
-	t.Run("ImageMagick", func(t *testing.T) {
-		// ImageMagick 7.1.2-23 `compare -metric SSIM` reports 0 for identical
-		// inputs on this build and ignores compare:ssim-radius/sigma, so it cannot
-		// match the 11x11 scikit configuration even within a loose tolerance.
-		// Regenerate with a fixed build via:
-		//   magick compare -metric SSIM a.png b.png /tmp/diff.png
-		// against grey PNGs of the fixture luma planes.
-		t.Skip("ImageMagick compare -metric SSIM is broken on the available build; see provenance comment")
-	})
-	t.Run("dssim", func(t *testing.T) {
-		// kornelski/dssim is not installed in the environment. It reports DSSIM
-		// (1/SSIM - 1 over a multiscale internal pipeline), so it corroborates
-		// direction, not the 1e-4 value. Regenerate with:
-		//   dssim a.png b.png
-		// against the fixture PNGs once the binary is present.
-		t.Skip("kornelski/dssim is not available in the environment; see provenance comment")
-	})
 }

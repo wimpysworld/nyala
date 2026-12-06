@@ -120,3 +120,13 @@ func loadCommittedCalibration(t *testing.T) Calibration {
 	}
 	return c
 }
+
+// compareJSON marshals v to indented JSON and compares it against the committed
+// file at path, writing it under update (write-if-changed).
+func compareJSON(path string, v any, update bool) (ok bool, wrote bool, err error) {
+	want, err := marshalJSON(v)
+	if err != nil {
+		return false, false, err
+	}
+	return compareFile(path, want, update)
+}

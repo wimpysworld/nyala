@@ -61,7 +61,7 @@ func gateOne(r Report, base BaselineMetrics, t Thresholds) []Breach {
 		if measured == nil || baseline == nil {
 			return
 		}
-		th, ok := t.thresholdFor(r.Mode, metric)
+		th, ok := t.Metrics[string(metric)]
 		if !ok {
 			return
 		}
@@ -73,7 +73,7 @@ func gateOne(r Report, base BaselineMetrics, t Thresholds) []Breach {
 		check(m.name, m.quality(r), m.baseline(base))
 	}
 
-	if th, ok := t.thresholdFor(r.Mode, bytesPerFrameMetric); ok && r.Perf.BytesPerFrame != nil && base.BytesPerFrame != nil {
+	if th, ok := t.Metrics[string(bytesPerFrameMetric)]; ok && r.Perf.BytesPerFrame != nil && base.BytesPerFrame != nil {
 		measured := float64(*r.Perf.BytesPerFrame)
 		baseline := float64(*base.BytesPerFrame)
 		// The byte band is relative: a fraction of the baseline frame size,

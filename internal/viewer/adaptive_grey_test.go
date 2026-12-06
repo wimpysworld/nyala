@@ -332,7 +332,7 @@ func TestRenderBlockExactGreyRefitKeepsTheCellDiff(t *testing.T) {
 		t.Fatalf("Emit for the first grid: %v", err)
 	}
 	st.publishPaletteRefit(palette.RefitResult{
-		PriorValid: true, LengthEqual: true, PaletteEqual: true, LUTEqual: true, ExactNoOp: true,
+		LengthEqual: true, PaletteEqual: true, LUTEqual: true, ExactNoOp: true,
 	}, lut, colours, palette.BudgetBase)
 	if ctl := st.pendingPaletteWrite(); ctl != nil {
 		t.Fatalf("the exact ramp refit queued %d OSC 4 bytes", len(ctl))

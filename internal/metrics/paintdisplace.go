@@ -219,14 +219,8 @@ func scanRunDisplacement(img *image.RGBA, bounds image.Rectangle, run PaintRun, 
 	boxX := run.X * scale
 	boxTop := run.Y * scale
 	boxHeight := run.H * scale
-	yMin := int(math.Floor(boxTop))
-	yMax := int(math.Ceil(boxTop + boxHeight))
-	if yMin < bounds.Min.Y {
-		yMin = bounds.Min.Y
-	}
-	if yMax > bounds.Max.Y {
-		yMax = bounds.Max.Y
-	}
+	yMin := max(int(math.Floor(boxTop)), bounds.Min.Y)
+	yMax := min(int(math.Ceil(boxTop+boxHeight)), bounds.Max.Y)
 	if yMin >= yMax {
 		return PaintRunDisplace{}, false
 	}
@@ -243,14 +237,8 @@ func scanRunDisplacement(img *image.RGBA, bounds image.Rectangle, run PaintRun, 
 	// snap onto a neighbouring row or column's same-colour ink at distance.
 	for dy := 0; dy <= rowWindow; dy++ {
 		for _, ry := range nearestOffsets(dy) {
-			bandMin := yMin + ry
-			bandMax := yMax + ry
-			if bandMin < bounds.Min.Y {
-				bandMin = bounds.Min.Y
-			}
-			if bandMax > bounds.Max.Y {
-				bandMax = bounds.Max.Y
-			}
+			bandMin := max(yMin+ry, bounds.Min.Y)
+			bandMax := min(yMax+ry, bounds.Max.Y)
 			if bandMin >= bandMax {
 				continue
 			}

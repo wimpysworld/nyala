@@ -6,12 +6,6 @@ import (
 	"sync"
 )
 
-// NewLUT builds a fresh RGB555 lookup table for the palette, based at register
-// zero.
-func NewLUT(palette color.Palette) []uint8 {
-	return BuildLUT(nil, palette, 0)
-}
-
 // BuildLUT fills lut with the nearest palette register for every RGB555 key,
 // reusing the given slice when it is exactly the right size. It returns the
 // table it wrote. Each entry is base plus the position of the nearest palette

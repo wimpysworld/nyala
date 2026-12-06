@@ -4,13 +4,13 @@ package harness
 
 import (
 	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"testing"
 
-	"github.com/wimpysworld/nyala/internal/cellraster"
 	"github.com/wimpysworld/nyala/internal/metrics"
 	"github.com/wimpysworld/nyala/internal/ocr"
 	"github.com/wimpysworld/nyala/internal/render"
@@ -42,8 +42,8 @@ func writeOverlayArtefact(t *testing.T, page string, img *image.RGBA) {
 		t.Fatalf("create %s: %v", path, err)
 	}
 	defer f.Close()
-	if err := cellraster.EncodePNG(f, img); err != nil {
-		t.Fatalf("EncodePNG %s: %v", path, err)
+	if err := png.Encode(f, img); err != nil {
+		t.Fatalf("png.Encode %s: %v", path, err)
 	}
 	t.Logf("overlay artefact: wrote %s", path)
 }
@@ -139,7 +139,7 @@ func TestOverlayGoldenTrack(t *testing.T) {
 	for _, fx := range OverlayFixtures {
 		t.Run(fx.Page, func(t *testing.T) {
 			g, _ := composeOverlay(t, fx)
-			ok, _, err := CompareGolden(overlayGoldenPath(fx.Page), fx.Page, g, textFlags(g), update)
+			ok, _, err := CompareGolden(overlayGoldenPath(fx.Page), g, textFlags(g), update)
 			if err != nil {
 				t.Fatalf("CompareGolden: %v", err)
 			}
@@ -176,7 +176,7 @@ func TestOverlayMatcherRoundTrip(t *testing.T) {
 // gates the count against the seeded baseline. The first run under
 // UPDATE_BASELINE records the count into the overlay baseline rows; later runs
 // fail when the measured count rises above the seeded value. It mirrors the
-// CompareBaseline write-if-changed and the gate skip-on-nil pattern.
+// compareJSON write-if-changed and the gate skip-on-nil pattern.
 func TestOverlayWCAGGate(t *testing.T) {
 	baseline, err := LoadBaseline(baselinePath())
 	if err != nil {
@@ -201,12 +201,12 @@ func TestOverlayWCAGGate(t *testing.T) {
 	}
 
 	if update && baseline != nil {
-		ok, _, err := CompareBaseline(baselinePath(), *baseline, true)
+		ok, _, err := compareJSON(baselinePath(), *baseline, true)
 		if err != nil {
-			t.Fatalf("CompareBaseline: %v", err)
+			t.Fatalf("compareJSON baseline: %v", err)
 		}
 		if !ok {
-			t.Fatalf("CompareBaseline did not converge under UPDATE_BASELINE")
+			t.Fatalf("compareJSON baseline did not converge under UPDATE_BASELINE")
 		}
 	}
 }

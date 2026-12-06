@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image/color"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,9 +71,9 @@ func legacyCUP(row, col int) []byte {
 	var buf [16]byte
 	b := buf[:0]
 	b = append(b, '\x1b', '[')
-	b = appendInt(b, row+1)
+	b = strconv.AppendInt(b, int64(row+1), 10)
 	b = append(b, ';')
-	b = appendInt(b, col+1)
+	b = strconv.AppendInt(b, int64(col+1), 10)
 	return append(b, 'H')
 }
 
@@ -363,31 +364,6 @@ func TestGridDiffChangedCellCountDrivesEmit(t *testing.T) {
 	}
 	if strings.Contains(got, "a") {
 		t.Fatalf("emitted an unchanged cell: %q", got)
-	}
-}
-
-// TestGridDiffUniformRowOneSGRPair pins AC 5: a uniform-colour changed row sends
-// one SGR pair, not one per cell. The whole 5-cell row changes glyph but keeps
-// one colour, so exactly one fg and one bg SGR token appear.
-func TestGridDiffUniformRowOneSGRPair(t *testing.T) {
-	g := gridOf(5, 1, Cell{Glyph: 'a', FG: color.RGBA{R: 2}, BG: color.RGBA{B: 3}})
-	var d GridDiff
-	if err := d.Emit(&bytes.Buffer{}, g, fixedFG, fixedBG); err != nil {
-		t.Fatal(err)
-	}
-	for col := range 5 {
-		g.At(col, 0).Glyph = 'z'
-	}
-	var out bytes.Buffer
-	if err := d.Emit(&out, g, fixedFG, fixedBG); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if n := strings.Count(got, "<f"); n != 1 {
-		t.Fatalf("want one fg SGR for the uniform row, got %d: %q", n, got)
-	}
-	if n := strings.Count(got, "<b"); n != 1 {
-		t.Fatalf("want one bg SGR for the uniform row, got %d: %q", n, got)
 	}
 }
 

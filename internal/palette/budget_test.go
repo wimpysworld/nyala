@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -131,8 +132,20 @@ func TestBudgetModeSwitchRebasesRetainedState(t *testing.T) {
 		t.Fatal("a mode change reused a palette built for the previous register base")
 	}
 	result := engine.Requantise(frame.Bounds(), engine.Sample(frame), fullColours)
-	if result.PriorValid || result.ExactNoOp {
+	if result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("mode-change result = %+v, want no valid prior state", result)
+	}
+	var fresh Engine
+	fresh.SetBudget(true)
+	freshResult := fresh.Requantise(frame.Bounds(), fresh.Sample(frame), fullColours)
+	if result != freshResult {
+		t.Fatalf("mode-change result = %+v, want fresh budget-mode result %+v", result, freshResult)
+	}
+	if !slices.Equal(engine.Palette, fresh.Palette) {
+		t.Fatal("mode-change palette differs from a fresh budget-mode engine")
+	}
+	if !slices.Equal(engine.LUT, fresh.LUT) {
+		t.Fatal("mode-change LUT differs from a fresh budget-mode engine")
 	}
 	if len(engine.Palette) > BudgetColours {
 		t.Fatalf("palette entries after the switch = %d, want at most %d", len(engine.Palette), BudgetColours)

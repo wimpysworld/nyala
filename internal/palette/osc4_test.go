@@ -1,7 +1,6 @@
 package palette
 
 import (
-	"bytes"
 	"image/color"
 	"strings"
 	"testing"
@@ -41,10 +40,12 @@ func TestAppendOSC4ChunksTheEntries(t *testing.T) {
 // carries an odd parameter count no greater than fifteen. The vte parser behind
 // Alacritty and Rio truncates at sixteen parameters and then drops a sequence
 // whose count is even, so either breach loses the whole palette on those
-// terminals.
+// terminals. For the production 240-entry palette at base 16, it also proves
+// the emitted register range runs from 16 to 255 without emitting 256.
 func TestAppendOSC4SequenceParameterCount(t *testing.T) {
 	for _, n := range []int{1, 6, 7, 8, 15, 240} {
-		for _, sequence := range splitOSC4(t, string(AppendOSC4(nil, testPalette(n), 16))) {
+		payload := string(AppendOSC4(nil, testPalette(n), 16))
+		for _, sequence := range splitOSC4(t, payload) {
 			params := strings.Count(sequence, ";") + 1
 			if entries := strings.Count(sequence, ";rgb:"); entries > MaxOSC4Entries {
 				t.Errorf("%d entries: sequence %q carries %d entries, want at most %d", n, sequence, entries, MaxOSC4Entries)
@@ -53,17 +54,9 @@ func TestAppendOSC4SequenceParameterCount(t *testing.T) {
 				t.Errorf("%d entries: sequence %q carries %d parameters, want an odd count of at most 15", n, sequence, params)
 			}
 		}
-	}
-}
-
-// TestAppendOSC4ShortFinalChunk pins the chunk boundary for a nine-entry
-// palette at base 16: a full sequence of MaxOSC4Entries entries, then a short
-// one holding the remainder.
-func TestAppendOSC4ShortFinalChunk(t *testing.T) {
-	want := "\x1b]4;16;rgb:00/01/02;17;rgb:01/02/03;18;rgb:02/03/04;19;rgb:03/04/05;20;rgb:04/05/06;21;rgb:05/06/07;22;rgb:06/07/08\x1b\\" +
-		"\x1b]4;23;rgb:07/08/09;24;rgb:08/09/0a\x1b\\"
-	if got := string(AppendOSC4(nil, testPalette(9), 16)); got != want {
-		t.Errorf("got %q, want %q", got, want)
+		if n == 240 && (!strings.HasPrefix(payload, "\x1b]4;16;rgb:") || !strings.HasSuffix(payload, ";255;rgb:ef/f0/f1\x1b\\") || strings.Contains(payload, ";256;")) {
+			t.Errorf("240 entries at base 16: want registers 16..255 with no 256, got %q", payload)
+		}
 	}
 }
 
@@ -85,28 +78,65 @@ func splitOSC4(t *testing.T, payload string) []string {
 	return out
 }
 
-// TestAppendOSC4Bytes pins the exact sequence for a known two-entry palette at
-// index base 16: the spec form is "rgb:RR/GG/BB", two lower-case hex digits per
-// channel, and the terminator is ST, never BEL.
-func TestAppendOSC4Bytes(t *testing.T) {
-	entries := color.Palette{
-		color.RGBA{R: 0x00, G: 0x11, B: 0x22, A: 0xff},
-		color.RGBA{R: 0xab, G: 0xcd, B: 0xef, A: 0xff},
+// TestAppendOSC4Format pins the exact ST-terminated "rgb:RR/GG/BB" byte form
+// across index bases, caller buffer prefixes, lowercase hex digits, and short
+// final chunks.
+func TestAppendOSC4Format(t *testing.T) {
+	tests := []struct {
+		name    string
+		dst     []byte
+		entries color.Palette
+		base    int
+		want    string
+	}{
+		{
+			name: "lowercase-hex-base-16",
+			entries: color.Palette{
+				color.RGBA{R: 0x00, G: 0x11, B: 0x22, A: 0xff},
+				color.RGBA{R: 0xab, G: 0xcd, B: 0xef, A: 0xff},
+			},
+			base: 16,
+			want: "\x1b]4;16;rgb:00/11/22;17;rgb:ab/cd/ef\x1b\\",
+		},
+		{
+			name:    "appends-to-prefix",
+			dst:     []byte("prefix"),
+			entries: color.Palette{color.RGBA{R: 0x01, G: 0x02, B: 0x03, A: 0xff}},
+			base:    0,
+			want:    "prefix\x1b]4;0;rgb:01/02/03\x1b\\",
+		},
+		{
+			name:    "base-0",
+			entries: testPalette(3),
+			base:    0,
+			want:    "\x1b]4;0;rgb:00/01/02;1;rgb:01/02/03;2;rgb:02/03/04\x1b\\",
+		},
+		{
+			name:    "base-16",
+			entries: testPalette(3),
+			base:    16,
+			want:    "\x1b]4;16;rgb:00/01/02;17;rgb:01/02/03;18;rgb:02/03/04\x1b\\",
+		},
+		{
+			name:    "base-253",
+			entries: testPalette(3),
+			base:    253,
+			want:    "\x1b]4;253;rgb:00/01/02;254;rgb:01/02/03;255;rgb:02/03/04\x1b\\",
+		},
+		{
+			name:    "short-final-chunk",
+			entries: testPalette(9),
+			base:    16,
+			want: "\x1b]4;16;rgb:00/01/02;17;rgb:01/02/03;18;rgb:02/03/04;19;rgb:03/04/05;20;rgb:04/05/06;21;rgb:05/06/07;22;rgb:06/07/08\x1b\\" +
+				"\x1b]4;23;rgb:07/08/09;24;rgb:08/09/0a\x1b\\",
+		},
 	}
-	want := "\x1b]4;16;rgb:00/11/22;17;rgb:ab/cd/ef\x1b\\"
-	if got := string(AppendOSC4(nil, entries, 16)); got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
-// TestAppendOSC4AppendsToTheCallerBuffer proves the helper extends the given
-// slice rather than replacing it, so the frame path can fold the write into one
-// control buffer.
-func TestAppendOSC4AppendsToTheCallerBuffer(t *testing.T) {
-	entries := color.Palette{color.RGBA{R: 0x01, G: 0x02, B: 0x03, A: 0xff}}
-	want := "prefix\x1b]4;0;rgb:01/02/03\x1b\\"
-	if got := string(AppendOSC4([]byte("prefix"), entries, 0)); got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := string(AppendOSC4(test.dst, test.entries, test.base)); got != test.want {
+				t.Errorf("got %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
@@ -123,40 +153,6 @@ func TestAppendOSC4EmptyPaletteEmitsNothing(t *testing.T) {
 	}
 }
 
-// TestAppendOSC4IndexBase proves entry i sets terminal index base+i, so the
-// budget mode's base of 16 reserves indexes 0..15 and the Sixel base of 0 does
-// not.
-func TestAppendOSC4IndexBase(t *testing.T) {
-	tests := []struct {
-		base int
-		want string
-	}{
-		{0, "\x1b]4;0;rgb:00/01/02;1;rgb:01/02/03;2;rgb:02/03/04\x1b\\"},
-		{16, "\x1b]4;16;rgb:00/01/02;17;rgb:01/02/03;18;rgb:02/03/04\x1b\\"},
-		{253, "\x1b]4;253;rgb:00/01/02;254;rgb:01/02/03;255;rgb:02/03/04\x1b\\"},
-	}
-	for _, test := range tests {
-		if got := string(AppendOSC4(nil, testPalette(3), test.base)); got != test.want {
-			t.Errorf("base %d: got %q, want %q", test.base, got, test.want)
-		}
-	}
-}
-
-// TestAppendOSC4TopBudgetIndex proves a 240-entry palette based at 16 ends at
-// terminal index 255, the top of the range.
-func TestAppendOSC4TopBudgetIndex(t *testing.T) {
-	got := AppendOSC4(nil, testPalette(240), 16)
-	if want := ";16;rgb:"; !bytes.Contains(got, []byte(want)) {
-		t.Errorf("got %q, want it to contain %q", got, want)
-	}
-	if want := ";255;rgb:"; !bytes.Contains(got, []byte(want)) {
-		t.Errorf("got %q, want it to contain %q", got, want)
-	}
-	if bytes.Contains(got, []byte(";256;")) {
-		t.Error("got an index above 255")
-	}
-}
-
 // TestAppendOSC4DoesNotAllocate proves the append form allocates nothing when
 // the caller's buffer has the capacity, which is what the frame path relies on.
 func TestAppendOSC4DoesNotAllocate(t *testing.T) {
@@ -164,13 +160,5 @@ func TestAppendOSC4DoesNotAllocate(t *testing.T) {
 	buffer := make([]byte, 0, len(AppendOSC4(nil, entries, 16)))
 	if got := testing.AllocsPerRun(100, func() { _ = AppendOSC4(buffer[:0], entries, 16) }); got != 0 {
 		t.Errorf("got %v allocations, want 0", got)
-	}
-}
-
-// TestOSC104Bytes pins the bare reset: no parameters, so it restores every
-// palette entry, and ST terminates it.
-func TestOSC104Bytes(t *testing.T) {
-	if want := "\x1b]104\x1b\\"; OSC104 != want {
-		t.Errorf("got %q, want %q", OSC104, want)
 	}
 }

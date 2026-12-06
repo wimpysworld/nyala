@@ -3,10 +3,7 @@ package metrics
 import (
 	"image"
 	"image/color"
-	"reflect"
 	"testing"
-
-	"golang.org/x/image/draw"
 )
 
 // TestDownscaleDimensions checks the reference resizes to the exact render-grid
@@ -41,18 +38,11 @@ func TestDownscaleReturnsRGBA(t *testing.T) {
 	}
 }
 
-// TestAlignFilterPinnedCatmullRom asserts the pinned filter is CatmullRom.
-func TestAlignFilterPinnedCatmullRom(t *testing.T) {
-	if !reflect.DeepEqual(AlignFilter, draw.Scaler(draw.CatmullRom)) {
-		t.Errorf("AlignFilter is not draw.CatmullRom")
-	}
-}
-
-// TestDownscaleLiveIntoAreaAverage checks the live downscale area-averages: a 4x4
+// TestParallelDownscaleAreaAverage checks the live downscale area-averages: a 4x4
 // source of four known 2x2 quadrants downscaled to 2x2 must yield each destination
 // pixel as the mean of its quadrant. The values are picked so each quadrant averages
 // to an exact integer, so the assertion is against a hand-computed reference.
-func TestDownscaleLiveIntoAreaAverage(t *testing.T) {
+func TestParallelDownscaleAreaAverage(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	// Each 2x2 quadrant is filled with a colour whose channel means are exact.
 	// Top-left mean 20, top-right mean 100, bottom-left mean 160, bottom-right 240.
@@ -71,7 +61,7 @@ func TestDownscaleLiveIntoAreaAverage(t *testing.T) {
 		}
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, 2, 2))
-	DownscaleLiveInto(dst, src)
+	NewParallelDownscale().DownscaleInto(dst, src, nil)
 	want := [2][2]color.RGBA{
 		{{R: 10, G: 20, B: 30, A: 255}, {R: 90, G: 100, B: 110, A: 255}},
 		{{R: 150, G: 160, B: 170, A: 255}, {R: 230, G: 240, B: 250, A: 255}},
