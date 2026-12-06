@@ -42,6 +42,25 @@ func TestHistoryTarget(t *testing.T) {
 	}
 }
 
+// TestNavHistoryDelta asserts the action-to-offset map: back steps -1, forward
+// steps +1, and the non-history actions step 0.
+func TestNavHistoryDelta(t *testing.T) {
+	cases := []struct {
+		a    NavAction
+		want int
+	}{
+		{NavBack, -1},
+		{NavForward, 1},
+		{NavReload, 0},
+		{NavHome, 0},
+	}
+	for _, c := range cases {
+		if got := navHistoryDelta(c.a); got != c.want {
+			t.Errorf("navHistoryDelta(%d) = %d, want %d", c.a, got, c.want)
+		}
+	}
+}
+
 // TestSendNavHomeNavigatesToLaunchURL asserts Alt+Home's engine half: NavHome
 // re-navigates to the launch URL Navigate recorded, through the same
 // runNavigate seam startup uses, and resets the held scroll offset because
