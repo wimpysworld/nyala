@@ -22,7 +22,7 @@ buildGoModule {
   inherit version;
   src = pkgs.lib.cleanSource ../.;
   subPackages = [ "cmd/nyala" ];
-  vendorHash = "sha256-oYXQz/ZAYQr3B5rsEmw2IzU/v4+TImTmrpMIWmhzI7s=";
+  vendorHash = "sha256-Wt1x9oQ0nQ6f8dS92ChtCUB7zAg0D30CDSOoqQyu/OI=";
   # The shipped binary is static and cgo-free.
   env.CGO_ENABLED = "0";
   nativeBuildInputs = [

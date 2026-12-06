@@ -5,8 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/tools/txtar"
-
 	"github.com/wimpysworld/nyala/internal/render/block"
 )
 
@@ -29,6 +27,8 @@ const gridFileName = "grid"
 // output is byte-identical for identical inputs.
 func EncodeGrid(page string, g block.Grid, flags []bool) []byte {
 	var b strings.Builder
+	b.WriteString(goldenArchiveComment)
+	b.WriteString("-- " + gridFileName + " --\n")
 	fmt.Fprintf(&b, "cols %d rows %d\n", g.Cols, g.Rows)
 	for row := range g.Rows {
 		for col := range g.Cols {
@@ -47,11 +47,7 @@ func EncodeGrid(page string, g block.Grid, flags []bool) []byte {
 			)
 		}
 	}
-	ar := &txtar.Archive{
-		Comment: []byte(goldenArchiveComment),
-		Files:   []txtar.File{{Name: gridFileName, Data: []byte(b.String())}},
-	}
-	return txtar.Format(ar)
+	return []byte(b.String())
 }
 
 // CompareGolden compares the encoded grid for page against the committed archive
