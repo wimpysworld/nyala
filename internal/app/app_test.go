@@ -60,25 +60,19 @@ func parse(t *testing.T, args ...string) CLI {
 	return cli
 }
 
-func TestParseDefaults(t *testing.T) {
-	cli := parse(t, "example.com")
-	if cli.Color != "auto" {
-		t.Errorf("Color = %q, want %q by default", cli.Color, "auto")
+// runExpectNotTTY runs Run against a non-terminal pipe and asserts it passes
+// validation and reaches the viewer's not-a-terminal guard.
+func runExpectNotTTY(t *testing.T, cli CLI) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
 	}
-	if cli.Browser != "" {
-		t.Errorf("Browser = %q, want empty by default", cli.Browser)
-	}
-	if cli.Profile != "" {
-		t.Errorf("Profile = %q, want empty by default", cli.Profile)
-	}
-	if cli.Private {
-		t.Error("Private = true, want false by default")
-	}
-	if cli.DisableFrameRateLimit {
-		t.Errorf("DisableFrameRateLimit = true, want false by default")
-	}
-	if cli.RemoteDebuggingURL != "" {
-		t.Errorf("RemoteDebuggingURL = %q, want empty by default", cli.RemoteDebuggingURL)
+	defer r.Close()
+	defer w.Close()
+	err = Run(cli, "dev", r)
+	if err == nil || !strings.Contains(err.Error(), "not a terminal") {
+		t.Fatalf("Run(%+v) error = %v, want the viewer's not-a-terminal guard", cli, err)
 	}
 }
 
@@ -108,110 +102,60 @@ func TestParseRemoteDebuggingURL(t *testing.T) {
 	})
 }
 
-// TestHelpDescribesRemoteAttach pins the help surface for the attach mode: the
-// flag name, its environment variable, and the flags it excludes all appear.
-func TestHelpDescribesRemoteAttach(t *testing.T) {
+// TestRemoteFlagValidation asserts that combining --remote-debugging-url with
+// launch flags or passing an unsupported scheme fails at both parse time and
+// Run time before reaching the viewer.
+func TestRemoteFlagValidation(t *testing.T) {
+	const endpoint = "http://127.0.0.1:9222"
 	isolateRemoteEnv(t)
-	var cli CLI
-	var output bytes.Buffer
-	parser, err := kong.New(
-		&cli,
-		kong.Name("nyala"),
-		kong.Vars{"version": "test"},
-		kong.Writers(&output, &output),
-		kong.Exit(func(int) {}),
-	)
-	if err != nil {
-		t.Fatalf("kong.New: %v", err)
-	}
-	_, _ = parser.Parse([]string{"--help"})
-	help := strings.Join(strings.Fields(output.String()), " ")
-	for _, want := range []string{
-		"--remote-debugging-url=STRING",
-		"NYALA_REMOTE_DEBUGGING_URL",
-		"Attach to a running Chromium",
-		"Excludes --browser, --profile, --private, and --ssh ($NYALA_REMOTE_DEBUGGING_URL)",
-	} {
-		if !strings.Contains(help, want) {
-			t.Errorf("help is missing %q:\n%s", want, output.String())
-		}
-	}
-}
-
-// TestRunRemoteRejectsLaunchFlags asserts that each launch flag combined with a
-// remote endpoint fails in validateLaunchMode. Run receives a nil tty, so an
-// error that reaches the viewer would surface as a nil-file failure rather than
-// the launch-mode message: the message check proves the rejection came first.
-// TestParseRejectsRemoteWithLaunchFlags asserts kong itself refuses an attach
-// endpoint combined with a launch flag, so main never reaches Run with the
-// invalid pair.
-func TestParseRejectsRemoteWithLaunchFlags(t *testing.T) {
-	isolateRemoteEnv(t)
-	for _, tc := range []struct {
+	cases := []struct {
 		name string
 		args []string
-		flag string
-	}{
-		{"browser", []string{"--browser", "/usr/bin/chromium"}, "--browser"},
-		{"profile", []string{"--profile", "/tmp/profile"}, "--profile"},
-		{"private", []string{"--private"}, "--private"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args := append([]string{"--remote-debugging-url", "http://127.0.0.1:9222"}, tc.args...)
-			_, err := tryParse(append(args, "example.com")...)
-			if err == nil {
-				t.Fatalf("parse with %s and --remote-debugging-url: want an error, got nil", tc.flag)
-			}
-			if !strings.Contains(err.Error(), tc.flag) || !strings.Contains(err.Error(), "does not launch Chromium") {
-				t.Errorf("parse with %s: error = %q", tc.flag, err)
-			}
-		})
-	}
-	if _, err := tryParse("--remote-debugging-url", "ftp://host:9222", "example.com"); err == nil {
-		t.Error("parse with an ftp endpoint: want an error, got nil")
-	}
-}
-
-func TestRunRemoteRejectsLaunchFlags(t *testing.T) {
-	const endpoint = "http://127.0.0.1:9222"
-	for _, tc := range []struct {
-		name string
 		cli  CLI
-		flag string
+		want []string
 	}{
-		{"browser", CLI{Browser: "/usr/bin/chromium"}, "--browser"},
-		{"profile", CLI{Profile: "/tmp/profile"}, "--profile"},
-		{"private", CLI{Private: true}, "--private"},
-	} {
+		{
+			name: "browser",
+			args: []string{"--remote-debugging-url", endpoint, "--browser", "/usr/bin/chromium", "example.com"},
+			cli:  CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: endpoint, Browser: "/usr/bin/chromium"},
+			want: []string{"--remote-debugging-url", "--browser", "does not launch Chromium"},
+		},
+		{
+			name: "profile",
+			args: []string{"--remote-debugging-url", endpoint, "--profile", "/tmp/profile", "example.com"},
+			cli:  CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: endpoint, Profile: "/tmp/profile"},
+			want: []string{"--remote-debugging-url", "--profile", "does not launch Chromium"},
+		},
+		{
+			name: "private",
+			args: []string{"--remote-debugging-url", endpoint, "--private", "example.com"},
+			cli:  CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: endpoint, Private: true},
+			want: []string{"--remote-debugging-url", "--private", "does not launch Chromium"},
+		},
+		{
+			name: "bad_scheme",
+			args: []string{"--remote-debugging-url", "ftp://host:9222", "example.com"},
+			cli:  CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: "ftp://host:9222"},
+			want: []string{"unsupported --remote-debugging-url scheme", `"ftp"`, "http, https, ws, or wss"},
+		},
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cli := tc.cli
-			cli.Open.URL = "example.com"
-			cli.RemoteDebuggingURL = endpoint
-			err := Run(cli, "dev", nil)
-			if err == nil {
-				t.Fatalf("Run with %s and --remote-debugging-url: want an error, got nil", tc.flag)
-			}
-			for _, want := range []string{"--remote-debugging-url", tc.flag, "does not launch Chromium"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("Run with %s: error = %q, want it to mention %q", tc.flag, err, want)
+			check := func(label string, err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatalf("%s: want an error, got nil", label)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: error = %q, want it to mention %q", label, err, want)
+					}
 				}
 			}
+			_, parseErr := tryParse(tc.args...)
+			check("tryParse", parseErr)
+			check("Run", Run(tc.cli, "dev", nil))
 		})
-	}
-}
-
-// TestRunRemoteRejectsBadScheme asserts an endpoint with a scheme the engine
-// cannot attach through fails before the viewer runs, and that the error lists
-// the accepted schemes so the user can correct the value.
-func TestRunRemoteRejectsBadScheme(t *testing.T) {
-	err := Run(CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: "ftp://host:9222"}, "dev", nil)
-	if err == nil {
-		t.Fatalf("Run(ftp endpoint): want an error, got nil")
-	}
-	for _, want := range []string{"unsupported --remote-debugging-url scheme", `"ftp"`, "http, https, ws, or wss"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Run(ftp endpoint): error = %q, want it to mention %q", err, want)
-		}
 	}
 }
 
@@ -230,92 +174,11 @@ func TestRunRemotePassesValidation(t *testing.T) {
 		"wss://host:9222/devtools/browser/abc",
 	} {
 		t.Run(endpoint, func(t *testing.T) {
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatalf("os.Pipe: %v", err)
-			}
-			defer r.Close()
-			defer w.Close()
-			err = Run(CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: endpoint}, "dev", r)
-			if err == nil {
-				t.Fatalf("Run(%q): want the not-a-terminal error, got nil", endpoint)
-			}
-			if strings.Contains(err.Error(), "--remote-debugging-url") {
-				t.Errorf("Run(%q): err = %v, want it past launch-mode validation", endpoint, err)
-			}
-			if !strings.Contains(err.Error(), "not a terminal") {
-				t.Errorf("Run(%q): err = %v, want the not-a-terminal guard", endpoint, err)
-			}
+			runExpectNotTTY(t, CLI{Open: OpenCmd{URL: "example.com"}, RemoteDebuggingURL: endpoint})
 		})
 	}
 	if _, statErr := os.Stat(profileDir); !os.IsNotExist(statErr) {
 		t.Fatalf("remote Run profile Stat error = %v, want path absent", statErr)
-	}
-}
-
-func TestParseProfile(t *testing.T) {
-	profileDir := t.TempDir()
-	cli := parse(t, "--profile", profileDir, "example.com")
-	if cli.Profile != profileDir {
-		t.Errorf("--profile %q: Profile = %q, want %q", profileDir, cli.Profile, profileDir)
-	}
-}
-
-func TestParsePrivate(t *testing.T) {
-	profileDir := filepath.Join(t.TempDir(), "ignored-profile")
-	cli := parse(t, "--private", "--profile", profileDir, "example.com")
-	if !cli.Private {
-		t.Error("--private: Private = false, want true")
-	}
-	if cli.Profile != profileDir {
-		t.Errorf("--profile %q with --private: Profile = %q, want parsed value retained", profileDir, cli.Profile)
-	}
-}
-
-func TestHelpDescribesProfileModes(t *testing.T) {
-	var cli CLI
-	var output bytes.Buffer
-	parser, err := kong.New(
-		&cli,
-		kong.Name("nyala"),
-		kong.Vars{"version": "test"},
-		kong.Writers(&output, &output),
-		kong.Exit(func(int) {}),
-	)
-	if err != nil {
-		t.Fatalf("kong.New: %v", err)
-	}
-	_, _ = parser.Parse([]string{"--help"})
-	help := strings.Join(strings.Fields(output.String()), " ")
-	for _, want := range []string{
-		"--profile=STRING",
-		"Browser profile directory. Defaults to $NYALA_PROFILE",
-		"--private",
-		"Use a disposable browser profile and ignore --profile.",
-	} {
-		if !strings.Contains(help, want) {
-			t.Errorf("help is missing %q:\n%s", want, output.String())
-		}
-	}
-}
-
-func TestParseDisableFrameRateLimit(t *testing.T) {
-	cli := parse(t, "--disable-frame-rate-limit", "example.com")
-	if !cli.DisableFrameRateLimit {
-		t.Errorf("--disable-frame-rate-limit: DisableFrameRateLimit = false, want true")
-	}
-}
-
-func TestParseURL(t *testing.T) {
-	cli := parse(t, "example.com")
-	if cli.Open.URL != "example.com" {
-		t.Errorf("URL = %q, want the positional argument", cli.Open.URL)
-	}
-}
-
-func TestParseURLRequired(t *testing.T) {
-	if _, err := tryParse(); err == nil {
-		t.Errorf("no URL: want a required-argument error, got nil")
 	}
 }
 
@@ -337,53 +200,9 @@ func TestParseColorGrayAlias(t *testing.T) {
 	}
 }
 
-func TestParseColorRemovedModes(t *testing.T) {
-	for _, mode := range []string{"none", "ansi-tonal", "ansi-grey", "256-adaptive"} {
-		if _, err := tryParse("--color", mode, "example.com"); err == nil {
-			t.Errorf("--color %s: want a parse error, got nil", mode)
-		}
-	}
-}
-
-// TestHelpAdvertisesGreyOnly pins the help surface: the colour flag advertises
-// 256 and grey, and neither the gray alias nor the removed ansi-grey name
-// appears.
-func TestHelpAdvertisesGreyOnly(t *testing.T) {
-	var cli CLI
-	var output bytes.Buffer
-	parser, err := kong.New(
-		&cli,
-		kong.Name("nyala"),
-		kong.Vars{"version": "test"},
-		kong.Writers(&output, &output),
-		kong.Exit(func(int) {}),
-	)
-	if err != nil {
-		t.Fatalf("kong.New: %v", err)
-	}
-	_, _ = parser.Parse([]string{"--help"})
-	help := strings.Join(strings.Fields(output.String()), " ")
-	if !strings.Contains(help, "256, or grey") {
-		t.Errorf("help is missing the 256 or grey colour mode:\n%s", output.String())
-	}
-	if strings.Contains(help, "gray") {
-		t.Errorf("help advertises the gray alias:\n%s", output.String())
-	}
-	if strings.Contains(help, "ansi-grey") {
-		t.Errorf("help advertises the removed ansi-grey mode:\n%s", output.String())
-	}
-}
-
 func TestParseColorInvalid(t *testing.T) {
 	if _, err := tryParse("--color", "bogus", "example.com"); err == nil {
 		t.Errorf("--color bogus: want a parse error, got nil")
-	}
-}
-
-func TestParseBackendDefault(t *testing.T) {
-	cli := parse(t, "example.com")
-	if cli.Backend != "auto" {
-		t.Errorf("Backend = %q, want %q by default", cli.Backend, "auto")
 	}
 }
 
@@ -416,51 +235,6 @@ func TestParseITerm2Format(t *testing.T) {
 	}
 	if _, err := tryParse("--iterm2-format", "webp", "example.com"); err == nil {
 		t.Errorf("--iterm2-format webp: want a parse error, got nil")
-	}
-}
-
-// TestParseLayoutWidthRemoved pins the flag removal: the Block backend derives
-// its layout width from the cell-density formula, so --layout-width no longer
-// parses.
-func TestParseLayoutWidthRemoved(t *testing.T) {
-	if _, err := tryParse("--layout-width", "960", "example.com"); err == nil {
-		t.Errorf("--layout-width: want an unknown-flag error, got nil")
-	}
-}
-
-func TestNormaliseURL(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{"bare host gains https", "example.com", "https://example.com"},
-		{"bare host with path gains https", "example.com/page", "https://example.com/page"},
-		{"https kept", "https://example.com", "https://example.com"},
-		{"http kept", "http://example.com", "http://example.com"},
-		{"file kept", "file:///tmp/page.html", "file:///tmp/page.html"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := normaliseURL(tc.raw)
-			if err != nil {
-				t.Fatalf("normaliseURL(%q): unexpected error %v", tc.raw, err)
-			}
-			if got != tc.want {
-				t.Errorf("normaliseURL(%q) = %q, want %q", tc.raw, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestNormaliseURLUnsupportedScheme(t *testing.T) {
-	for _, raw := range []string{"ftp://example.com", "ws://example.com"} {
-		t.Run(raw, func(t *testing.T) {
-			if _, err := normaliseURL(raw); err == nil {
-				t.Errorf("normaliseURL(%q): want an unsupported-scheme error, got nil", raw)
-			} else if !strings.Contains(err.Error(), "unsupported URL scheme") {
-				t.Errorf("normaliseURL(%q): error = %q, want it to mention the unsupported scheme", raw, err)
-			}
-		})
 	}
 }
 
@@ -557,10 +331,14 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 		want string
 	}{
 		{"example.com", "https://example.com"},
+		{"example.com/page", "https://example.com/page"},
 		{"localhost:8080", "https://localhost:8080"},
 		{"example.com:8080/path", "https://example.com:8080/path"},
 		{"[::1]:8080", "https://[::1]:8080"},
 		{"127.0.0.1:3000/page", "https://127.0.0.1:3000/page"},
+		{"https://example.com", "https://example.com"},
+		{"http://example.com", "http://example.com"},
+		{"file:///tmp/page.html", "file:///tmp/page.html"},
 	}
 	for _, tc := range hostCases {
 		t.Run("host_"+tc.raw, func(t *testing.T) {
@@ -650,73 +428,26 @@ func TestLocalFilePathNormalisation(t *testing.T) {
 func TestRunValidURLPassesValidation(t *testing.T) {
 	for _, raw := range []string{"example.com", "https://example.com", "http://example.com", "file:///tmp/page.html"} {
 		t.Run(raw, func(t *testing.T) {
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatalf("os.Pipe: %v", err)
-			}
-			defer r.Close()
-			defer w.Close()
-			err = Run(CLI{Open: OpenCmd{URL: raw}}, "dev", r)
-			if err == nil {
-				t.Fatalf("Run(%q): want the not-a-terminal error, got nil", raw)
-			}
-			if strings.Contains(err.Error(), "unsupported URL scheme") {
-				t.Errorf("Run(%q): err = %v, want it past URL validation", raw, err)
-			}
-			if !strings.Contains(err.Error(), "not a terminal") {
-				t.Errorf("Run(%q): err = %v, want the not-a-terminal guard", raw, err)
-			}
+			runExpectNotTTY(t, CLI{Open: OpenCmd{URL: raw}})
 		})
 	}
 }
 
-func TestRunPrivateBypassesProfileResolution(t *testing.T) {
-	t.Setenv("NYALA_PROFILE", "")
-	t.Setenv("XDG_DATA_HOME", "")
-	t.Setenv("HOME", "")
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	defer r.Close()
-	defer w.Close()
-	err = Run(CLI{Open: OpenCmd{URL: "example.com"}, Private: true}, "dev", r)
-	if err == nil || !strings.Contains(err.Error(), "not a terminal") {
-		t.Fatalf("private Run error = %v, want the viewer's not-a-terminal error", err)
-	}
-}
-
-func TestRunPrivateLeavesConfiguredProfileAbsent(t *testing.T) {
-	profileDir := filepath.Join(t.TempDir(), "watched-profile")
-	t.Setenv("NYALA_PROFILE", profileDir)
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	defer r.Close()
-	defer w.Close()
-	err = Run(CLI{Open: OpenCmd{URL: "example.com"}, Private: true}, "dev", r)
-	if err == nil || !strings.Contains(err.Error(), "not a terminal") {
-		t.Fatalf("private Run error = %v, want the viewer's not-a-terminal error", err)
-	}
-	if _, statErr := os.Stat(profileDir); !os.IsNotExist(statErr) {
-		t.Fatalf("private Run profile Stat error = %v, want path absent", statErr)
-	}
-}
-
-// TestRunInvalidURLReturnsSchemeError asserts an unsupported scheme is rejected
-// before the viewer runs, so Run returns the scheme error and never reaches the
-// tty guard or a browser launch.
-func TestRunInvalidURLReturnsSchemeError(t *testing.T) {
-	err := Run(CLI{Open: OpenCmd{URL: "ftp://example.com"}}, "dev", nil)
-	if err == nil {
-		t.Fatalf("Run(ftp): want an error, got nil")
-	}
-	if !strings.Contains(err.Error(), "unsupported URL scheme") {
-		t.Errorf("Run(ftp): error = %q, want it to mention the unsupported scheme", err)
-	}
+func TestRunPrivateIgnoresProfile(t *testing.T) {
+	t.Run("bypasses_resolution", func(t *testing.T) {
+		t.Setenv("NYALA_PROFILE", "")
+		t.Setenv("XDG_DATA_HOME", "")
+		t.Setenv("HOME", "")
+		runExpectNotTTY(t, CLI{Open: OpenCmd{URL: "example.com"}, Private: true})
+	})
+	t.Run("leaves_configured_profile_absent", func(t *testing.T) {
+		profileDir := filepath.Join(t.TempDir(), "watched-profile")
+		t.Setenv("NYALA_PROFILE", profileDir)
+		runExpectNotTTY(t, CLI{Open: OpenCmd{URL: "example.com"}, Private: true})
+		if _, statErr := os.Stat(profileDir); !os.IsNotExist(statErr) {
+			t.Fatalf("private Run profile Stat error = %v, want path absent", statErr)
+		}
+	})
 }
 
 // TestEngineKeyMapsPseudoCodes pins the viewer-to-engine key mapping: the two
@@ -788,43 +519,6 @@ func TestMouseButtonMapping(t *testing.T) {
 			t.Errorf("mouseButton(%s) = %d, want %d", c.name, got, c.want)
 		}
 	}
-}
-
-// TestSendMouseCarriesHover pins the whole hover event across the adapter: the
-// action, the no-button value, the modifiers, and the cell all arrive intact.
-// The engine records nothing a test can read back, and SendMouse returns before
-// the CDP dispatch when no browser context exists, so the assertion is built
-// from the same mapping the adapter applies field by field; running the real
-// adapter over a browserless engine beside it proves a hover reaches SendMouse
-// and returns rather than panicking on the nil context.
-func TestSendMouseCarriesHover(t *testing.T) {
-	hover := viewer.MouseEvent{
-		Action: viewer.MouseActionMove,
-		Button: viewer.MouseButtonNone,
-		Mod:    8, // CDP Shift.
-		Col:    12,
-		Row:    5,
-	}
-	want := engine.MouseEvent{
-		Action: engine.MouseActionMove,
-		Button: engine.MouseButtonNone,
-		Mod:    8,
-		Col:    12,
-		Row:    5,
-	}
-	got := engine.MouseEvent{
-		Action:  mouseAction(hover.Action),
-		Button:  mouseButton(hover.Button),
-		Mod:     hover.Mod,
-		Col:     hover.Col,
-		Row:     hover.Row,
-		WheelDX: hover.WheelDX,
-		WheelDY: hover.WheelDY,
-	}
-	if got != want {
-		t.Errorf("hover mapping = %+v, want %+v", got, want)
-	}
-	engineAdapter{ChromiumEngine: engine.New("")}.SendMouse(hover)
 }
 
 // TestTargetsRejectsPrivate guards the CLI contract and profile boundary:

@@ -19,10 +19,7 @@ run url="https://wimpys.world" *flags: build
     shift
 
     flags=()
-    browser=""
-    raw_flags=("$@")
-    for ((i = 0; i < ${#raw_flags[@]}; i++)); do
-        arg="${raw_flags[$i]}"
+    for arg in "$@"; do
         case "$arg" in
             capture=*|scroll=*|settle=*|frames=*)
                 printf '%s\n' "just run: obsolete recording argument '$arg' is not supported; use just diagnostics" >&2
@@ -33,17 +30,6 @@ run url="https://wimpys.world" *flags: build
                 ;;
             cell=*)
                 cell="${arg#cell=}"
-                ;;
-            --browser=*)
-                browser="${arg#--browser=}"
-                ;;
-            --browser)
-                if ((i + 1 >= ${#raw_flags[@]})); then
-                    flags+=("$arg")
-                else
-                    i=$((i + 1))
-                    browser="${raw_flags[$i]}"
-                fi
                 ;;
             *)
                 flags+=("$arg")
@@ -58,10 +44,6 @@ run url="https://wimpys.world" *flags: build
         printf '%s\n' 'FENCE_SANDBOX=1 detected, setting FENCE_DEBUG_CHROMIUM_NO_SANDBOX=1 for this run.' >&2
     fi
 
-    if [ -n "$browser" ]; then
-        flags+=("--browser" "$browser")
-    fi
-
     args=()
     args+=("$url")
     if [ -n "$backend" ]; then
@@ -70,15 +52,11 @@ run url="https://wimpys.world" *flags: build
     args+=("${flags[@]}")
 
     cmd=(./nyala "${args[@]}")
-    env_pairs=()
     # cell overrides the terminal cell pixel size (NYALA_CELL_PX="WxH"). It is a
     # diagnostic and harness knob, so a headless
     # pty run can pin a real terminal's cell size to reproduce device quantisation.
     if [ -n "$cell" ]; then
-        env_pairs+=("NYALA_CELL_PX=$cell")
-    fi
-    if [ ${#env_pairs[@]} -gt 0 ]; then
-        cmd=(env "${env_pairs[@]}" "${cmd[@]}")
+        cmd=(env "NYALA_CELL_PX=$cell" "${cmd[@]}")
     fi
 
     if [ -t 0 ] && [ -t 1 ]; then
@@ -133,7 +111,7 @@ debug-run url="https://wimpys.world" *flags:
 # Interactive tty only: the meter measures the on-screen render, so a headless run
 # has nothing to draw. Quit nyala to end the run and print the summary.
 [positional-arguments]
-fps url="https://wimpys.world" *flags: build
+fps url="https://wimpys.world" *flags:
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -190,19 +168,7 @@ diagnostics:
         printf '\n== Sixel protocol interop ==\nSKIP: sixel2png not found\n' >&2
         fail=1
     fi
-    profile_dir=""
-    if ! profile_dir="$(mktemp -d)" || [ -z "$profile_dir" ] || [ ! -d "$profile_dir" ]; then
-        printf '%s\n' 'just diagnostics: could not create a disposable Chromium profile' >&2
-        exit 1
-    fi
-    readonly profile_dir
-    cleanup_profile() {
-        if [ -n "${profile_dir:-}" ] && [ -d "$profile_dir" ]; then
-            rm -rf -- "$profile_dir"
-        fi
-    }
-    trap cleanup_profile EXIT
-    run_leg 'CDP-fed correctness' env NYALA_PROFILE="$profile_dir" FENCE_DEBUG_CHROMIUM_NO_SANDBOX="${FENCE_SANDBOX:-0}" go test -count=1 -tags cdpinterop ./internal/viewer/ -run '^TestCDP'
+    run_leg 'CDP-fed correctness' {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} cdp-interop
     exit "$fail"
 
 # Run the synthetic Block terminal protocol gate
@@ -247,7 +213,7 @@ update-golden:
 
 # Regenerate overlay artefacts for visual inspection
 overlay:
-    @go test -count=1 -tags diagnostics ./internal/harness/ -run '^TestOverlayArtefacts$'
+    @OVERLAY_ARTEFACTS=1 go test -count=1 -tags diagnostics ./internal/harness/ -run '^TestOverlayMatcherRoundTrip$'
 
 # Print the KMSCON quadrant test card to the TTY (owner-verified, off CI)
 kmscon-testcard:

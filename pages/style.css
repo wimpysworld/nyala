@@ -318,9 +318,6 @@ nav a:hover {
   -webkit-mask: var(--icon) center / contain no-repeat;
   mask: var(--icon) center / contain no-repeat;
 }
-.octicon[hidden] {
-  display: none;
-}
 .github-icon {
   --icon: url("https://cdn.jsdelivr.net/npm/@primer/octicons@19.36.0/build/svg/mark-github-24.svg");
 }
@@ -544,7 +541,6 @@ h3 {
       0 24px 48px -20px rgba(0, 0, 0, 0.72);
   }
 }
-.hero-shot img,
 .hero-shot video {
   display: block;
   width: 100%;
@@ -611,9 +607,6 @@ h3 {
 }
 
 /* Rendering showcase */
-.rendering {
-  margin-bottom: 0;
-}
 .backend-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -795,9 +788,6 @@ h3 {
 }
 
 /* Workflow and keyboard shortcuts */
-.workflow {
-  margin-bottom: 0;
-}
 .steps {
   display: grid;
   grid-template-columns: 1fr;
@@ -924,9 +914,6 @@ h3 {
 }
 
 /* Install */
-.install {
-  margin-bottom: 0;
-}
 .install-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

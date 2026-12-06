@@ -256,7 +256,7 @@ jobs:
           run_leg 'browser-free quality' \
             go test -count=1 -tags diagnostics ./internal/harness/
           run_leg 'Block protocol interop' \
-            go test -count=1 -tags blockinterop ./internal/viewer/ -run '^TestBlockTerminalRoundTrip$'
+            go test -count=1 -tags blockinterop ./internal/viewer/ -run '^TestBlockTerminalRoundTrip'
           run_leg 'Kitty protocol interop' \
             go test -count=1 -tags kittyinterop ./internal/viewer/ -run '^TestKittyTerminalRoundTrip$'
           run_leg 'iTerm2 protocol interop' \
@@ -369,7 +369,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      id-token: write
       packages: write
     steps:
       - uses: actions/checkout@v7
@@ -389,11 +388,6 @@ jobs:
           retry_on: error
           command: |
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v23
-      - name: Enable FlakeHub Cache
-        uses: DeterminateSystems/flakehub-cache-action@v3.24.3
-        continue-on-error: true
       - name: Run GoReleaser snapshot
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
@@ -433,11 +427,6 @@ jobs:
           retry_on: error
           command: |
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v23
-      - name: Enable FlakeHub Cache
-        uses: DeterminateSystems/flakehub-cache-action@v3.24.3
-        continue-on-error: true
       - name: Install cosign
         uses: sigstore/cosign-installer@v4.1.4
       - name: Run GoReleaser
