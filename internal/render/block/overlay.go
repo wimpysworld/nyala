@@ -38,13 +38,6 @@ func applyOverlay(g *Grid, f render.Frame, scheme Scheme) {
 	applyOverlayFrom(g, f, scheme, rgbaPixelSource{img: img})
 }
 
-// applyOverlayYCbCr folds the overlay against direct native-YCbCr samples. The
-// sampler returns the same sub-cell colours as a materialised intermediate RGBA
-// image, so overlay background and boundary recomposition stay byte-identical.
-func applyOverlayYCbCr(g *Grid, f render.Frame, scheme Scheme, src *ycbcrSampler) {
-	applyOverlayFrom(g, f, scheme, src)
-}
-
 type pixelSource interface {
 	pixelAt(x, y int) (r, g, b uint8)
 }
@@ -90,7 +83,7 @@ func applyOverlayFrom(g *Grid, f render.Frame, scheme Scheme, src pixelSource) {
 		if row < 0 || row >= g.Rows {
 			continue
 		}
-		cellCSSW := runCellCSSWidth(run)
+		cellCSSW := max(run.CellW, 0)
 		// One sanitised hyperlink per run, shared by pointer across the run's
 		// cells; nil when the run carries no link or the pair is unsafe.
 		link := SanitiseHyperlink(run.LinkID, run.Href)
@@ -204,19 +197,6 @@ func recomposeBoundaryCellsFrom(g *Grid, src pixelSource, run render.GlyphRun, s
 	}
 }
 
-// runCellCSSWidth is the CSS-pixel width of one grid cell the run was snapped
-// with. The engine carries this exact value on run.CellW; the render seam does
-// not recompute it, because run.W is the untrimmed box width while run.Text is
-// trimmed and grid-clipped, so W / display-cells would inflate the width. A zero
-// or negative CellW is unknown and returns 0, driving cellBGAverageFrom and the
-// boundary recompose back onto the whole-cell average identity.
-func runCellCSSWidth(run render.GlyphRun) float64 {
-	if run.CellW <= 0 {
-		return 0
-	}
-	return run.CellW
-}
-
 // claimed reports whether an earlier overlay run already owns cell c: it carries
 // an overlay grapheme (Text) or is the Wide trailing cell of a width-2 glyph.
 // A claimed cell is never overwritten under the first-writer-wins rule.
@@ -246,7 +226,7 @@ func cellBGAverageFrom(src pixelSource, col, row int, scheme Scheme, run render.
 	if scheme == SchemeSextant {
 		pxW, pxH = sextCellPxW, sextCellPxH
 	}
-	covered := coveredColumns(run, off, cellCSSW, pxW)
+	covered := coveredColumnsAt(run, run.Col+off, cellCSSW, pxW)
 	x0 := col * pxW
 	y0 := row * pxH
 	return averageUncoveredFrom(src, x0, y0, pxW, pxH, covered)
@@ -283,26 +263,11 @@ func averageUncoveredFrom(src pixelSource, x0, y0, pxW, pxH int, covered uint) c
 	}
 }
 
-// coveredColumns returns a pxW-bit mask of the source columns the run's box
-// covers within cell (run.Col + off). A zero mask (cellCSSW <= 0, or the box
-// covers no whole source column) leaves the whole-cell average intact, so a run
-// without geometry reproduces the geometry-free result. The cell is anchored at
-// its snapped grid position: its page CSS span is
-// [(run.Col + off) * cellCSSW, +cellCSSW), compared against the box's own span
-// [run.X, run.X+run.W). Because the box left edge (run.X) need not equal the
-// snapped cell edge, a positive residue (box left of the snapped cells) leaves
-// the leading cell's left sub-column genuinely uncovered. A source column dx
-// counts as covered only when its whole width lies inside the box, so the mask
-// never removes a column the box only partly overlaps.
-func coveredColumns(run render.GlyphRun, off int, cellCSSW float64, pxW int) uint {
-	return coveredColumnsAt(run, run.Col+off, cellCSSW, pxW)
-}
-
-// coveredColumnsAt is the general form of coveredColumns: it masks the source
-// columns the run's box covers within the grid column gridCol, anchored at that
-// column's snapped page position gridCol*cellCSSW. coveredColumns passes the
-// run's own cell (run.Col + off); the boundary recompose passes a neighbour
-// column the run never wrote.
+// coveredColumnsAt returns a pxW-bit mask of the source columns the run's box
+// covers within gridCol, anchored at gridCol*cellCSSW. A zero mask (cellCSSW <= 0,
+// or the box covers no whole source column) leaves the whole-cell average intact.
+// A source column counts as covered only when its whole width lies inside
+// [run.X, run.X+run.W), so a partial overlap is never excluded.
 func coveredColumnsAt(run render.GlyphRun, gridCol int, cellCSSW float64, pxW int) uint {
 	if cellCSSW <= 0 {
 		return 0

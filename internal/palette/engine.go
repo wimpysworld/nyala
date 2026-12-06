@@ -42,9 +42,6 @@ const (
 // palette state. The engine records the completed re-fit regardless of this
 // result.
 type RefitResult struct {
-	// PriorValid reports whether the engine held a valid state before the
-	// re-fit.
-	PriorValid bool
 	// LengthEqual reports whether the active palette length equals the prior
 	// valid length.
 	LengthEqual bool
@@ -207,7 +204,6 @@ func (e *Engine) Requantise(bounds image.Rectangle, sample *image.RGBA, maxColou
 
 func comparePaletteRefit(priorValid bool, previous, current color.Palette) RefitResult {
 	result := RefitResult{
-		PriorValid:  priorValid,
 		LengthEqual: priorValid && len(current) == len(previous),
 	}
 	result.PaletteEqual = result.LengthEqual

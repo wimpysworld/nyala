@@ -11,6 +11,12 @@ import (
 	"github.com/wimpysworld/nyala/internal/rowband"
 )
 
+func newYCbCrSampler(src *image.YCbCr, dstW, dstH int) ycbcrSampler {
+	var s ycbcrSampler
+	s.prepare(src, dstW, dstH)
+	return s
+}
+
 func patternedYCbCr(rect image.Rectangle, ratio image.YCbCrSubsampleRatio) *image.YCbCr {
 	src := image.NewYCbCr(rect, ratio)
 	for y := rect.Min.Y; y < rect.Max.Y; y++ {
@@ -135,7 +141,9 @@ func TestComposeYCbCrMatchesIntermediateRGBA(t *testing.T) {
 					dw, dh := br.ycbcrSampleSize()
 					frame := render.Frame{Img: src, Text: ycbcrTestRuns()}
 					want := br.Compose(render.Frame{Img: referenceYCbCrAverage(src, dw, dh), Text: frame.Text})
-					got := br.ComposeYCbCr(frame)
+					pc := NewParallelCompose()
+					var got Grid
+					pc.ComposeYCbCrInto(&br, &got, frame, nil)
 					if !reflect.DeepEqual(got, want) {
 						t.Fatalf("direct YCbCr grid differs from intermediate RGBA reference\n got: %#v\nwant: %#v", got, want)
 					}
@@ -306,13 +314,14 @@ func TestParallelComposeYCbCrMatchesIntermediateRGBA(t *testing.T) {
 	src := patternedYCbCr(image.Rect(0, 0, 319, 271), image.YCbCrSubsampleRatio420)
 	frame := render.Frame{Img: src, Text: ycbcrTestRuns()}
 	want := br.Compose(render.Frame{Img: referenceYCbCrAverage(src, dw, dh), Text: frame.Text})
-	serial := br.ComposeYCbCr(frame)
+	pc := NewParallelCompose()
+	var serial Grid
+	pc.ComposeYCbCrInto(&br, &serial, frame, nil)
 	if !reflect.DeepEqual(serial, want) {
 		t.Fatal("serial direct YCbCr grid differs from intermediate RGBA reference")
 	}
 	pool := rowband.NewSized(4)
 	defer pool.Close()
-	pc := NewParallelCompose()
 	var got Grid
 	for range 3 {
 		pc.ComposeYCbCrInto(&br, &got, frame, pool)
@@ -390,7 +399,10 @@ func TestComposeYCbCrNonYCbCrFallback(t *testing.T) {
 		img.Pix[i] = uint8(i)
 	}
 	f := render.Frame{Img: img}
-	if got, want := br.ComposeYCbCr(f), br.Compose(f); !reflect.DeepEqual(got, want) {
+	pc := NewParallelCompose()
+	var got Grid
+	pc.ComposeYCbCrInto(&br, &got, f, nil)
+	if want := br.Compose(f); !reflect.DeepEqual(got, want) {
 		t.Fatalf("non-YCbCr fallback differs: got %#v, want %#v", got, want)
 	}
 }

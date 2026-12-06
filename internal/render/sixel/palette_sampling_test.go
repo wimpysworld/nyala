@@ -12,10 +12,7 @@ import (
 	paletteengine "github.com/wimpysworld/nyala/internal/palette"
 )
 
-const (
-	rareColourJNDReference = 2.3
-	rareColourContrastMin  = 3.0
-)
+const rareColourContrastMin = 3.0
 
 var rareColourBackground = color.RGBA{R: 24, G: 28, B: 36, A: 0xff}
 
@@ -29,17 +26,14 @@ type rareColourFeature struct {
 
 // TestSamplePalette64KRareColours pins the accepted quality trade-off for the
 // smaller production sample. A feature merging with its background, losing
-// structure, dimensions or opacity, failing either decoder, or changing between
+// structure, dimensions or opacity, failing decoding, or changing between
 // identical runs rejects the policy. WCAG's 3:1 non-text graphical-object
-// threshold defines visibility. CIEDE2000 uses 2.3 as the common just-noticeable
-// reference; threshold crossings and colour-category changes are recorded, but
-// do not reject features that remain visible and structurally intact.
+// threshold defines visibility.
 func TestSamplePalette64KRareColours(t *testing.T) {
 	for _, size := range paletteBenchSizes {
 		t.Run(fmt.Sprintf("%dx%d", size.w, size.h), func(t *testing.T) {
 			stride := paletteSampleStep(size.w, size.h, 1<<16)
 			src, features := rareColourFixture(t, size, stride)
-			currentPayload := encodePaletteBudget(t, src, 1<<18)
 			candidatePayload := encodePaletteBudget(t, src, 1<<16)
 			var production bytes.Buffer
 			if err := newOpaqueEncoder(&production).encode(src); err != nil {
@@ -53,21 +47,12 @@ func TestSamplePalette64KRareColours(t *testing.T) {
 				t.Fatal("64K payload is not deterministic")
 			}
 
-			current := validatePalettePayload(t, currentPayload, src.Bounds())
 			candidate := validatePalettePayload(t, candidatePayload, src.Bounds())
 			assertOpaque(t, src)
-			assertOpaque(t, current)
 			assertOpaque(t, candidate)
 
-			currentBG := current.RGBAAt(4, 4)
 			candidateBG := candidate.RGBAAt(4, 4)
-			var maxIncrease, maxChange float64
-			var jndIncreases, jndChanges int
-			var categoryChanges []string
-			var maxIncreaseFeature, maxChangeFeature string
 			for _, feature := range features {
-				sourceColour := averageFeatureColour(src, feature.points)
-				currentColour := averageFeatureColour(current, feature.points)
 				candidateColour := averageFeatureColour(candidate, feature.points)
 				contrast := metrics.WCAGContrast(
 					candidateColour.R, candidateColour.G, candidateColour.B,
@@ -76,44 +61,7 @@ func TestSamplePalette64KRareColours(t *testing.T) {
 				if contrast < rareColourContrastMin {
 					t.Errorf("%s contrast %.3f < %.1f", featureLabel(feature), contrast, rareColourContrastMin)
 				}
-				if rareColourCategory(sourceColour) != rareColourCategory(candidateColour) {
-					categoryChanges = append(categoryChanges, fmt.Sprintf("%s category %s changed to %s",
-						featureLabel(feature), rareColourCategory(sourceColour), rareColourCategory(candidateColour)))
-				}
-				currentError := metrics.DeltaE2000(
-					sourceColour.R, sourceColour.G, sourceColour.B,
-					currentColour.R, currentColour.G, currentColour.B,
-				)
-				candidateError := metrics.DeltaE2000(
-					sourceColour.R, sourceColour.G, sourceColour.B,
-					candidateColour.R, candidateColour.G, candidateColour.B,
-				)
-				increase := candidateError - currentError
-				if increase > maxIncrease {
-					maxIncrease, maxIncreaseFeature = increase, featureLabel(feature)
-				}
-				if increase >= rareColourJNDReference {
-					jndIncreases++
-				}
-				change := metrics.DeltaE2000(
-					currentColour.R, currentColour.G, currentColour.B,
-					candidateColour.R, candidateColour.G, candidateColour.B,
-				)
-				if change > maxChange {
-					maxChange, maxChangeFeature = change, featureLabel(feature)
-				}
-				if change >= rareColourJNDReference {
-					jndChanges++
-				}
 			}
-			firstCategoryChange := "none"
-			if len(categoryChanges) > 0 {
-				firstCategoryChange = categoryChanges[0]
-			}
-			t.Logf("stride=%d features=%d category-changes=%d first-category-change=%q max-error-increase=%.3f (%s) max-output-change=%.3f (%s) jnd-increases=%d jnd-changes=%d payload-current=%d payload-64k=%d background-change=%.3f",
-				stride, len(features), len(categoryChanges), firstCategoryChange, maxIncrease, maxIncreaseFeature, maxChange, maxChangeFeature,
-				jndIncreases, jndChanges, len(currentPayload), len(candidatePayload),
-				metrics.DeltaE2000(currentBG.R, currentBG.G, currentBG.B, candidateBG.R, candidateBG.G, candidateBG.B))
 		})
 	}
 }
@@ -162,9 +110,11 @@ func TestOpaquePaletteFallbackReuseMatchesFreshMapping(t *testing.T) {
 		t.Fatal("fallback fixture did not exceed the exact palette limit")
 	}
 
-	palette := paletteengine.SamplePalette(src, paletteColours)
-	fresh := image.NewPaletted(src.Bounds(), palette)
-	mapPaletted(fresh, src, paletteengine.NewLUT(palette))
+	var engine paletteengine.Engine
+	sample := engine.Sample(src)
+	engine.Requantise(src.Bounds(), sample, paletteColours)
+	fresh := image.NewPaletted(src.Bounds(), engine.Palette)
+	mapPaletted(fresh, src, engine.LUT)
 	var want, got bytes.Buffer
 	if err := newOpaqueEncoder(&want).encode(fresh); err != nil {
 		t.Fatal(err)
@@ -183,7 +133,7 @@ func encodePaletteBudget(t *testing.T, src *image.RGBA, budget int) []byte {
 	if !exact {
 		palette := samplePaletteBudget(src, budget)
 		paletted.Palette = palette
-		mapPaletted(paletted, src, paletteengine.NewLUT(palette))
+		mapPaletted(paletted, src, paletteengine.BuildLUT(nil, palette, 0))
 	}
 	var out bytes.Buffer
 	if err := newOpaqueEncoder(&out).encode(paletted); err != nil {
@@ -349,26 +299,4 @@ func averageFeatureColour(img *image.RGBA, points []image.Point) color.RGBA {
 
 func featureLabel(feature rareColourFeature) string {
 	return fmt.Sprintf("%s phase=(%d,%d)", feature.name, feature.phaseX, feature.phaseY)
-}
-
-func rareColourCategory(c color.RGBA) string {
-	anchors := []struct {
-		name   string
-		colour color.RGBA
-	}{
-		{name: "red", colour: color.RGBA{R: 0xff, G: 0x50, B: 0x50, A: 0xff}},
-		{name: "yellow", colour: color.RGBA{R: 0xff, G: 0xe0, B: 0x50, A: 0xff}},
-		{name: "green", colour: color.RGBA{R: 0x60, G: 0xe0, B: 0x70, A: 0xff}},
-		{name: "cyan", colour: color.RGBA{R: 0x50, G: 0xe0, B: 0xe0, A: 0xff}},
-		{name: "blue", colour: color.RGBA{R: 0x60, G: 0x70, B: 0xff, A: 0xff}},
-		{name: "magenta", colour: color.RGBA{R: 0xe0, G: 0x60, B: 0xe0, A: 0xff}},
-	}
-	bestName, bestDistance := "", math.MaxFloat64
-	for _, anchor := range anchors {
-		distance := metrics.DeltaE2000(c.R, c.G, c.B, anchor.colour.R, anchor.colour.G, anchor.colour.B)
-		if distance < bestDistance {
-			bestName, bestDistance = anchor.name, distance
-		}
-	}
-	return bestName
 }

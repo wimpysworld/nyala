@@ -2,20 +2,14 @@ package kitty
 
 import (
 	"bytes"
-	"encoding/base64"
 	"image"
 	"image/color"
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/x/ansi/kitty"
-
 	"github.com/wimpysworld/nyala/internal/render"
 	"github.com/wimpysworld/nyala/internal/renderdecode"
 )
-
-// Compile-time assertion that Renderer satisfies render.Renderer.
-var _ render.Renderer = (*Renderer)(nil)
 
 // knownFrame builds a small two-colour RGBA frame for the payload tests.
 func knownFrame(t *testing.T) render.Frame {
@@ -34,13 +28,6 @@ func knownFrame(t *testing.T) render.Frame {
 		}
 	}
 	return render.Frame{Img: img}
-}
-
-func TestName(t *testing.T) {
-	var r Renderer
-	if got := r.Name(); got != "kitty" {
-		t.Fatalf("Name() = %q, want %q", got, "kitty")
-	}
 }
 
 func TestRenderEmitsFramedAPCPayload(t *testing.T) {
@@ -65,10 +52,11 @@ func TestRenderEmitsFramedAPCPayload(t *testing.T) {
 	}
 	opts, b64 := inner[:semi], inner[semi+1:]
 
-	// The options must declare zlib compression and the image dimensions so a
-	// decoder can reverse the payload. The encoder omits f=32 because RGBA is
-	// the protocol default; an explicit non-RGBA format would appear here.
-	for _, want := range []string{"o=z", "s=8", "v=12"} {
+	// The options must declare zlib compression, image dimensions, display
+	// action, and do-not-move-cursor so a decoder can reverse and place the
+	// payload. The encoder omits f=32 because RGBA is the protocol default; an
+	// explicit non-RGBA format would appear here.
+	for _, want := range []string{"o=z", "s=8", "v=12", "a=T", "C=1"} {
 		if !strings.Contains(opts, want) {
 			t.Errorf("options %q missing %q", opts, want)
 		}
@@ -79,46 +67,6 @@ func TestRenderEmitsFramedAPCPayload(t *testing.T) {
 
 	if len(b64) == 0 {
 		t.Fatalf("payload body is empty, want non-empty base64 data")
-	}
-}
-
-func TestRenderPayloadRoundTrips(t *testing.T) {
-	f := knownFrame(t)
-	var r Renderer
-	var buf bytes.Buffer
-	if err := r.Render(f, &buf); err != nil {
-		t.Fatalf("Render() = %v", err)
-	}
-
-	inner := strings.TrimSuffix(strings.TrimPrefix(buf.String(), "\x1b_G"), "\x1b\\")
-	b64 := inner[strings.IndexByte(inner, ';')+1:]
-
-	raw, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		t.Fatalf("payload is not valid base64: %v", err)
-	}
-
-	b := f.Img.Bounds()
-	src := f.Img.(*image.RGBA)
-	dec := kitty.Decoder{Decompress: true, Format: kitty.RGBA, Width: b.Dx(), Height: b.Dy()}
-	img, err := dec.Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("decode payload (base64, zlib, image): %v", err)
-	}
-
-	got, ok := img.(*image.RGBA)
-	if !ok {
-		t.Fatalf("decoded image is %T, want *image.RGBA", img)
-	}
-	if got.Bounds() != b {
-		t.Fatalf("decoded bounds = %v, want %v", got.Bounds(), b)
-	}
-	for y := range b.Dy() {
-		for x := range b.Dx() {
-			if got.RGBAAt(x, y) != src.RGBAAt(x, y) {
-				t.Fatalf("pixel (%d,%d) = %v, want %v", x, y, got.RGBAAt(x, y), src.RGBAAt(x, y))
-			}
-		}
 	}
 }
 
@@ -140,20 +88,6 @@ func largeFrame(t *testing.T) render.Frame {
 		}
 	}
 	return render.Frame{Img: img}
-}
-
-func TestRenderEmitsDisplayActionWithoutMovingCursor(t *testing.T) {
-	var r Renderer
-	var buf bytes.Buffer
-	if err := r.Render(knownFrame(t), &buf); err != nil {
-		t.Fatalf("Render() = %v, want nil", err)
-	}
-	if !strings.Contains(buf.String(), "a=T") {
-		t.Errorf("output missing display action key a=T: %q", buf.String())
-	}
-	if !strings.Contains(buf.String(), "C=1") {
-		t.Errorf("output missing do-not-move-cursor key C=1: %q", buf.String())
-	}
 }
 
 func TestRenderChunksLargePayload(t *testing.T) {

@@ -3,8 +3,6 @@ package block
 import (
 	"image"
 	"image/color"
-
-	"github.com/wimpysworld/nyala/internal/render"
 )
 
 // ycbcrSampler maps the decoder's full-size native YCbCr planes onto the
@@ -44,12 +42,6 @@ type chromaSpan420 struct {
 	groups      int
 	firstWeight uint64
 	lastWeight  uint64
-}
-
-func newYCbCrSampler(src *image.YCbCr, dstW, dstH int) ycbcrSampler {
-	var s ycbcrSampler
-	s.prepare(src, dstW, dstH)
-	return s
 }
 
 // prepare maps every destination sample and source plane coordinate once. The
@@ -325,38 +317,6 @@ func (br *Renderer) ycbcrSampleSize() (width, height int) {
 	default:
 		return br.Cols * cellPxW, br.Rows * cellPxH
 	}
-}
-
-// ComposeYCbCr composites a full-size native YCbCr frame directly onto a fresh
-// grid. It averages source regions into final sub-cell colours and never creates
-// an intermediate downsampled RGBA image. A non-YCbCr frame uses Compose.
-func (br *Renderer) ComposeYCbCr(f render.Frame) Grid {
-	src, ok := f.Img.(*image.YCbCr)
-	if !ok {
-		return br.Compose(f)
-	}
-	var g Grid
-	reuseGrid(&g, br.Cols, br.Rows)
-	width, height := br.ycbcrSampleSize()
-	sampler := newYCbCrSampler(src, width, height)
-	br.composeYCbCrRows(&g, &sampler, 0, g.Rows)
-	applyOverlayYCbCr(&g, f, br.Scheme, &sampler)
-	return g
-}
-
-// ComposeYCbCrInto is the allocation-reusing twin of ComposeYCbCr. It writes
-// directly into dst and returns it. A non-YCbCr frame uses ComposeInto.
-func (br *Renderer) ComposeYCbCrInto(dst *Grid, f render.Frame) *Grid {
-	src, ok := f.Img.(*image.YCbCr)
-	if !ok {
-		return br.ComposeInto(dst, f)
-	}
-	reuseGrid(dst, br.Cols, br.Rows)
-	width, height := br.ycbcrSampleSize()
-	sampler := newYCbCrSampler(src, width, height)
-	br.composeYCbCrRows(dst, &sampler, 0, dst.Rows)
-	applyOverlayYCbCr(dst, f, br.Scheme, &sampler)
-	return dst
 }
 
 func (br *Renderer) composeYCbCrRows(g *Grid, src *ycbcrSampler, row0, row1 int) {

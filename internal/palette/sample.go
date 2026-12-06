@@ -1,33 +1,6 @@
 package palette
 
-import (
-	"image"
-	"image/color"
-
-	"github.com/soniakeys/quant/median"
-)
-
-// SamplePalette quantises a fresh palette of at most maxColours entries from
-// the frame, allocating both the palette and any downsample scratch it needs.
-// It retains nothing; SamplePaletteInto is the allocation-free form.
-func SamplePalette(rgba *image.RGBA, maxColours int) color.Palette {
-	palette, _ := SamplePaletteInto(rgba, maxColours, nil, nil)
-	return palette
-}
-
-// SamplePaletteInto quantises a fresh palette of at most maxColours entries
-// into dst and returns it with the (possibly reallocated) downsample scratch.
-func SamplePaletteInto(rgba *image.RGBA, maxColours int, dst color.Palette, sample *image.RGBA) (color.Palette, *image.RGBA) {
-	// The quantiser reads cap, not a count argument, so the capacity must equal
-	// the limit rather than merely reach it. A wider destination would otherwise
-	// quantise to its own capacity and return more than maxColours entries. This
-	// is the rule Engine.Requantise applies to the retained palette.
-	if cap(dst) != maxColours {
-		dst = make(color.Palette, 0, maxColours)
-	}
-	src, sample := SampleInto(rgba, sample)
-	return median.Quantizer(0).Quantize(dst[:0], src), sample
-}
+import "image"
 
 // Sample builds this frame's palette sample and retains the downsample
 // scratch. The sample feeds both the drift test and re-quantisation, so it is

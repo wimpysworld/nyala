@@ -553,9 +553,9 @@ func TestPublishPaletteRefitWritesEveryNonExactResult(t *testing.T) {
 	want := palette.AppendOSC4(nil, colours, palette.BudgetBase)
 	lut := make([]uint8, 1<<15)
 	cases := map[string]palette.RefitResult{
-		"palette": {PriorValid: true, LengthEqual: true, LUTEqual: true, ChangedEntries: 1},
-		"length":  {PriorValid: true, ChangedEntries: 1},
-		"LUT":     {PriorValid: true, LengthEqual: true, PaletteEqual: true},
+		"palette": {LengthEqual: true, LUTEqual: true, ChangedEntries: 1},
+		"length":  {ChangedEntries: 1},
+		"LUT":     {LengthEqual: true, PaletteEqual: true},
 	}
 	for name, result := range cases {
 		t.Run(name, func(t *testing.T) {

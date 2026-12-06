@@ -158,7 +158,6 @@ func (e *LumaEngine) Requantise(bounds image.Rectangle, sample *image.RGBA) Refi
 
 func compareLumaRefit(priorValid bool, previous, current []uint8) RefitResult {
 	result := RefitResult{
-		PriorValid:  priorValid,
 		LengthEqual: priorValid && len(current) == len(previous),
 	}
 	result.PaletteEqual = result.LengthEqual

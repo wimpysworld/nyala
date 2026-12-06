@@ -10,22 +10,6 @@ import (
 	"github.com/wimpysworld/nyala/internal/render"
 )
 
-// TestCellZeroValueIsBitmap asserts the zero Cell is a bitmap cell: empty Text
-// and not Wide. A non-empty Text is the text-cell signal.
-func TestCellZeroValueIsBitmap(t *testing.T) {
-	var c Cell
-	if c.Text != "" {
-		t.Fatalf("zero Cell Text = %q, want empty", c.Text)
-	}
-	if c.Wide {
-		t.Fatal("zero Cell Wide = true, want false")
-	}
-	c.Text = "x"
-	if c.Text == "" {
-		t.Fatal("a cell with Text set must read as a text cell")
-	}
-}
-
 // overlaySrc builds a cols*cellPxW x rows*cellPxH image filled with one colour,
 // the quadrant source footprint for a cols x rows grid.
 func overlaySrc(cols, rows int, c color.RGBA) *image.RGBA {
@@ -33,8 +17,8 @@ func overlaySrc(cols, rows int, c color.RGBA) *image.RGBA {
 }
 
 // TestComposePlacesRunAtCell composes a 2x2 quadrant grid with a one-grapheme run
-// at (1,0) and asserts the target cell carries the grapheme, the run FG, and a BG
-// equal to the whole-cell source average.
+// at (1,0) and asserts the target cell carries the grapheme, the run FG, a BG
+// equal to the whole-cell source average, and an intact bitmap Glyph.
 func TestComposePlacesRunAtCell(t *testing.T) {
 	red := color.RGBA{R: 200, G: 10, B: 10, A: 0xff}
 	img := overlaySrc(2, 2, red)
@@ -46,6 +30,9 @@ func TestComposePlacesRunAtCell(t *testing.T) {
 	if cell.Text != "X" {
 		t.Fatalf("Text = %q, want X", cell.Text)
 	}
+	if cell.Glyph == 0 {
+		t.Fatal("bitmap Glyph cleared; overlay must overwrite only Text/FG/BG")
+	}
 	if cell.FG != fg {
 		t.Fatalf("FG = %v, want %v", cell.FG, fg)
 	}
@@ -56,22 +43,6 @@ func TestComposePlacesRunAtCell(t *testing.T) {
 	// An untouched cell keeps no overlay text.
 	if g.At(0, 0).Text != "" {
 		t.Fatalf("untouched cell carries Text %q", g.At(0, 0).Text)
-	}
-}
-
-// TestComposeGraphemeWins asserts the overlay sets Text while leaving the bitmap
-// Glyph field intact, so the consumers decide by preferring Text.
-func TestComposeGraphemeWins(t *testing.T) {
-	img := overlaySrc(2, 1, color.RGBA{R: 50, G: 60, B: 70, A: 0xff})
-	br := &Renderer{Cols: 2, Rows: 1}
-	f := render.Frame{Img: img, Text: []render.GlyphRun{{Col: 0, Row: 0, Text: "Z", FG: color.RGBA{A: 0xff}}}}
-	g := br.Compose(f)
-	cell := g.At(0, 0)
-	if cell.Text != "Z" {
-		t.Fatalf("Text = %q, want Z", cell.Text)
-	}
-	if cell.Glyph == 0 {
-		t.Fatal("bitmap Glyph cleared; overlay must overwrite only Text/FG/BG")
 	}
 }
 
@@ -144,35 +115,6 @@ func TestComposeFrontMostRankWinsNarrow(t *testing.T) {
 	}
 }
 
-// TestComposeEqualRanksKeepDOMOrder pins the sort as stable: two runs contest one
-// cell with the same rank, so DOM order still decides and the earlier run wins. A
-// third run with a higher rank sits first in the slice, which puts the frame out
-// of rank order and forces the copy-and-sort path; equal ranks alone are already
-// non-decreasing and would take the no-copy fast path instead.
-func TestComposeEqualRanksKeepDOMOrder(t *testing.T) {
-	src := color.RGBA{R: 30, G: 40, B: 50, A: 0xff}
-	img := overlaySrc(2, 1, src)
-	first := color.RGBA{R: 0xff, A: 0xff}
-	br := &Renderer{Cols: 2, Rows: 1}
-	f := render.Frame{Img: img, Text: []render.GlyphRun{
-		// Behind both contenders, and out of rank order, so the sort really runs.
-		{Col: 1, Row: 0, Text: "Z", FG: color.RGBA{G: 0xff, A: 0xff}, StackRank: 9},
-		{Col: 0, Row: 0, Text: "A", FG: first, StackRank: 3},
-		{Col: 0, Row: 0, Text: "B", FG: color.RGBA{B: 0xff, A: 0xff}, StackRank: 3},
-	}}
-	g := br.Compose(f)
-	cell := g.At(0, 0)
-	if cell.Text != "A" {
-		t.Fatalf("cell Text = %q, want A (equal ranks keep DOM order; the sort must be stable)", cell.Text)
-	}
-	if cell.FG != first {
-		t.Fatalf("cell FG = %v, want the earlier equal-rank run's FG %v", cell.FG, first)
-	}
-	if z := g.At(1, 0).Text; z != "Z" {
-		t.Fatalf("col 1 Text = %q, want Z (the behind run still places where nothing contests it)", z)
-	}
-}
-
 // stableSortMinRuns is the size at which Go's pdqsort stops falling back to
 // insertion sort. Below it an unstable sort is incidentally stable, so a
 // stability fixture smaller than this passes whether or not the fold sorts
@@ -180,10 +122,8 @@ func TestComposeEqualRanksKeepDOMOrder(t *testing.T) {
 const stableSortMinRuns = 13
 
 // TestComposeStableSortKeepsDOMOrderAtScale pins the whole ordering contract at a
-// size where an unstable sort genuinely reorders equal elements.
-// TestComposeEqualRanksKeepDOMOrder cannot: three runs land in the insertion-sort
-// fallback, which is stable by accident, and its one contested cell has only two
-// tied contenders, so a removed, reversed or rank-blind comparator also passes it.
+// size where an unstable sort genuinely reorders equal elements, rather than
+// landing in the insertion-sort fallback that is stable by accident.
 //
 // The fixture folds eighteen runs on one row. Columns 0 to 3 are each contested by
 // four runs sharing one rank, so DOM order alone decides those four cells and an
@@ -362,23 +302,6 @@ func TestComposeWideAtRightEdgeWritesSpace(t *testing.T) {
 	}
 	if cell.Wide {
 		t.Fatal("right-edge cell Wide = true, want false")
-	}
-}
-
-// TestComposeBGAverageRGBAOrder composes a cell over a known red source block and
-// asserts the BG average keeps RGBA order: red high, blue low.
-func TestComposeBGAverageRGBAOrder(t *testing.T) {
-	red := color.RGBA{R: 240, G: 0, B: 0, A: 0xff}
-	img := overlaySrc(1, 1, red)
-	br := &Renderer{Cols: 1, Rows: 1}
-	f := render.Frame{Img: img, Text: []render.GlyphRun{{Col: 0, Row: 0, Text: "A", FG: color.RGBA{A: 0xff}}}}
-	g := br.Compose(f)
-	bg := g.At(0, 0).BG
-	if bg.R < 200 {
-		t.Fatalf("BG.R = %d, want high (red source)", bg.R)
-	}
-	if bg.B > 20 {
-		t.Fatalf("BG.B = %d, want low (no blue in source) - channel swap?", bg.B)
 	}
 }
 

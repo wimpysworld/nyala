@@ -177,7 +177,6 @@ type ChromiumEngine struct {
 	// opt-in frame diagnostic sidecar.
 	diagnosticCalibrationSerial    int64
 	diagnosticCalibrationSucceeded bool
-	diagnosticCalibratedFontSize   float64
 	cols                           int // terminal grid width in cells
 	rows                           int // terminal grid height in cells
 

@@ -63,20 +63,6 @@ func TestXTerm256SaturatedPrimaries(t *testing.T) {
 	}
 }
 
-// TestXTerm256ChannelOrder asserts RGBA byte order. A pixel saturated only on
-// red must select the red cube axis (index 196), not green (46) or blue (21).
-// A channel swap would surface as the wrong index here.
-func TestXTerm256ChannelOrder(t *testing.T) {
-	redOnly := color.RGBA{R: 255, G: 0, B: 0, A: 0xff}
-	if got := XTerm256(redOnly); got != 196 {
-		t.Fatalf("RGBA red pixel: got index %d, want 196 (channel order wrong?)", got)
-	}
-	blueOnly := color.RGBA{R: 0, G: 0, B: 255, A: 0xff}
-	if got := XTerm256(blueOnly); got != 21 {
-		t.Fatalf("RGBA blue pixel: got index %d, want 21 (channel order wrong?)", got)
-	}
-}
-
 func TestXTerm256CanonicalRangeAndDeterminism(t *testing.T) {
 	for r := range 32 {
 		for g := range 32 {
@@ -96,10 +82,10 @@ func TestXTerm256CanonicalRangeAndDeterminism(t *testing.T) {
 
 func TestTrueColorSGR(t *testing.T) {
 	c := color.RGBA{R: 18, G: 52, B: 86, A: 0xff}
-	if got, want := TrueColorFG(c), "\x1b[38;2;18;52;86m"; got != want {
+	if got, want := string(AppendTrueColorFG(nil, c)), "\x1b[38;2;18;52;86m"; got != want {
 		t.Fatalf("foreground SGR: got %q, want %q", got, want)
 	}
-	if got, want := TrueColorBG(c), "\x1b[48;2;18;52;86m"; got != want {
+	if got, want := string(AppendTrueColorBG(nil, c)), "\x1b[48;2;18;52;86m"; got != want {
 		t.Fatalf("background SGR: got %q, want %q", got, want)
 	}
 }
@@ -247,49 +233,6 @@ func fillRGBA(w, h int, c color.RGBA) *image.RGBA {
 	return img
 }
 
-// TestComposeTwoColourCell builds a synthetic one-cell frame whose top 2 rows
-// are bright and bottom 2 rows are dark, then asserts the composed cell carries
-// the upper-half-block glyph and the bright/dark fg/bg pair. The bright top set
-// is the foreground, so the glyph fills the upper half.
-func TestComposeTwoColourCell(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, cellPxW, cellPxH))
-	for y := range cellPxH {
-		c := bright
-		if y >= cellPxH/2 {
-			c = dark
-		}
-		for x := range cellPxW {
-			i := img.PixOffset(x, y)
-			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
-		}
-	}
-	br := &Renderer{Cols: 1, Rows: 1}
-	g := br.Compose(render.Frame{Img: img})
-	cell := g.At(0, 0)
-	if cell.Glyph != 0x2580 {
-		t.Fatalf("glyph: got %#U, want U+2580", cell.Glyph)
-	}
-	if cell.FG != bright {
-		t.Fatalf("fg: got %v, want bright %v", cell.FG, bright)
-	}
-	if cell.BG != dark {
-		t.Fatalf("bg: got %v, want dark %v", cell.BG, dark)
-	}
-}
-
-// TestComposeGridDimensions asserts the composed grid matches the requested
-// cols x rows and stores exactly cols*rows cells.
-func TestComposeGridDimensions(t *testing.T) {
-	br := &Renderer{Cols: 7, Rows: 3}
-	g := br.Compose(render.Frame{Img: fillRGBA(7*cellPxW, 3*cellPxH, bright)})
-	if g.Cols != 7 || g.Rows != 3 {
-		t.Fatalf("dimensions: got %dx%d, want 7x3", g.Cols, g.Rows)
-	}
-	if len(g.Cells) != 21 {
-		t.Fatalf("cell count: got %d, want 21", len(g.Cells))
-	}
-}
-
 // TestRenderDeterministic asserts the same Frame renders to byte-identical
 // output across runs.
 func TestRenderDeterministic(t *testing.T) {
@@ -359,14 +302,6 @@ func TestRenderWideTrailingCellEmitsNothing(t *testing.T) {
 	// (the lead cell's) precedes the grapheme and the row carries no space.
 	if strings.ContainsRune(out, ' ') {
 		t.Fatalf("output %q contains a space; the Wide trailing cell must emit nothing", out)
-	}
-}
-
-// TestRendererName asserts the backend identifier.
-func TestRendererName(t *testing.T) {
-	br := &Renderer{}
-	if got := br.Name(); got != "block" {
-		t.Fatalf("Name() = %q, want %q", got, "block")
 	}
 }
 

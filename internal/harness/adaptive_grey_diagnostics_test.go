@@ -13,7 +13,7 @@
 // differ only in the register each cell colour lands on.
 //
 // The terminal-visible grid is modelled with production functions only:
-// block.XTermGrey and block.XTermGreyRGBA for the fixed ramp, and
+// block.XTermGrey and block.XTerm256RGBA for the fixed ramp, and
 // block.PaletteIndex over palette.BuildLumaLUT rebuilt from the ramp parsed
 // back out of the emitted OSC 4 bytes for the fitted ramp. The fixed leg checks
 // that model against blockinterop.Decode, where canonical registers apply, so
@@ -263,7 +263,7 @@ func greyTerminalGrid(t *testing.T, reference block.Grid, paletteOK bool, entrie
 	}
 	resolve := func(c color.RGBA) color.RGBA {
 		if lut == nil {
-			return block.XTermGreyRGBA(block.XTermGrey(c))
+			return block.XTerm256RGBA(block.XTermGrey(c))
 		}
 		reg := int(block.PaletteIndex(lut, c))
 		if reg < base || reg >= base+len(entries) {

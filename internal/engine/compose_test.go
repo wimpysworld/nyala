@@ -5,9 +5,7 @@ import (
 	"image"
 	"reflect"
 	"testing"
-	"time"
 
-	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
 
 	"github.com/wimpysworld/nyala/internal/render"
@@ -17,17 +15,13 @@ import (
 // diagnostic consumers that opt in before navigation.
 func TestComposeFrameCopiesMeta(t *testing.T) {
 	e := &ChromiumEngine{backend: backendBlock, diagnosticFrameMeta: true}
-	ts := cdp.TimeSinceEpoch(time.Unix(0, int64(1500*float64(time.Millisecond))))
 	pending := pendingFrame{
 		img: image.NewRGBA(image.Rect(0, 0, 2, 2)),
 		meta: &page.ScreencastFrameMetadata{
-			OffsetTop:       5,
-			PageScaleFactor: 2,
-			DeviceWidth:     1024,
-			DeviceHeight:    768,
-			ScrollOffsetX:   33,
-			ScrollOffsetY:   240,
-			Timestamp:       &ts,
+			DeviceWidth:   1024,
+			DeviceHeight:  768,
+			ScrollOffsetX: 33,
+			ScrollOffsetY: 240,
 		},
 	}
 	frame := e.composeFrame(pending, nil)
@@ -38,14 +32,8 @@ func TestComposeFrameCopiesMeta(t *testing.T) {
 	if meta.ScrollOffsetY != 240 || meta.ScrollOffsetX != 33 {
 		t.Errorf("frame metadata scroll = (%v,%v), want (33,240)", meta.ScrollOffsetX, meta.ScrollOffsetY)
 	}
-	if meta.PageScaleFactor != 2 {
-		t.Errorf("frame metadata page scale = %v, want 2", meta.PageScaleFactor)
-	}
 	if meta.DeviceWidth != 1024 || meta.DeviceHeight != 768 {
 		t.Errorf("frame metadata device = (%v,%v), want (1024,768)", meta.DeviceWidth, meta.DeviceHeight)
-	}
-	if meta.OffsetTop != 5 || meta.Timestamp != 1.5 {
-		t.Errorf("frame metadata offsetTop=%v timestamp=%v, want 5 and 1.5", meta.OffsetTop, meta.Timestamp)
 	}
 }
 

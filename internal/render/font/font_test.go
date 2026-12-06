@@ -17,7 +17,7 @@ var blockGlyphs = []rune{
 	0x259A, // quadrant upper left and lower right
 }
 
-func TestLoadBothFonts(t *testing.T) {
+func TestAtlasLoadAndResolve(t *testing.T) {
 	a, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -28,13 +28,7 @@ func TestLoadBothFonts(t *testing.T) {
 	if a.Fallback == nil {
 		t.Error("fallback font is nil")
 	}
-}
 
-func TestKnownGlyphsResolve(t *testing.T) {
-	a, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
 	// A digit, a letter, and the lower-half-block glyph the block backend emits.
 	for _, r := range []rune{'0', 'A', 0x2584} {
 		f, gi, ok := a.Resolve(r)
@@ -45,29 +39,12 @@ func TestKnownGlyphsResolve(t *testing.T) {
 		if f == nil || gi == 0 {
 			t.Errorf("rune %q resolved to nil font or glyph index 0", r)
 		}
+		// ASCII letters live in FiraCode Nerd Font Mono, so the primary must win.
+		if r == 'A' && f != a.Primary {
+			t.Error("'A' resolved to the fallback, expected the primary")
+		}
 	}
-}
 
-func TestResolvePrefersPrimary(t *testing.T) {
-	a, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	// ASCII letters live in FiraCode Nerd Font Mono, so the primary must win.
-	f, _, ok := a.Resolve('A')
-	if !ok {
-		t.Fatal("'A' did not resolve")
-	}
-	if f != a.Primary {
-		t.Error("'A' resolved to the fallback, expected the primary")
-	}
-}
-
-func TestBlockGlyphsResolve(t *testing.T) {
-	a, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
 	for _, r := range blockGlyphs {
 		if _, _, ok := a.Resolve(r); !ok {
 			t.Errorf("block glyph U+%04X would render as tofu", r)

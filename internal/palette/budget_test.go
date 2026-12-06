@@ -131,7 +131,7 @@ func TestBudgetModeSwitchRebasesRetainedState(t *testing.T) {
 		t.Fatal("a mode change reused a palette built for the previous register base")
 	}
 	result := engine.Requantise(frame.Bounds(), engine.Sample(frame), fullColours)
-	if result.PriorValid || result.ExactNoOp {
+	if result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("mode-change result = %+v, want no valid prior state", result)
 	}
 	if len(engine.Palette) > BudgetColours {

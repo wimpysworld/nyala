@@ -14,27 +14,26 @@ func TestSamplePaletteExtremeAspectRatio(t *testing.T) {
 		src.SetRGBA(0, y, color.RGBA{R: uint8(y), G: uint8(y >> 8), B: uint8(y >> 4), A: 0xff})
 	}
 
-	palette := SamplePalette(src, paletteColours)
-	if len(palette) == 0 || len(palette) > paletteColours {
-		t.Fatalf("SamplePalette() returned %d colours, want 1..%d", len(palette), paletteColours)
+	var engine Engine
+	sample := engine.Sample(src)
+	engine.Requantise(src.Bounds(), sample, paletteColours)
+	if len(engine.Palette) == 0 || len(engine.Palette) > paletteColours {
+		t.Fatalf("Requantise() returned %d colours, want 1..%d", len(engine.Palette), paletteColours)
 	}
 }
 
-func TestSamplePaletteIntoReusesScratch(t *testing.T) {
+func TestSampleIntoReusesScratch(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 1024, 128))
 	for i := range src.Pix {
 		src.Pix[i] = uint8(i)
 	}
-	palette, sample := SamplePaletteInto(src, paletteColours, nil, nil)
-	if sample == nil {
-		t.Fatal("SamplePaletteInto() did not allocate sample scratch for an image over budget")
+	got, sample := SampleInto(src, nil)
+	if sample == nil || got != sample {
+		t.Fatal("SampleInto() did not allocate sample scratch for an image over budget")
 	}
 	want := sample
-	palette, sample = SamplePaletteInto(src, paletteColours, palette, sample)
-	if sample != want {
-		t.Fatal("SamplePaletteInto() replaced same-size sample scratch")
-	}
-	if len(palette) == 0 || len(palette) > paletteColours {
-		t.Fatalf("SamplePaletteInto() returned %d colours, want 1..%d", len(palette), paletteColours)
+	got, sample = SampleInto(src, sample)
+	if sample != want || got != want {
+		t.Fatal("SampleInto() replaced same-size sample scratch")
 	}
 }

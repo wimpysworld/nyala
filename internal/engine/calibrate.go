@@ -84,7 +84,6 @@ func (e *ChromiumEngine) calibrateFonts(ctx context.Context) {
 	e.mu.Unlock()
 	seed := cellW / advanceRatio
 	calibrationOK := false
-	calibratedSize := seed
 	defer func() {
 		if !e.diagnosticFrameMeta {
 			return
@@ -92,7 +91,6 @@ func (e *ChromiumEngine) calibrateFonts(ctx context.Context) {
 		e.mu.Lock()
 		e.diagnosticCalibrationSerial++
 		e.diagnosticCalibrationSucceeded = calibrationOK
-		e.diagnosticCalibratedFontSize = calibratedSize
 		e.mu.Unlock()
 	}()
 
@@ -122,7 +120,6 @@ func (e *ChromiumEngine) calibrateFonts(ctx context.Context) {
 		}
 	}
 	calibrationOK = true
-	calibratedSize = current
 }
 
 // evaluateVoid runs a JS expression for its side effect and discards the result.

@@ -339,7 +339,7 @@ func TestLumaReuseGeometryChangeInvalidates(t *testing.T) {
 		t.Fatal("a geometry change reused the retained ramp")
 	}
 	result := engine.Requantise(second.Bounds(), sample)
-	if result.PriorValid || result.ExactNoOp {
+	if result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("geometry-change result = %+v, want no valid prior state", result)
 	}
 	if engine.RequantCount != 2 {
@@ -353,14 +353,14 @@ func TestLumaRequantiseReportsExactNoOpAndKeepsBytes(t *testing.T) {
 	var engine LumaEngine
 	sample := engine.Sample(img)
 	first := engine.Requantise(img.Bounds(), sample)
-	if first.PriorValid || first.LengthEqual || first.PaletteEqual || first.LUTEqual || first.ExactNoOp {
+	if first.LengthEqual || first.PaletteEqual || first.LUTEqual || first.ExactNoOp {
 		t.Fatalf("initial result = %+v, want no prior equality", first)
 	}
 	wantPalette := slices.Clone(AppendOSC4(nil, engine.Palette, engine.Base()))
 	wantLUT := slices.Clone(engine.LUT)
 
 	result := engine.Requantise(img.Bounds(), sample)
-	if !result.PriorValid || !result.LengthEqual || !result.PaletteEqual || !result.LUTEqual || !result.ExactNoOp {
+	if !result.LengthEqual || !result.PaletteEqual || !result.LUTEqual || !result.ExactNoOp {
 		t.Fatalf("second result = %+v, want exact no-op", result)
 	}
 	if result.ChangedEntries != 0 {
@@ -390,7 +390,7 @@ func TestLumaRequantiseReportsOneChangedEntry(t *testing.T) {
 	var engine LumaEngine
 	engine.Requantise(before.Bounds(), engine.Sample(before))
 	result := engine.Requantise(after.Bounds(), engine.Sample(after))
-	if !result.PriorValid || !result.LengthEqual || result.PaletteEqual || !result.LUTEqual || result.ExactNoOp {
+	if !result.LengthEqual || result.PaletteEqual || !result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("changed-level result = %+v", result)
 	}
 	if result.ChangedEntries != 1 {
@@ -406,7 +406,7 @@ func TestLumaRequantiseAfterInvalidationIsNotNoOp(t *testing.T) {
 	engine.Requantise(img.Bounds(), sample)
 	engine.Invalidate()
 	result := engine.Requantise(img.Bounds(), sample)
-	if result.PriorValid || result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
+	if result.LengthEqual || result.PaletteEqual || result.LUTEqual || result.ExactNoOp {
 		t.Fatalf("invalidated result = %+v, want no prior equality", result)
 	}
 	if result.ChangedEntries != len(engine.Palette) {
