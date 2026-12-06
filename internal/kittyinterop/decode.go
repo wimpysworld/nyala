@@ -4,14 +4,12 @@ package kittyinterop
 
 import (
 	"bytes"
-	"compress/zlib"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
 	"image/draw"
 	"image/png"
-	"io"
 	"strconv"
 	"strings"
 )
@@ -64,7 +62,7 @@ type frame struct {
 
 // Decode parses consecutive Kitty graphics APC commands, applies transmit,
 // place, and delete operations, and returns the visible image state. It supports
-// the direct PNG and zlib-compressed RGB forms emitted by Nyala's live viewer.
+// the direct PNG form emitted by Nyala's live viewer.
 func Decode(stream []byte) (*Terminal, error) {
 	terminal := &Terminal{Images: make(map[int]*image.RGBA)}
 	for len(stream) > 0 {
@@ -200,7 +198,7 @@ func decodeCommand(frames []frame) (Event, error) {
 		if err != nil {
 			return Event{}, fmt.Errorf("kittyinterop: decode base64 payload: %w", err)
 		}
-		event.Image, err = decodeImage(first, event.Format, event.Payload)
+		event.Image, err = decodeImage(event.Format, event.Payload)
 		if err != nil {
 			return Event{}, err
 		}
@@ -217,50 +215,15 @@ func decodeCommand(frames []frame) (Event, error) {
 	}
 }
 
-func decodeImage(options map[string]string, format int, payload []byte) (*image.RGBA, error) {
-	switch format {
-	case 100:
-		decoded, err := png.Decode(bytes.NewReader(payload))
-		if err != nil {
-			return nil, fmt.Errorf("kittyinterop: decode PNG: %w", err)
-		}
-		return toRGBA(decoded), nil
-	case 24:
-		if options["o"] != "z" {
-			return nil, errors.New("kittyinterop: RGB payload is not zlib-compressed")
-		}
-		width, err := positiveOption(options, "s")
-		if err != nil {
-			return nil, err
-		}
-		height, err := positiveOption(options, "v")
-		if err != nil {
-			return nil, err
-		}
-		zr, err := zlib.NewReader(bytes.NewReader(payload))
-		if err != nil {
-			return nil, fmt.Errorf("kittyinterop: open zlib payload: %w", err)
-		}
-		rgb, readErr := io.ReadAll(zr)
-		closeErr := zr.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("kittyinterop: read zlib payload: %w", readErr)
-		}
-		if closeErr != nil {
-			return nil, fmt.Errorf("kittyinterop: close zlib payload: %w", closeErr)
-		}
-		if len(rgb) != width*height*3 {
-			return nil, fmt.Errorf("kittyinterop: RGB payload has %d bytes, want %d", len(rgb), width*height*3)
-		}
-		out := image.NewRGBA(image.Rect(0, 0, width, height))
-		for si, di := 0, 0; si < len(rgb); si, di = si+3, di+4 {
-			copy(out.Pix[di:di+3], rgb[si:si+3])
-			out.Pix[di+3] = 0xff
-		}
-		return out, nil
-	default:
+func decodeImage(format int, payload []byte) (*image.RGBA, error) {
+	if format != 100 {
 		return nil, fmt.Errorf("kittyinterop: unsupported pixel format f=%d", format)
 	}
+	decoded, err := png.Decode(bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("kittyinterop: decode PNG: %w", err)
+	}
+	return toRGBA(decoded), nil
 }
 
 func positiveOption(options map[string]string, key string) (int, error) {
