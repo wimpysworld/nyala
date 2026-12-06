@@ -247,8 +247,8 @@ func TestLiveScreenReaderOnlyTextDropped(t *testing.T) {
 	}
 }
 
-// occlusionTestPage carries seven text nodes in a deterministic 640x384 CSS viewport
-// (grid 80x24 at cell 8x16, device scale 1). An opaque position:fixed banner at the
+// occlusionTestPage carries seven text nodes in a deterministic 960x384 CSS viewport
+// (grid 120x24 at cell 8x16, device scale 1). An opaque position:fixed banner at the
 // bottom (background rgb(0,0,0), its own text "acceptcookies") covers the absolute
 // "behindtext". A translucent position:fixed scrim (rgba(0,0,0,0.3)) covers the
 // absolute "underscrim". "visibletext" sits clear of both. The banner and scrim
@@ -262,8 +262,8 @@ func TestLiveScreenReaderOnlyTextDropped(t *testing.T) {
 // 16px opaque strip sits over the centre of "narrowcovered" (x 10..114) and nowhere
 // else, so the start and end samples stay clear. An opaque box covers the left half
 // of "halfcovered" (x 10..98), so the end sample stays clear. Each line keeps at
-// least one uncovered sample, so both runs must survive whole; the full-width
-// banner over "behindtext" covers every sample, so it must still cull. Colours use
+// least one uncovered sample, so both runs must survive whole; the 640px banner
+// over "behindtext" covers every sample, so it must still cull. Colours use
 // rgb()/rgba() rather than hex: a '#' in a data: URL starts the fragment and would
 // drop the rest of the document.
 const occlusionTestPage = "data:text/html," +
