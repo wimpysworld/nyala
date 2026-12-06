@@ -457,16 +457,8 @@ func (s *streamSession) closeBarModeForAction() {
 // an invisible modal. Leaving edit or find mode also hides the cursor again,
 // and leaving find clears the search like any other close.
 func (s *streamSession) exitBarModeIfHidden() {
-	if s.st.Rows >= 2 || s.barMode == barModeChrome {
-		return
-	}
-	switch s.barMode {
-	case barModeEdit:
-		s.leaveEdit()
-	case barModeFind:
-		s.leaveFind()
-	default:
-		s.leaveMode()
+	if s.st.Rows < 2 {
+		s.closeBarModeForAction()
 	}
 }
 
@@ -708,7 +700,11 @@ func (s *streamSession) appendBarMode(buf *bytes.Buffer) {
 		// The state glyphs carry their meaning alone, so the greyscale ladder
 		// writes no colour and every other mode adds the hint after layout.
 		if s.st.Colour != ColourXTermGrey {
-			content = colourGlyphs(content, glyphs, "\x1b[0m"+s.st.barStyle())
+			restore := "\x1b[0m" + s.st.barStyle()
+			for i := range glyphs {
+				glyphs[i].close = restore
+			}
+			content = decorateBar(content, glyphs)
 		}
 		fmt.Fprintf(buf, "\x1b[%d;1H%s%s\x1b[0m", row, s.st.barStyle(), content)
 	}

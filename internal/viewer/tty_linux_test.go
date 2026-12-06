@@ -39,7 +39,7 @@ func TestRedirectedStdinWithControllingTTYHelper(_ *testing.T) {
 	}
 	frames := make(chan render.Frame, 1)
 	frames <- render.Frame{Img: image.NewRGBA(image.Rect(0, 0, 2, 2))}
-	streamErr := Stream(&fakeEngine{frames: frames}, "https://example.com", tty, "auto", "block", "auto", "auto", "jpeg", "dev")
+	streamErr := Stream(&fakeEngine{frames: frames}, "https://example.com", tty, "auto", "block", "auto", "auto", "jpeg", "dev", nil)
 	closeErr := closeTTY()
 	if streamErr != nil {
 		fmt.Fprintf(os.Stderr, "Stream: %v\n", streamErr)

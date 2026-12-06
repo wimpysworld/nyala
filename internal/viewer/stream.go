@@ -191,6 +191,16 @@ func handleFatalSignal(sig os.Signal, restore func(), closeEngine func() error, 
 	exit(signalExitStatus(sig))
 }
 
+// parseITerm2Format maps the --iterm2-format flag value to the browser
+// screencast capture format. "png" selects lossless PNG passthrough; any other
+// value defaults to JPEG q90.
+func parseITerm2Format(flag string) render.CaptureFormat {
+	if flag == "png" {
+		return render.CapturePNG
+	}
+	return render.CaptureJPEG
+}
+
 // Stream runs the interactive viewer on tty, drawing the live frames eng pushes,
 // until the user quits. It puts the terminal into raw mode, detects which
 // backends the terminal supports, hands the resolved backend and cell px to the
@@ -214,31 +224,12 @@ func handleFatalSignal(sig os.Signal, restore func(), closeEngine func() error, 
 // configureBackends resolves it against the probe result and the allow and
 // deny lists. iterm2Format is the --iterm2-format intent (jpeg or png), which
 // sets the browser screencast format for BackendITerm2. version is the Nyala
-// build version (main.version, ldflags-set) the bar's About mode shows.
-func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string) error {
-	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, iterm2Format, version, nil)
-}
-
-// StreamWithFatalSignals runs Stream while taking ownership of fatal, a signal
-// channel registered by NotifyFatalSignals. Passing nil registers a fresh
-// channel on entry. Callers that pass a non-nil channel should still defer
-// signal.Stop(fatal) so early errors before the watcher starts do not leave
-// the channel registered.
-func StreamWithFatalSignals(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string, fatal chan os.Signal) error {
-	return stream(eng, url, tty, colourFlag, mode, blocks, kittyTransport, iterm2Format, version, fatal)
-}
-
-// parseITerm2Format maps the --iterm2-format flag value to the browser
-// screencast capture format. "png" selects lossless PNG passthrough; any other
-// value defaults to JPEG q90.
-func parseITerm2Format(flag string) render.CaptureFormat {
-	if flag == "png" {
-		return render.CapturePNG
-	}
-	return render.CaptureJPEG
-}
-
-func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string, fatal chan os.Signal) error {
+// build version (main.version, ldflags-set) the bar's About mode shows. fatal
+// is an optional signal channel registered by NotifyFatalSignals; passing nil
+// registers a fresh channel on entry. Callers that pass a non-nil channel
+// should still defer signal.Stop(fatal) so early errors before the watcher
+// starts do not leave the channel registered.
+func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string, fatal chan os.Signal) error {
 	if fatal == nil {
 		fatal = NotifyFatalSignals()
 		defer signal.Stop(fatal)
@@ -328,9 +319,8 @@ func stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	_, forced := forcedBackend(mode)
 	applyForcedBackend(st, mode)
 	defer st.closeKittySHM()
-	st.SetITerm2CaptureFormat(parseITerm2Format(iterm2Format))
 	if setter, ok := eng.(iterm2FormatSetter); ok {
-		setter.SetITerm2CaptureFormat(st.ITerm2CaptureFormat())
+		setter.SetITerm2CaptureFormat(parseITerm2Format(iterm2Format))
 	}
 	if err := captureConfigFor(st).apply(eng); err != nil {
 		return err
@@ -1575,32 +1565,26 @@ func (s *streamSession) assembleSettle(buf *bytes.Buffer) error {
 // invalidated that transmit; every current or unknown failure remains fatal.
 func (s *streamSession) handleKittyResponse(body string) error {
 	idText, hasID := kittyResponseImageID(body)
+	isOK := strings.Contains(body, ";OK")
 	if hasID && idText == kittyDirectID {
-		s.resolveTmuxKittyProbe(strings.Contains(body, ";OK"))
+		s.resolveTmuxKittyProbe(isOK)
 		return nil
 	}
 	if hasID && idText == kittySHMID {
 		return nil
 	}
-	id, err := strconv.Atoi(idText)
-	if !hasID || err != nil {
-		if strings.Contains(body, ";OK") {
-			return nil
+	if id, err := strconv.Atoi(idText); hasID && err == nil {
+		if tx, found := s.kittySHMLedger.take(id); found {
+			if tx.sequence == s.kittyShmAwaitSeq {
+				s.kittyShmAwait = false
+				s.kittyShmAwaitSeq = 0
+			}
+			if tx.invalidated {
+				return nil
+			}
 		}
-		return fmt.Errorf("terminal rejected shm transmit: %s", body)
 	}
-	tx, found := s.kittySHMLedger.take(id)
-	if !found {
-		if strings.Contains(body, ";OK") {
-			return nil
-		}
-		return fmt.Errorf("terminal rejected shm transmit: %s", body)
-	}
-	if tx.sequence == s.kittyShmAwaitSeq {
-		s.kittyShmAwait = false
-		s.kittyShmAwaitSeq = 0
-	}
-	if strings.Contains(body, ";OK") || tx.invalidated {
+	if isOK {
 		return nil
 	}
 	return fmt.Errorf("terminal rejected shm transmit: %s", body)
@@ -1906,7 +1890,7 @@ func (s *streamSession) resize() error {
 		})
 		return nil
 	}
-	derived, derivedOK := winsizeCellPixels(s.fd, nc, nr)
+	derived, derivedOK := winsizeCellPixels(s.fd)
 	derived, derivedOK = scaleWinsizeCellPx(derived, derivedOK, s.st.cellPxWinScale)
 	px, changed := resizeCellPx(s.st.cellPxForced, s.st.cellPx, derived, derivedOK)
 	if changed {
@@ -2153,12 +2137,11 @@ func (s *streamSession) flushMotionAt(now time.Time) {
 // so the gesture reaches the page in order.
 func (s *streamSession) dispatchMouse(ev MouseEvent) {
 	if s.keySender != nil {
-		// Enqueue directly rather than through sendMouse, so the worker can
-		// poke pointerWake after the engine call returns: the engine reads
-		// the cursor inside SendMouse, so the poke tells the consumer loop
-		// that a fresh snapshot exists and an isolated hover's shape reaches
-		// the terminal without another event. The send never blocks, and a
-		// coalesced poke still triggers one re-read.
+		// Enqueue directly so the worker can poke pointerWake after the engine
+		// call returns: the engine reads the cursor inside SendMouse, so the
+		// poke tells the consumer loop that a fresh snapshot exists and an
+		// isolated hover's shape reaches the terminal without another event.
+		// The send never blocks, and a coalesced poke still triggers one re-read.
 		wake := s.pointerWake
 		s.keySender.enqueue(func(e Engine) {
 			e.SendMouse(ev)
@@ -2370,13 +2353,7 @@ func (s *streamSession) tabIndicator() string {
 	if count <= 1 {
 		return ""
 	}
-	pos := active + 1
-	if pos < 1 {
-		pos = 1
-	}
-	if pos > count {
-		pos = count
-	}
+	pos := min(max(active+1, 1), count)
 	return fmt.Sprintf("[%d/%d]", pos, count)
 }
 
@@ -2457,17 +2434,23 @@ func (s *streamSession) applyTabSwitch() {
 	s.maybeEmitPointerShape()
 }
 
+// dispatchInput serialises one engine input callback through keySender when
+// running live, or runs it inline when keySender is nil in unit tests.
+func (s *streamSession) dispatchInput(fn func(Engine)) {
+	if s.keySender != nil {
+		s.keySender.enqueue(fn)
+		return
+	}
+	fn(s.eng)
+}
+
 // newTab opens a new owned browser tab through the serialised input worker.
 func (s *streamSession) newTab() {
 	tc, ok := s.tabController()
 	if !ok {
 		return
 	}
-	if s.keySender != nil {
-		s.keySender.sendNewTab(tc)
-		return
-	}
-	_ = tc.NewTab("")
+	s.dispatchInput(func(Engine) { _ = tc.NewTab("") })
 }
 
 // closeTab closes the active owned tab, or reports quit true when one or fewer
@@ -2480,11 +2463,7 @@ func (s *streamSession) closeTab() bool {
 	if _, _, count := tc.TabSummary(); count <= 1 {
 		return true
 	}
-	if s.keySender != nil {
-		s.keySender.sendCloseTab(tc)
-		return false
-	}
-	_ = tc.CloseTab()
+	s.dispatchInput(func(Engine) { _ = tc.CloseTab() })
 	return false
 }
 
@@ -2497,11 +2476,7 @@ func (s *streamSession) switchTab(delta int) {
 	if _, _, count := tc.TabSummary(); count <= 1 {
 		return
 	}
-	if s.keySender != nil {
-		s.keySender.sendSwitchTab(tc, delta)
-		return
-	}
-	_ = tc.SwitchTab(delta)
+	s.dispatchInput(func(Engine) { _ = tc.SwitchTab(delta) })
 }
 
 // detachTab hands the active owned tab off to the host terminal multiplexer
@@ -2519,11 +2494,7 @@ func (s *streamSession) detachTab() {
 	if _, _, count := tc.TabSummary(); count <= 1 {
 		return
 	}
-	if s.keySender != nil {
-		s.keySender.sendDetachTab(td)
-		return
-	}
-	_ = td.DetachTab()
+	s.dispatchInput(func(Engine) { _ = td.DetachTab() })
 }
 
 // applyColourScheme deduplicates a DEC 2031 colour-scheme notification against
@@ -2534,32 +2505,26 @@ func (s *streamSession) applyColourScheme(scheme string) {
 		return
 	}
 	s.st.colourScheme = scheme
-	if s.keySender != nil {
-		s.keySender.sendColourScheme(scheme)
-		return
-	}
-	s.eng.SetColourScheme(scheme)
+	s.dispatchInput(func(e Engine) { e.SetColourScheme(scheme) })
 }
 
 // forwardKey forwards one key code to the engine off the input loop through
 // the keySender worker, so a wedged browser never freezes quit or draw.
 func (s *streamSession) forwardKey(code string) {
-	if s.keySender != nil {
-		s.keySender.send(code)
+	if code == "" {
 		return
 	}
-	s.eng.SendKey(code)
+	s.dispatchInput(func(e Engine) { e.SendKey(code) })
 }
 
 // forwardText forwards typed page text to the engine off the input loop
 // through the same worker as keys, so text and page keys arrive in typing
 // order and a wedged browser never freezes quit or draw.
 func (s *streamSession) forwardText(text string) {
-	if s.keySender != nil {
-		s.keySender.sendText(text)
+	if text == "" {
 		return
 	}
-	s.eng.SendText(text)
+	s.dispatchInput(func(e Engine) { e.SendText(text) })
 }
 
 // forwardPaste forwards one pasted unit to the engine off the input loop
@@ -2581,11 +2546,7 @@ func (s *streamSession) forwardPaste(text string) {
 // serialised worker as keys, so a reload and a queued scroll burst reach the
 // engine in arrival order.
 func (s *streamSession) forwardNav(a NavAction) {
-	if s.keySender != nil {
-		s.keySender.sendNav(a)
-	} else {
-		s.eng.SendNav(a)
-	}
+	s.dispatchInput(func(e Engine) { e.SendNav(a) })
 	// Refresh the terminal title alongside the navigation's bar repaint. The
 	// queued dispatch runs the navigation later, so this write can still
 	// carry the old page's title; the once-per-second beat catches up.
@@ -2706,7 +2667,7 @@ func (s *streamSession) recomposeBlock(changed bool, paletteControl ...string) {
 	// retained palette and writes none of its own.
 	if len(paletteControl) > 0 {
 		ctl.WriteString(paletteControl[0])
-	} else if !s.st.paletteLoading() || s.st.Colour != s.st.paletteMode {
+	} else if !s.st.adaptivePaletteActive() || s.st.Colour != s.st.paletteMode {
 		ctl.WriteString(s.st.releasePalette())
 	}
 	s.appendBar(&ctl)
@@ -2720,7 +2681,7 @@ func (s *streamSession) recomposeBlock(changed bool, paletteControl ...string) {
 // burst of caret keys or wheel events must all reach the engine, or the page
 // barely moves and a held-down arrow loses caret steps. So it accumulates every
 // submitted event and the worker forwards them all in order rather than
-// dropping to the last event. send and sendMouse never block the input loop. It owns its
+// dropping to the last event. send and enqueue never block the input loop. It owns its
 // done channel and closes it once on close, stopping the worker.
 type keySender struct {
 	eng     Engine
@@ -2749,16 +2710,6 @@ func (s *keySender) send(code string) {
 	s.enqueue(func(e Engine) { e.SendKey(code) })
 }
 
-// sendText queues one typed-text payload for the worker on the same queue as
-// keys, so typing and page keys reach the engine in arrival order. The empty
-// string is ignored.
-func (s *keySender) sendText(text string) {
-	if text == "" {
-		return
-	}
-	s.enqueue(func(e Engine) { e.SendText(text) })
-}
-
 // sendPaste queues one pasted unit for the worker on the same queue as keys
 // and typed text, so a paste never overtakes an earlier keystroke. The empty
 // string is ignored. A paste the page dropped for want of a focused field posts
@@ -2779,19 +2730,6 @@ func (s *keySender) sendPaste(text string, out chan<- inputOutcome) {
 		case <-s.done:
 		}
 	})
-}
-
-// sendMouse queues one decoded mouse event for the worker on the same queue
-// as scroll keys, so a wheel burst and a click reach the engine in arrival
-// order.
-func (s *keySender) sendMouse(ev MouseEvent) {
-	s.enqueue(func(e Engine) { e.SendMouse(ev) })
-}
-
-// sendNav queues one navigation request for the worker on the same queue as
-// keys, so a reload never overtakes an earlier queued key.
-func (s *keySender) sendNav(a NavAction) {
-	s.enqueue(func(e Engine) { e.SendNav(a) })
 }
 
 // sendOpen queues one typed-URL navigation for the worker on the same queue
@@ -2842,43 +2780,6 @@ func (s *keySender) sendCopy(out chan<- inputOutcome) {
 // overtakes a search still waiting to dispatch.
 func (s *keySender) sendFindClear() {
 	s.enqueue(func(e Engine) { e.FindClear() })
-}
-
-// sendColourScheme queues one DEC 2031 colour-scheme update on the same worker
-// as input, so a slow CDP dispatch never blocks the stream loop.
-func (s *keySender) sendColourScheme(scheme string) {
-	if scheme == "" {
-		return
-	}
-	s.enqueue(func(e Engine) { e.SetColourScheme(scheme) })
-}
-
-// sendNewTab queues opening a new owned tab on the same worker as keys, so tab
-// creation stays ordered with input and never stalls the draw loop.
-func (s *keySender) sendNewTab(tc tabController) {
-	s.enqueue(func(Engine) { _ = tc.NewTab("") })
-}
-
-// sendCloseTab queues closing the active owned tab on the same worker as keys,
-// so tab closure stays ordered with input and never stalls the draw loop.
-func (s *keySender) sendCloseTab(tc tabController) {
-	s.enqueue(func(Engine) { _ = tc.CloseTab() })
-}
-
-// sendSwitchTab queues a relative tab switch on the same worker as keys, so
-// switching stays ordered with input and never stalls the draw loop.
-func (s *keySender) sendSwitchTab(tc tabController, delta int) {
-	if delta == 0 {
-		return
-	}
-	s.enqueue(func(Engine) { _ = tc.SwitchTab(delta) })
-}
-
-// sendDetachTab queues detaching the active owned tab on the same worker as
-// keys, so multiplexer hand-off stays ordered with input and never stalls the
-// draw loop.
-func (s *keySender) sendDetachTab(td tabDetacher) {
-	s.enqueue(func(Engine) { _ = td.DetachTab() })
 }
 
 // enqueue appends one forward closure with a non-blocking wake, so the input
@@ -3160,13 +3061,9 @@ func (m *fpsMeter) recordPaint(encodeMS, writeMS float64) {
 	}
 	m.paintFrames++
 	m.encodeSum += encodeMS
-	if encodeMS > m.encodeMax {
-		m.encodeMax = encodeMS
-	}
+	m.encodeMax = max(m.encodeMax, encodeMS)
 	m.writeSum += writeMS
-	if writeMS > m.writeMax {
-		m.writeMax = writeMS
-	}
+	m.writeMax = max(m.writeMax, writeMS)
 }
 
 // countReceived adds n delivered frames to the cumulative badge total. The
@@ -3255,12 +3152,8 @@ func (m *fpsMeter) samplePeak(now time.Time) {
 // (no samples yet) reports 0.
 func (m *fpsMeter) peakRates() (in, out float64) {
 	for _, s := range m.peaks {
-		if s.in > in {
-			in = s.in
-		}
-		if s.out > out {
-			out = s.out
-		}
+		in = max(in, s.in)
+		out = max(out, s.out)
 	}
 	return in, out
 }

@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -59,23 +60,13 @@ func (s *State) capabilitySnapshot(version, browser string, webgl render.WebGLSt
 		Version:        stripControls(version),
 		Browser:        browserField(browser),
 		Terminal:       terminalField(s.probe.TermID),
-		Kitty:          backendState(s.Enabled, BackendKitty),
-		Sixel:          backendState(s.Enabled, BackendSixel),
+		Kitty:          boolState(slices.Contains(s.Enabled, BackendKitty)),
+		Sixel:          boolState(slices.Contains(s.Enabled, BackendSixel)),
 		Sextant:        boolState(s.sextantOK),
 		KittyTransport: s.kittyTransport,
 		Colour:         capabilityColour{Mode: s.Colour, Adaptive: s.adaptivePaletteSelected() && s.paletteQueryOK},
 		WebGL:          webgl,
 	}
-}
-
-// backendState reports capOn when b is in enabled, else capOff.
-func backendState(enabled []Backend, b Backend) capabilityState {
-	for _, e := range enabled {
-		if e == b {
-			return capOn
-		}
-	}
-	return capOff
 }
 
 // boolState maps a decided gate onto capOn or capOff.

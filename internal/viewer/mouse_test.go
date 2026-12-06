@@ -796,9 +796,10 @@ func TestKeySenderOrdersMouseWithKeys(t *testing.T) {
 	ks := newKeySender(eng)
 	t.Cleanup(ks.close)
 
+	sess := &streamSession{eng: eng, keySender: ks}
 	ks.send("ArrowDown")
-	ks.sendMouse(MouseEvent{Action: MouseActionWheel, WheelDY: 1, Col: 3, Row: 4})
-	ks.sendMouse(MouseEvent{Action: MouseActionPress, Col: 3, Row: 4})
+	sess.dispatchMouse(MouseEvent{Action: MouseActionWheel, WheelDY: 1, Col: 3, Row: 4})
+	sess.dispatchMouse(MouseEvent{Action: MouseActionPress, Col: 3, Row: 4})
 	ks.send("ArrowUp")
 
 	want := []string{

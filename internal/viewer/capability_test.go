@@ -328,19 +328,20 @@ func TestCapabilitySnapshotStripsControls(t *testing.T) {
 	}
 }
 
-// TestBackendStateAndBoolState pins the two small mappers the snapshot uses:
-// a backend is on only when it is in the enabled list, an empty list reports
-// off, and a bool gate maps onto the two decided states.
+// TestBackendStateAndBoolState pins capability state mapping: a backend is on
+// only when it is in the enabled list, an empty list reports off, and a bool
+// gate maps onto the two decided states.
 func TestBackendStateAndBoolState(t *testing.T) {
-	enabled := []Backend{BackendSixel, BackendBlock}
-	if got := backendState(enabled, BackendSixel); got != capOn {
-		t.Fatalf("backendState(sixel in list) = %d, want on", got)
+	snap := (&State{Enabled: []Backend{BackendSixel, BackendBlock}}).capabilitySnapshot("", "", render.WebGLState{})
+	if snap.Sixel != capOn {
+		t.Fatalf("Sixel in enabled list = %d, want on", snap.Sixel)
 	}
-	if got := backendState(enabled, BackendKitty); got != capOff {
-		t.Fatalf("backendState(kitty not in list) = %d, want off", got)
+	if snap.Kitty != capOff {
+		t.Fatalf("Kitty not in enabled list = %d, want off", snap.Kitty)
 	}
-	if got := backendState(nil, BackendBlock); got != capOff {
-		t.Fatalf("backendState(empty list) = %d, want off", got)
+	empty := (&State{}).capabilitySnapshot("", "", render.WebGLState{})
+	if empty.Kitty != capOff || empty.Sixel != capOff {
+		t.Fatalf("empty enabled list = %d/%d, want off/off", empty.Kitty, empty.Sixel)
 	}
 	if boolState(true) != capOn || boolState(false) != capOff {
 		t.Fatalf("boolState = %d/%d, want on/off", boolState(true), boolState(false))

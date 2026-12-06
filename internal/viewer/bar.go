@@ -196,11 +196,10 @@ type barSegment struct {
 	width int
 }
 
-// barLayout is the computed bar layout: the bar width in cells and the
-// segment spans in column order. Segments that do not fit a narrow terminal
-// are absent.
+// barLayout is the computed bar layout: the segment spans in column order and
+// the optional URL prefix cell. Segments that do not fit a narrow terminal are
+// absent.
 type barLayout struct {
-	cols     int
 	segments []barSegment
 	prefix   barSegment
 }
@@ -232,20 +231,11 @@ func (l barLayout) hit(col int) (barSegmentKind, bool) {
 // wide rune keeps the span aligned with the hit-test columns. A span outside
 // the row returns the row unchanged.
 func boldSpan(content string, col, width int) string {
-	return boldSpans(content, []barSegment{{col: col, width: width}})
-}
-
-// boldSpans wraps each cell span [col, col+width) of a plain bar row in SGR
-// bold in a single pass, so several spans never miscount cells across an
-// earlier insertion's escapes. It walks the row by measured cells, so a wide
-// rune keeps the spans aligned with the hit-test columns. Degenerate or
-// out-of-row spans leave the row unchanged.
-func boldSpans(content string, spans []barSegment) string {
-	decorations := make([]barDecoration, 0, len(spans))
-	for _, span := range spans {
-		decorations = append(decorations, barDecoration{span: span, open: "\x1b[1m", close: "\x1b[22m"})
-	}
-	return decorateBar(content, decorations)
+	return decorateBar(content, []barDecoration{{
+		span:  barSegment{col: col, width: width},
+		open:  "\x1b[1m",
+		close: "\x1b[22m",
+	}})
 }
 
 type barDecoration struct {
@@ -414,7 +404,7 @@ func barFiller(text string) barAtom {
 // uses the same width.
 func renderBar(cols int, c barContent) (string, barLayout) {
 	if cols <= 0 {
-		return "", barLayout{cols: cols}
+		return "", barLayout{}
 	}
 	region := c.url
 	hasPrefix := true
@@ -477,7 +467,6 @@ func renderBar(cols int, c barContent) (string, barLayout) {
 		// Too narrow for the chrome: the whole row is the URL region.
 		content := runewidth.FillRight(runewidth.Truncate(region, cols, barEllipsis), cols)
 		layout := barLayout{
-			cols:     cols,
 			segments: []barSegment{{kind: barSegmentURL, col: 1, width: cols}},
 		}
 		if hasPrefix {
@@ -496,7 +485,7 @@ func renderBar(cols int, c barContent) (string, barLayout) {
 	})
 	atoms = append(atoms, right...)
 
-	l := barLayout{cols: cols}
+	var l barLayout
 	var row []byte
 	col := 1
 	for _, a := range atoms {

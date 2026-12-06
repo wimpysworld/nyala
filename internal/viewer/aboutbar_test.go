@@ -96,11 +96,11 @@ func TestRenderBarAboutExampleRow(t *testing.T) {
 	}
 	wantGlyphs := []string{aboutGlyphOn, aboutGlyphOff, aboutGlyphOn}
 	for i, g := range glyphs {
-		if got := runeAtCell(content, g.col); got != wantGlyphs[i] {
-			t.Fatalf("glyph %d at cell %d = %q, want %q", i, g.col, got, wantGlyphs[i])
+		if got := runeAtCell(content, g.span.col); got != wantGlyphs[i] {
+			t.Fatalf("glyph %d at cell %d = %q, want %q", i, g.span.col, got, wantGlyphs[i])
 		}
-		if g.width != 1 {
-			t.Fatalf("glyph %d width = %d, want 1", i, g.width)
+		if g.span.width != 1 {
+			t.Fatalf("glyph %d width = %d, want 1", i, g.span.width)
 		}
 	}
 }
@@ -574,13 +574,16 @@ func TestAboutBarGlyphColourByMode(t *testing.T) {
 func TestColourGlyphs(t *testing.T) {
 	const restore = "\x1b[0m" + barStyleReverse
 	content := "漢" + aboutGlyphOn + " x " + aboutGlyphOff
-	glyphs := []barSegment{{col: 3, width: 1}, {col: 7, width: 1}}
-	want := "漢\x1b[32m" + aboutGlyphOn + restore + " x " + "\x1b[31m" + aboutGlyphOff + restore
-	if got := colourGlyphs(content, glyphs, restore); got != want {
-		t.Fatalf("colourGlyphs = %q, want %q", got, want)
+	glyphs := []barDecoration{
+		{span: barSegment{col: 3, width: 1}, open: "\x1b[32m", close: restore},
+		{span: barSegment{col: 7, width: 1}, open: "\x1b[31m", close: restore},
 	}
-	if got := colourGlyphs(content, nil, restore); got != content {
-		t.Fatalf("colourGlyphs with no glyphs = %q, want the content unchanged", got)
+	want := "漢\x1b[32m" + aboutGlyphOn + restore + " x " + "\x1b[31m" + aboutGlyphOff + restore
+	if got := decorateBar(content, glyphs); got != want {
+		t.Fatalf("decorateBar = %q, want %q", got, want)
+	}
+	if got := decorateBar(content, nil); got != content {
+		t.Fatalf("decorateBar with no glyphs = %q, want the content unchanged", got)
 	}
 }
 

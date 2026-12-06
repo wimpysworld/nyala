@@ -3,6 +3,7 @@ package viewer
 import (
 	"bufio"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -388,20 +389,15 @@ func legacyKeyByte(act keyAction) (byte, bool) {
 // any ':' sub-parameters. An empty parameter is the protocol's default of 1, and
 // a non-numeric one is malformed.
 func kittyParam(p string) (int, bool) {
-	if v, _, found := strings.Cut(p, ":"); found {
-		p = v
-	}
+	p, _, _ = strings.Cut(p, ":")
 	if p == "" {
 		return 1, true
 	}
-	n := 0
-	for i := range len(p) {
-		if p[i] < '0' || p[i] > '9' {
-			return 0, false
-		}
-		n = n*10 + int(p[i]-'0')
+	v, err := strconv.ParseUint(p, 10, strconv.IntSize-1)
+	if err != nil {
+		return 0, false
 	}
-	return n, true
+	return int(v), true
 }
 
 // kittyLetter returns the ASCII letter a text-key report names, lower-cased, so

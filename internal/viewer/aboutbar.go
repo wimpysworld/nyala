@@ -8,7 +8,7 @@ import (
 )
 
 // About row state glyphs. The glyph alone carries the meaning; the colour
-// pass in colourGlyphs is a hint layered on top.
+// decorations layered on top are a hint only.
 const (
 	aboutGlyphOn      = "✓" // ✓ U+2713 capability on
 	aboutGlyphOff     = "✗" // ✗ U+2717 capability off
@@ -122,8 +122,8 @@ func webGLGlyph(tier render.WebGLTier) string {
 // closeAnchoredRow, which keeps only whole spans. The close never drops, so
 // the ellipsis goes before it when both cannot fit. It returns the plain row
 // content, exactly cols cells wide, the click spans (the close alone), and the
-// cells of every ✓ and ✗ for the colour pass.
-func renderBarAbout(cols int, fields []barField) (content string, spans []barSpan, glyphs []barSegment) {
+// decorations for every ✓ and ✗ cell (with open set and close left for the caller).
+func renderBarAbout(cols int, fields []barField) (content string, spans []barSpan, glyphs []barDecoration) {
 	if cols <= 0 {
 		return "", nil, nil
 	}
@@ -167,10 +167,10 @@ func renderBarAbout(cols int, fields []barField) (content string, spans []barSpa
 
 // joinAboutFields builds the left part of the About row from the kept
 // fields, with the ellipsis field appended when dropped is set. It returns
-// the text and the cell of every ✓ and ✗ in it.
-func joinAboutFields(fields []barField, kept []bool, dropped bool) (string, []barSegment) {
+// the text and the colour decoration (green for ✓, red for ✗) for each state glyph.
+func joinAboutFields(fields []barField, kept []bool, dropped bool) (string, []barDecoration) {
 	var b strings.Builder
-	var glyphs []barSegment
+	var glyphs []barDecoration
 	b.WriteString(" ")
 	col := 2
 	first := true
@@ -182,8 +182,11 @@ func joinAboutFields(fields []barField, kept []bool, dropped bool) (string, []ba
 		first = false
 		for _, r := range text {
 			w := runewidth.RuneWidth(r)
-			if s := string(r); s == aboutGlyphOn || s == aboutGlyphOff {
-				glyphs = append(glyphs, barSegment{col: col, width: w})
+			switch string(r) {
+			case aboutGlyphOn:
+				glyphs = append(glyphs, barDecoration{span: barSegment{col: col, width: w}, open: "\x1b[32m"})
+			case aboutGlyphOff:
+				glyphs = append(glyphs, barDecoration{span: barSegment{col: col, width: w}, open: "\x1b[31m"})
 			}
 			col += w
 		}
@@ -198,34 +201,4 @@ func joinAboutFields(fields []barField, kept []bool, dropped bool) (string, []ba
 		add(barEllipsis, false)
 	}
 	return b.String(), glyphs
-}
-
-// colourGlyphs paints each ✓ cell green and each ✗ cell red in one pass over a
-// plain About row, then writes restore after each so the bar style resumes.
-// restore must reset and reopen the bar style, because barStyleLight sets an
-// explicit foreground that SGR 39 would not bring back. Colour is a hint only:
-// the caller skips this pass under ColourXTermGrey and the glyph still reads.
-func colourGlyphs(content string, glyphs []barSegment, restore string) string {
-	if len(glyphs) == 0 {
-		return content
-	}
-	var b strings.Builder
-	cell := 1
-	idx := 0
-	for _, r := range content {
-		if idx < len(glyphs) && cell == glyphs[idx].col {
-			if string(r) == aboutGlyphOn {
-				b.WriteString("\x1b[32m")
-			} else {
-				b.WriteString("\x1b[31m")
-			}
-			b.WriteRune(r)
-			b.WriteString(restore)
-			idx++
-		} else {
-			b.WriteRune(r)
-		}
-		cell += runewidth.RuneWidth(r)
-	}
-	return b.String()
 }

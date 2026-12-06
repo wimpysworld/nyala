@@ -218,7 +218,7 @@ func TestStreamWithFatalSignalsPreDeliveredHelper(_ *testing.T) {
 		os.Exit(4)
 	}
 
-	_ = StreamWithFatalSignals(&closeMarkerEngine{fakeEngine: &fakeEngine{}, marker: marker}, "https://example.com", r, "auto", "block", "auto", "auto", "jpeg", "dev", fatal)
+	_ = Stream(&closeMarkerEngine{fakeEngine: &fakeEngine{}, marker: marker}, "https://example.com", r, "auto", "block", "auto", "auto", "jpeg", "dev", fatal)
 	signal.Stop(fatal)
 	_ = r.Close()
 	_ = w.Close()

@@ -15,15 +15,6 @@ import (
 // unreachable multiplexer never wedges tab creation or detach.
 const muxHandoffTimeout = 5 * time.Second
 
-// MuxHandoffConfig configures bare-CLI multiplexer tab hand-off for a Nyala
-// session. ExePath is the Nyala executable to spawn (defaulting to
-// os.Executable when empty) and PropagatedFlags are the CLI flags appended
-// after --target <id>.
-type MuxHandoffConfig struct {
-	ExePath         string
-	PropagatedFlags []string
-}
-
 type muxCommandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 func defaultMuxCommandRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -38,26 +29,23 @@ type MuxHandoff struct {
 	exePath         string
 	propagatedFlags []string
 	herdrWorkspace  string
-	timeout         time.Duration
 	runCmd          muxCommandRunner
 }
 
 // NewMuxHandoff returns a multiplexer hand-off launcher configured for the
-// detected host multiplexer and cfg. Call Available to check whether a
-// supported multiplexer and executable path were resolved.
-func NewMuxHandoff(cfg MuxHandoffConfig) *MuxHandoff {
-	exePath := cfg.ExePath
-	if exePath == "" {
-		if resolved, err := os.Executable(); err == nil {
-			exePath = resolved
-		}
+// detected host multiplexer and propagatedFlags (CLI flags appended after
+// --target <id>). Call Available to check whether a supported multiplexer and
+// executable path were resolved.
+func NewMuxHandoff(propagatedFlags []string) *MuxHandoff {
+	var exePath string
+	if resolved, err := os.Executable(); err == nil {
+		exePath = resolved
 	}
 	return &MuxHandoff{
 		mux:             detectMultiplexer(),
 		exePath:         exePath,
-		propagatedFlags: slices.Clone(cfg.PropagatedFlags),
+		propagatedFlags: slices.Clone(propagatedFlags),
 		herdrWorkspace:  os.Getenv("HERDR_WORKSPACE_ID"),
-		timeout:         muxHandoffTimeout,
 		runCmd:          defaultMuxCommandRunner,
 	}
 }
@@ -70,13 +58,6 @@ func isSupportedHandoffMux(mux multiplexerKind) bool {
 // current environment.
 func (h *MuxHandoff) Available() bool {
 	return h != nil && isSupportedHandoffMux(h.mux) && h.exePath != ""
-}
-
-func (h *MuxHandoff) effectiveTimeout() time.Duration {
-	if h != nil && h.timeout > 0 {
-		return h.timeout
-	}
-	return muxHandoffTimeout
 }
 
 func (h *MuxHandoff) run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -98,26 +79,20 @@ func (h *MuxHandoff) OpenTarget(targetID string) error {
 		return fmt.Errorf("viewer: target ID is empty")
 	}
 
-	nyalaArgs := make([]string, 0, 3+len(h.propagatedFlags))
-	nyalaArgs = append(nyalaArgs, h.exePath, "--target", targetID)
-	nyalaArgs = append(nyalaArgs, h.propagatedFlags...)
+	nyalaArgs := slices.Concat([]string{h.exePath, "--target", targetID}, h.propagatedFlags)
 
-	ctx, cancel := context.WithTimeout(context.Background(), h.effectiveTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), muxHandoffTimeout)
 	defer cancel()
 
 	switch h.mux {
 	case muxTmux:
-		args := make([]string, 0, 2+len(nyalaArgs))
-		args = append(args, "new-window", "--")
-		args = append(args, nyalaArgs...)
+		args := slices.Concat([]string{"new-window", "--"}, nyalaArgs)
 		if _, err := h.run(ctx, "tmux", args...); err != nil {
 			return fmt.Errorf("viewer: tmux new-window: %w", err)
 		}
 		return nil
 	case muxZellij:
-		args := make([]string, 0, 4+len(nyalaArgs))
-		args = append(args, "action", "new-tab", "--close-on-exit", "--")
-		args = append(args, nyalaArgs...)
+		args := slices.Concat([]string{"action", "new-tab", "--close-on-exit", "--"}, nyalaArgs)
 		if _, err := h.run(ctx, "zellij", args...); err != nil {
 			return fmt.Errorf("viewer: zellij action new-tab: %w", err)
 		}
@@ -196,7 +171,7 @@ func (h *MuxHandoff) openTargetHerdr(ctx context.Context, nyalaArgs []string) er
 }
 
 func (h *MuxHandoff) closeHerdrTab(tabID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), h.effectiveTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), muxHandoffTimeout)
 	defer cancel()
 	_, _ = h.run(ctx, "herdr", "tab", "close", tabID)
 }
