@@ -37,8 +37,9 @@ const downscaleBandMinRows = 16
 
 // ParallelDownscale resizes frames by area-averaging across a rowband.Pool,
 // splitting the destination into whole-row bands so the result is byte-identical
-// to the serial areaAverage pass. Only the interactive diff'd block draw calls it;
-// the diagnostics harness and amd64 byte goldens pin CatmullRom via AlignFilter.
+// to the serial areaAverage pass. The viewer calls it from the Block
+// (ComposeBlockFrame) and Sixel (fitSixelToGrid, sixelAtFactor) paths. The
+// diagnostics harness and amd64 byte goldens pin CatmullRom via AlignFilter.
 // Each band reads the shared source read-only and writes only its own disjoint
 // destination rows. It holds one band closure built once by NewParallelDownscale,
 // so a reused driver allocates nothing per frame. It is driven from one goroutine
