@@ -168,7 +168,7 @@ diagnostics:
         printf '\n== Sixel protocol interop ==\nSKIP: sixel2png not found\n' >&2
         fail=1
     fi
-    run_leg 'CDP-fed correctness' just cdp-interop
+    run_leg 'CDP-fed correctness' {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} cdp-interop
     exit "$fail"
 
 # Run the synthetic Block terminal protocol gate
