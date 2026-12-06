@@ -6,7 +6,33 @@ import (
 	"testing"
 
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/target"
 )
+
+// TestHoverReadsCursor pins the pure decision of which mouse dispatches read
+// the computed cursor: only a hover move, a move carrying MouseButtonNone.
+// A press, release, wheel, or drag must never evaluate in the page.
+func TestHoverReadsCursor(t *testing.T) {
+	tests := []struct {
+		name   string
+		action MouseAction
+		button MouseButton
+		want   bool
+	}{
+		{"hover move", MouseActionMove, MouseButtonNone, true},
+		{"left drag", MouseActionMove, MouseButtonLeft, false},
+		{"middle drag", MouseActionMove, MouseButtonMiddle, false},
+		{"right drag", MouseActionMove, MouseButtonRight, false},
+		{"press", MouseActionPress, MouseButtonLeft, false},
+		{"release", MouseActionRelease, MouseButtonLeft, false},
+		{"wheel", MouseActionWheel, MouseButtonNone, false},
+	}
+	for _, tt := range tests {
+		if got := hoverReadsCursor(tt.action, tt.button); got != tt.want {
+			t.Errorf("hoverReadsCursor(%s) = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
 
 // TestCursorCtxSource pins the pure context choice of the hover cursor read:
 // the held layout-shift context wins, the cached fallback comes next, and a
@@ -46,9 +72,10 @@ func TestIsContextLostErr(t *testing.T) {
 	}
 }
 
-// TestClearCursorCtx verifies the cached cursor context invalidation: a
-// context-lost clear drops a matching id so the next hover recreates the
-// world, and never clobbers a newer id cached after the failed read.
+// TestClearCursorCtx verifies cached cursor context invalidation for nil,
+// active, and background tabs: a matching clear drops the context so the next
+// hover recreates the world, a stale clear never clobbers a newer id, and a
+// background tab clear leaves the active tab's context untouched.
 func TestClearCursorCtx(t *testing.T) {
 	e := New("")
 	e.mu.Lock()
@@ -70,6 +97,40 @@ func TestClearCursorCtx(t *testing.T) {
 	e.mu.Unlock()
 	if got != 9 {
 		t.Errorf("cursorCtxID after stale clear = %d, want 9", got)
+	}
+
+	tabA := newTabEntry(nil, "A", "", nil, false, "")
+	tabA.cursorCtxID = 5
+	tabB := newTabEntry(nil, "B", "", nil, false, "")
+	tabB.cursorCtxID = 5
+	e.mu.Lock()
+	e.tabs = []*tabEntry{tabA, tabB}
+	e.tabByID = map[target.ID]*tabEntry{"A": tabA, "B": tabB}
+	e.loadActiveTabLocked(tabA)
+	e.mu.Unlock()
+
+	e.clearCursorCtxForTab(tabB, 5)
+	e.mu.Lock()
+	gotActive, gotTabA, gotTabB := e.cursorCtxID, tabA.cursorCtxID, tabB.cursorCtxID
+	e.mu.Unlock()
+	if gotTabB != 0 || gotActive != 5 || gotTabA != 5 {
+		t.Errorf("after background tab clear = (active=%d, tabA=%d, tabB=%d), want (5, 5, 0)", gotActive, gotTabA, gotTabB)
+	}
+
+	e.clearCursorCtxForTab(tabA, 3)
+	e.mu.Lock()
+	gotActive, gotTabA = e.cursorCtxID, tabA.cursorCtxID
+	e.mu.Unlock()
+	if gotActive != 5 || gotTabA != 5 {
+		t.Errorf("after stale active tab clear = (active=%d, tabA=%d), want (5, 5)", gotActive, gotTabA)
+	}
+
+	e.clearCursorCtxForTab(tabA, 5)
+	e.mu.Lock()
+	gotActive, gotTabA = e.cursorCtxID, tabA.cursorCtxID
+	e.mu.Unlock()
+	if gotActive != 0 || gotTabA != 0 {
+		t.Errorf("after matching active tab clear = (active=%d, tabA=%d), want (0, 0)", gotActive, gotTabA)
 	}
 }
 
