@@ -5,8 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"image"
-	"image/png"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,10 +14,7 @@ import (
 	woozypng "github.com/woozymasta/png"
 
 	"github.com/wimpysworld/nyala/internal/pngdecode"
-	renderkitty "github.com/wimpysworld/nyala/internal/render/kitty"
 )
-
-var nativeFrameBenchImage image.Image
 
 func TestDecodeLiveFrameKeepsNativeJPEGForBlock(t *testing.T) {
 	src := loadSourceRGBA(t)
@@ -246,79 +241,4 @@ func TestDecodePoolDropsUnsupportedJPEGWithoutFallbackFrame(t *testing.T) {
 		t.Fatalf("decode pool emitted fallback frame: %+v", frame)
 	default:
 	}
-}
-
-// BenchmarkNativeSharedJPEG measures the full-surface RGBA conversion removed
-// from the shared graphics frame seam. Both arms use the same q90 JPEG payload
-// and live jpegn decoder; current-rgba adds the former shared conversion.
-func BenchmarkNativeSharedJPEG(b *testing.B) {
-	src := tileTo(loadSourceRGBA(b), 2560, 2880)
-	data := base64.StdEncoding.EncodeToString(encodeBaseline420(b, src))
-	e := &ChromiumEngine{backend: backendKitty}
-	b.Run("current-rgba", func(b *testing.B) {
-		if img, err := e.decodeLiveFrame(data); err != nil {
-			b.Fatal(err)
-		} else {
-			nativeFrameBenchImage = imageToRGBA(img)
-		}
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			img, err := e.decodeLiveFrame(data)
-			if err != nil {
-				b.Fatal(err)
-			}
-			nativeFrameBenchImage = imageToRGBA(img)
-		}
-	})
-	b.Run("native", func(b *testing.B) {
-		if img, err := e.decodeLiveFrame(data); err != nil {
-			b.Fatal(err)
-		} else {
-			nativeFrameBenchImage = img
-		}
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			img, err := e.decodeLiveFrame(data)
-			if err != nil {
-				b.Fatal(err)
-			}
-			nativeFrameBenchImage = img
-		}
-	})
-}
-
-// BenchmarkDirectPNGKitty measures direct validation and framing of a CDP PNG.
-func BenchmarkDirectPNGKitty(b *testing.B) {
-	src := tileTo(loadSourceRGBA(b), 2560, 2880)
-	var raw bytes.Buffer
-	if err := png.Encode(&raw, src); err != nil {
-		b.Fatal(err)
-	}
-	data := base64.StdEncoding.EncodeToString(raw.Bytes())
-	e := &ChromiumEngine{backend: backendKitty}
-	b.Run("direct", func(b *testing.B) {
-		enc := &renderkitty.LiveEncoder{}
-		if direct, err := e.directPayload(data); err != nil {
-			b.Fatal(err)
-		} else if !direct {
-			b.Fatal("valid PNG rejected by direct Kitty selector")
-		}
-		if err := enc.EncodePNGID(data, 1, 0, 0, io.Discard); err != nil {
-			b.Fatal(err)
-		}
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			if direct, err := e.directPayload(data); err != nil {
-				b.Fatal(err)
-			} else if !direct {
-				b.Fatal("valid PNG rejected by direct Kitty selector")
-			}
-			if err := enc.EncodePNGID(data, 1, 0, 0, io.Discard); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
 }

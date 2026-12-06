@@ -7,7 +7,6 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
-	"image/png"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -563,37 +562,6 @@ func TestPlanePoolReuseAndExactlyOnce(t *testing.T) {
 	first, second := p.get(1, 1), p.get(1, 1)
 	if first == second {
 		t.Fatal("double release handed the same plane out twice")
-	}
-}
-
-// BenchmarkDecodeKittyPlane measures the kitty-shm plane decode on a
-// screencast-sized frame; allocs/op must read zero at steady state.
-func BenchmarkDecodeKittyPlane(b *testing.B) {
-	img := image.NewRGBA(image.Rect(0, 0, 1280, 720))
-	state := uint32(1)
-	for i := 0; i < len(img.Pix); i += 4 {
-		state = state*1664525 + 1013904223
-		img.Pix[i+0] = uint8(state >> 24)
-		img.Pix[i+3] = 255
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		b.Fatalf("encode png: %v", err)
-	}
-	payload := base64.StdEncoding.EncodeToString(buf.Bytes())
-	e := &ChromiumEngine{}
-	// Warm the base64, reader, decode-state, and plane pools so the loop
-	// measures steady state, not the one-time pool fills.
-	if _, release, err := e.decodeKittyPlane(payload); err == nil {
-		release()
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		_, release, err := e.decodeKittyPlane(payload)
-		if err != nil {
-			b.Fatal(err)
-		}
-		release()
 	}
 }
 

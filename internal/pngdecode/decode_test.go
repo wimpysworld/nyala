@@ -157,30 +157,6 @@ func TestDecoderReturnsBuffersAfterError(t *testing.T) {
 	}
 }
 
-func BenchmarkDecode(b *testing.B) {
-	raw := testPNG(b)
-	for _, tc := range []struct {
-		name   string
-		decode func() (image.Image, error)
-	}{
-		{name: "unpooled", decode: func() (image.Image, error) { return woozypng.Decode(bytes.NewReader(raw)) }},
-		{name: "pooled", decode: func() (image.Image, error) { return Decode(bytes.NewReader(raw)) }},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			if _, err := tc.decode(); err != nil {
-				b.Fatal(err)
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
-				if _, err := tc.decode(); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
 func testPNG(tb testing.TB) []byte {
 	tb.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 2560, 4))

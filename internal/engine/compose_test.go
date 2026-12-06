@@ -420,15 +420,3 @@ func TestComposeFrameOmitsMetaInNormalFlow(t *testing.T) {
 		t.Fatalf("production compose allocations = %v, want 0", got)
 	}
 }
-
-var benchmarkComposedFrame render.Frame
-
-func BenchmarkComposeFrameProduction(b *testing.B) {
-	e := &ChromiumEngine{backend: backendBlock}
-	pending := pendingFrame{img: image.NewRGBA(image.Rect(0, 0, 2, 2))}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		benchmarkComposedFrame = e.composeFrame(pending, nil, nil)
-	}
-}

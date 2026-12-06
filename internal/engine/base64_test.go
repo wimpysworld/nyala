@@ -3,19 +3,16 @@ package engine
 // base64 wiring guard: the live and capture screencast paths base64-decode the
 // Chromium Data field through github.com/emmansun/base64 (SIMD, drop-in
 // encoding/base64 API). These tests guard the byte-identical decode across the blob
-// and padding/newline edge cases, prove malformed input returns the SIMD decoder's
-// error without losing the pooled buffer, and keep an emmansun-vs-stdlib decode
-// benchmark so the win stays measurable. The decode sits inside the measured
-// in_decode span, ahead of the image decode.
+// and padding/newline edge cases, and prove malformed input returns the SIMD
+// decoder's error without losing the pooled buffer. The decode sits inside the
+// measured in_decode span, ahead of the image decode.
 //
 // Run:
 //   go test -run 'TestEmmansunBase64|TestDecodeBase64Pooled' ./internal/engine/
-//   go test -bench BenchmarkBase64Decode -benchmem ./internal/engine/
 
 import (
 	stdb64 "encoding/base64"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 
@@ -158,71 +155,4 @@ func TestDecodeBase64PooledMalformed(t *testing.T) {
 		t.Fatalf("pool returned buffer %p, want borrowed buffer %p", reused, seed)
 	}
 	base64DecodeBufPool.Put(reused)
-}
-
-func benchB64Stdlib(b *testing.B, s string) {
-	b.SetBytes(int64(len(s)))
-	b.ReportAllocs()
-	for range b.N {
-		out, err := stdb64.StdEncoding.DecodeString(s)
-		if err != nil {
-			b.Fatal(err)
-		}
-		_ = out
-	}
-}
-
-func benchB64Emmansun(b *testing.B, s string) {
-	b.SetBytes(int64(len(s)))
-	b.ReportAllocs()
-	for range b.N {
-		out, err := emmb64.StdEncoding.DecodeString(s)
-		if err != nil {
-			b.Fatal(err)
-		}
-		_ = out
-	}
-}
-
-// benchB64EmmansunPooled measures the alloc-killing form: Decode(dst, src) into a
-// reused buffer, so it isolates the SIMD-decode win from the per-call output alloc.
-func benchB64EmmansunPooled(b *testing.B, s string) {
-	b.SetBytes(int64(len(s)))
-	b.ReportAllocs()
-	src := []byte(s)
-	dst := make([]byte, emmb64.StdEncoding.DecodedLen(len(src)))
-	for range b.N {
-		n, err := emmb64.StdEncoding.Decode(dst, src)
-		if err != nil {
-			b.Fatal(err)
-		}
-		_ = n
-	}
-}
-
-// benchB64Pooled measures the wired pooled path on a string input: it calls the real
-// decodeBase64Pooled helper, so it captures the string-src zero-copy view and the
-// pooled-buffer reuse exactly as the live and capture decode paths run them.
-func benchB64Pooled(b *testing.B, s string) {
-	b.SetBytes(int64(len(s)))
-	b.ReportAllocs()
-	for range b.N {
-		out, release, err := decodeBase64Pooled(s)
-		if err != nil {
-			b.Fatal(err)
-		}
-		_ = out
-		release()
-	}
-}
-
-// BenchmarkBase64Decode compares stdlib, emmansun DecodeString, emmansun pooled Decode
-// over a []byte src, and the wired string-input decodeBase64Pooled helper on the
-// representative screencast blob.
-func BenchmarkBase64Decode(b *testing.B) {
-	s := spikeBlob(b)
-	b.Run(fmt.Sprintf("blob-%dB/stdlib", len(s)), func(b *testing.B) { benchB64Stdlib(b, s) })
-	b.Run(fmt.Sprintf("blob-%dB/emmansun", len(s)), func(b *testing.B) { benchB64Emmansun(b, s) })
-	b.Run(fmt.Sprintf("blob-%dB/emmansun-pooled", len(s)), func(b *testing.B) { benchB64EmmansunPooled(b, s) })
-	b.Run(fmt.Sprintf("blob-%dB/pooled-str", len(s)), func(b *testing.B) { benchB64Pooled(b, s) })
 }

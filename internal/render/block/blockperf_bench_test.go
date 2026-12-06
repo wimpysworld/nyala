@@ -1,6 +1,7 @@
 package block
 
 import (
+	"image"
 	"image/color"
 	"io"
 	"testing"
@@ -187,7 +188,7 @@ func BenchmarkBlockOverlay(b *testing.B) {
 			pxW, pxH := render.BlockCaptureSize(render.BlockQuadrant, sz.cols, sz.rows)
 			img := benchImage(pxW, pxH)
 			pristine := br.Compose(render.Frame{Img: img})
-			f := render.Frame{Img: img, Text: benchRuns(sz.rows, true)}
+			f := render.Frame{Img: img, Text: benchRuns(sz.rows)}
 			work := Grid{Cols: sz.cols, Rows: sz.rows, Cells: make([]Cell, len(pristine.Cells))}
 			b.ReportAllocs()
 			for b.Loop() {
@@ -196,4 +197,75 @@ func BenchmarkBlockOverlay(b *testing.B) {
 			}
 		})
 	}
+}
+
+// benchImage builds a pxW x pxH RGBA image whose pixels vary within every
+// scheme sub-cell block, so each cell binarises to a non-flat mask (neither all
+// dark nor all bright). That is the worst case for the compose colour sums: the
+// flat-cell fast path never fires, so every cell runs the bright/dark split.
+func benchImage(pxW, pxH int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, pxW, pxH))
+	for y := range pxH {
+		for x := range pxW {
+			// A checkerboard of dark and bright pixels within each block splits the
+			// luma every cell, and a slow colour drift keeps the averaged colours
+			// distinct rather than a single flat value.
+			v := byte(((x*7 + y*13) & 0x3f) + 64)
+			if (x+y)&1 == 0 {
+				v = byte(((x*5 + y*11) & 0x1f) + 192)
+			}
+			i := img.PixOffset(x, y)
+			img.Pix[i] = v
+			img.Pix[i+1] = v ^ 0x33
+			img.Pix[i+2] = v + 19
+			img.Pix[i+3] = 0xff
+		}
+	}
+	return img
+}
+
+// benchRuns builds one overlay run per row that carries box geometry, CellW,
+// and cached DisplayCells, so the compose boundary recompose runs and the
+// sub-cell background average fires. The runs are short words at a fractional
+// box offset, the shape the engine decode produces.
+func benchRuns(rows int) []render.GlyphRun {
+	const cellCSSW = 8.0
+	runs := make([]render.GlyphRun, 0, rows)
+	for row := range rows {
+		text := "example words on a line to compose"
+		col := 1
+		w := float64(len(text)) * cellCSSW
+		run := render.GlyphRun{
+			Col:          col,
+			Row:          row,
+			Text:         text,
+			FG:           color.RGBA{R: 220, G: 220, B: 220, A: 0xff},
+			X:            float64(col)*cellCSSW + 3, // fractional offset so the recompose has residue
+			Y:            float64(row) * 16,
+			W:            w,
+			H:            16,
+			CellW:        cellCSSW,
+			DisplayCells: render.DisplayWidth(text),
+		}
+		runs = append(runs, run)
+	}
+	return runs
+}
+
+// motionGrid builds a cols x rows grid whose every cell carries a distinct
+// glyph colour, shifted by phase, so consecutive frames change every cell. It is
+// the worst case for the differ: a full-motion scroll where no cell coalesces.
+func motionGrid(cols, rows, phase int) Grid {
+	g := Grid{Cols: cols, Rows: rows, Cells: make([]Cell, cols*rows)}
+	for row := range rows {
+		for col := range cols {
+			v := byte((col + row + phase) * 7 & 0xff)
+			g.Cells[row*cols+col] = Cell{
+				Glyph: 0x2588,
+				FG:    color.RGBA{R: v, G: v ^ 0x55, B: v + 17, A: 0xff},
+				BG:    color.RGBA{R: v + 3, G: v, B: v ^ 0x22, A: 0xff},
+			}
+		}
+	}
+	return g
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/wimpysworld/nyala/internal/cellraster"
 	"github.com/wimpysworld/nyala/internal/render"
 	"github.com/wimpysworld/nyala/internal/render/block"
 	"github.com/wimpysworld/nyala/internal/renderdecode"
@@ -892,100 +890,6 @@ func (e streamTestEngine) Close() error { return nil }
 // solidImage builds a 16 x 16 RGBA image filled with one colour.
 func solidImage(c color.RGBA) *image.RGBA {
 	return solidImageSize(16, 16, c)
-}
-
-// benchStreamImage builds a w x h RGBA viewport bitmap with a deterministic
-// non-uniform pattern, so the block downscale and compose do real work rather
-// than collapsing a flat fill. The pattern is a fixed function of the pixel
-// coordinates, so the bitmap is identical run to run.
-func benchStreamImage(w, h int) *image.RGBA {
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			i := img.PixOffset(x, y)
-			img.Pix[i] = uint8((x * 5) & 0xff)
-			img.Pix[i+1] = uint8((y * 3) & 0xff)
-			img.Pix[i+2] = uint8((x + y) & 0xff)
-			img.Pix[i+3] = 0xff
-		}
-	}
-	return img
-}
-
-// benchStreamRuns builds a deterministic crisp-text overlay: a row of short text
-// runs down the left of the grid, so the block compose folds a representative
-// overlay rather than drawing the bitmap alone.
-func benchStreamRuns(rows int) []render.GlyphRun {
-	fg := color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	runs := make([]render.GlyphRun, 0, rows)
-	for row := range rows {
-		runs = append(runs, render.GlyphRun{
-			Col: 0, Row: row, Text: "nyala line", FG: fg,
-			X: 0, Y: float64(row * 16), W: 80, H: 16,
-		})
-	}
-	return runs
-}
-
-// benchStreamFrame builds the representative text-bearing block frame the
-// RenderStreamFrame benchmark drives, sized to the 120x40 diagnostics grid at the
-// 8x16 cell default (960x640 px). It is deterministic, so the benchmark is stable
-// run to run.
-func benchStreamFrame() render.Frame {
-	return render.Frame{
-		Img:  benchStreamImage(120*cellraster.CellPxW, 40*cellraster.CellPxH),
-		Text: benchStreamRuns(40),
-	}
-}
-
-// BenchmarkRenderStreamFrameUnchanged is the live-path allocation baseline. It
-// drives State.RenderStreamFrame on the block backend through the
-// cell differ at the fixed 120x40 grid, redrawing the same text-bearing frame.
-// The differ is primed with one draw outside the timed loop, so each measured
-// iteration is the diffed steady-state path: an unchanged frame that emits no
-// terminal bytes but still composes the grid. b.ReportAllocs reports allocs/op
-// and B/op for tracking steady-state allocation costs.
-func BenchmarkRenderStreamFrameUnchanged(b *testing.B) {
-	s := NewState(120, 40)
-	s.SetEnabled([]Backend{BackendBlock})
-	var d block.GridDiff
-	s.SetDiff(&d)
-	frame := benchStreamFrame()
-
-	// Prime the differ so the timed loop measures the unchanged-frame steady state,
-	// not the first full repaint.
-	if err := s.RenderStreamFrame(frame, io.Discard); err != nil {
-		b.Fatalf("prime RenderStreamFrame: %v", err)
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		if err := s.RenderStreamFrame(frame, io.Discard); err != nil {
-			b.Fatalf("RenderStreamFrame: %v", err)
-		}
-	}
-}
-
-// BenchmarkRenderStreamFrameChanged is the full-repaint companion to the
-// unchanged-frame baseline. It resets the differ each iteration, so every draw is
-// a first-frame full repaint against a blank screen. It frames the worst-case
-// cost beside the steady-state baseline.
-func BenchmarkRenderStreamFrameChanged(b *testing.B) {
-	s := NewState(120, 40)
-	s.SetEnabled([]Backend{BackendBlock})
-	var d block.GridDiff
-	s.SetDiff(&d)
-	frame := benchStreamFrame()
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		d.Reset()
-		if err := s.RenderStreamFrame(frame, io.Discard); err != nil {
-			b.Fatalf("RenderStreamFrame: %v", err)
-		}
-	}
 }
 
 // diffGridOf builds a cols x rows block grid filled with one cell value, for the

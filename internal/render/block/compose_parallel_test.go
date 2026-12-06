@@ -57,7 +57,7 @@ func TestParallelComposeByteIdentical(t *testing.T) {
 					pxW, pxH := render.BlockCaptureSize(sc.rs, g.cols, g.rows)
 					f := render.Frame{Img: benchImage(pxW, pxH)}
 					if overlay {
-						f.Text = benchRuns(g.rows, true)
+						f.Text = benchRuns(g.rows)
 					}
 
 					var want Grid
@@ -78,7 +78,7 @@ func TestParallelComposeNilPool(t *testing.T) {
 	pc := NewParallelCompose()
 	br := Renderer{Cols: 120, Rows: 40, Scheme: SchemeQuadrant}
 	pxW, pxH := render.BlockCaptureSize(render.BlockQuadrant, 120, 40)
-	f := render.Frame{Img: benchImage(pxW, pxH), Text: benchRuns(40, true)}
+	f := render.Frame{Img: benchImage(pxW, pxH), Text: benchRuns(40)}
 
 	var want Grid
 	br.ComposeInto(&want, f)
@@ -96,7 +96,7 @@ func TestParallelComposeReuse(t *testing.T) {
 	pc := NewParallelCompose()
 	br := Renderer{Cols: 240, Rows: 86, Scheme: SchemeSextant}
 	pxW, pxH := render.BlockCaptureSize(render.BlockSextant, 240, 86)
-	f := render.Frame{Img: benchImage(pxW, pxH), Text: benchRuns(86, true)}
+	f := render.Frame{Img: benchImage(pxW, pxH), Text: benchRuns(86)}
 
 	var want Grid
 	br.ComposeInto(&want, f)
@@ -155,7 +155,7 @@ func TestParallelComposeWithPaletteByteIdentical(t *testing.T) {
 			withPalette := plain
 			withPalette.PaletteLUT = lut
 			pxW, pxH := render.BlockCaptureSize(render.BlockQuadrant, g.cols, g.rows)
-			f := render.Frame{Img: benchImage(pxW, pxH), Text: benchRuns(g.rows, true)}
+			f := render.Frame{Img: benchImage(pxW, pxH), Text: benchRuns(g.rows)}
 
 			var want Grid
 			plain.ComposeInto(&want, f)
@@ -185,7 +185,7 @@ func TestComposeYCbCrWithPaletteByteIdentical(t *testing.T) {
 	withPalette.PaletteLUT = adaptiveTestLUT()
 	pxW, pxH := render.BlockCaptureSize(render.BlockQuadrant, cols, rows)
 	src := patternedYCbCr(image.Rect(0, 0, pxW*2, pxH*2), image.YCbCrSubsampleRatio420)
-	f := render.Frame{Img: src, Text: benchRuns(rows, true)}
+	f := render.Frame{Img: src, Text: benchRuns(rows)}
 
 	var want Grid
 	pc.ComposeYCbCrInto(&plain, &want, f, pool)

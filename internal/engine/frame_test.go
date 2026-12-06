@@ -249,29 +249,3 @@ func absDiff(a, b uint8) uint8 {
 	}
 	return b - a
 }
-
-// BenchmarkDecodeImageBytes measures the non-RGBA (YCbCr) conversion path over a
-// screencast-sized synthetic JPEG frame, the hot decode the block path runs per
-// screencast tick. It encodes once outside the timed loop, so the benchmark isolates
-// the decode plus the bulk draw.Draw conversion.
-func BenchmarkDecodeImageBytes(b *testing.B) {
-	const w, h = 1280, 800
-	src := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			src.Set(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: uint8((x + y) % 256), A: 0xff})
-		}
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: blockScreencastQuality}); err != nil {
-		b.Fatalf("encode benchmark JPEG: %v", err)
-	}
-	raw := buf.Bytes()
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		if _, err := decodeImageBytes(raw); err != nil {
-			b.Fatalf("decode benchmark JPEG: %v", err)
-		}
-	}
-}
