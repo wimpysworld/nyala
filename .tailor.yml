@@ -60,6 +60,7 @@ actions:
     - "robherley/go-test-action@*"
     - "sigstore/cosign-installer@*"
     - "softprops/action-gh-release@*"
+    - "wimpysworld/.github/.github/workflows/rerun-unacquired.yml@*"
   fork_pr_contributor_approval:
     approval_policy: first_time_contributors
 
