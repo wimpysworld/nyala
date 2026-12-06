@@ -39,8 +39,10 @@ func TestWritePressureObserverRequiresSustainedPressureAfterStartup(t *testing.T
 			t.Fatalf("slow sample %d after the reset reported pressure", sample)
 		}
 	}
-	if observer.observe(7 * time.Millisecond) {
-		t.Fatal("fast sample after a short slow run reported pressure")
+	for sample := 1; sample <= writePressureSustainedSamples; sample++ {
+		if observer.observe(7200 * time.Microsecond) {
+			t.Fatalf("adaptive sample %d reported pressure", sample)
+		}
 	}
 }
 
