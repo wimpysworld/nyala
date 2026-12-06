@@ -3,6 +3,7 @@ package viewer
 import (
 	"bufio"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -406,11 +407,15 @@ func kittyParam(p string) (int, bool) {
 // kittyLetter returns the ASCII letter a text-key report names, lower-cased, so
 // the legacy chord tables can key on it. ok is false for any other codepoint.
 func kittyLetter(code int) (letter byte, ok bool) {
+	if code < 0 || code > math.MaxUint8 {
+		return 0, false
+	}
+	b := byte(code)
 	switch {
-	case code >= 'a' && code <= 'z':
-		return byte(code), true
-	case code >= 'A' && code <= 'Z':
-		return byte(code) + ('a' - 'A'), true
+	case b >= 'a' && b <= 'z':
+		return b, true
+	case b >= 'A' && b <= 'Z':
+		return b + ('a' - 'A'), true
 	default:
 		return 0, false
 	}
