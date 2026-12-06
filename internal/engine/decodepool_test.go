@@ -788,14 +788,18 @@ func TestDirectKittyPayloadSelection(t *testing.T) {
 	})
 	t.Run("Kitty plane", func(t *testing.T) {
 		e.SetBackend(backendKitty)
-		e.SetKittyDecode(true)
+		e.mu.Lock()
+		e.kittyDecode = true
+		e.mu.Unlock()
 		direct, err := e.directPayload(valid)
 		if direct || err != nil {
 			t.Fatalf("directPayload() = (%t, %v), want (false, nil)", direct, err)
 		}
 	})
 	t.Run("direct valid", func(t *testing.T) {
-		e.SetKittyDecode(false)
+		e.mu.Lock()
+		e.kittyDecode = false
+		e.mu.Unlock()
 		direct, err := e.directPayload(valid)
 		if !direct || err != nil {
 			t.Fatalf("directPayload() = (%t, %v), want (true, nil)", direct, err)

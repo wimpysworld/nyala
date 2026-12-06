@@ -7,8 +7,6 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +43,31 @@ func waitForTabState(t *testing.T, e *ChromiumEngine, timeout time.Duration, pre
 	}
 }
 
-func waitForFrameCondition(t *testing.T, e *ChromiumEngine, pred func(render.Frame) bool, desc string) render.Frame {
+func newLiveBlockEngine(t *testing.T, profileDir string) *ChromiumEngine {
+	t.Helper()
+	e := New("")
+	if profileDir != "" {
+		if err := e.SetProfileDir(profileDir); err != nil {
+			t.Fatalf("SetProfileDir: %v", err)
+		}
+	}
+	e.SetBackend(render.BackendBlock)
+	e.SetCellPx(8, 16)
+	e.Resize(80, 24)
+	return e
+}
+
+func startLiveBlockEngine(t *testing.T, profileDir, url string) *ChromiumEngine {
+	t.Helper()
+	e := newLiveBlockEngine(t, profileDir)
+	if err := e.Navigate(url); err != nil {
+		t.Fatalf("Navigate %q: %v", url, err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	return e
+}
+
+func waitForFrameCondition(t *testing.T, e *ChromiumEngine, pred func(render.Frame) bool, desc string) {
 	t.Helper()
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
@@ -57,11 +79,12 @@ func waitForFrameCondition(t *testing.T, e *ChromiumEngine, pred func(render.Fra
 				t.Fatalf("frames closed while waiting for %s (streamErr=%v, lastText=%q)", desc, e.StreamError(), lastText)
 			}
 			lastText = frameRunsText(f.Text)
-			if pred(f) {
-				return f
-			}
+			matched := pred(f)
 			if f.Release != nil {
 				f.Release()
+			}
+			if matched {
+				return
 			}
 		case <-deadline.C:
 			t.Fatalf("timed out waiting for %s (lastText=%q)", desc, lastText)
@@ -135,25 +158,14 @@ window.addEventListener('message', function(ev) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	e := New("")
-	e.SetBackend(render.BackendBlock)
-	e.SetCellPx(8, 16)
-	e.Resize(80, 24)
-	if err := e.Navigate(srv.URL + "/opener"); err != nil {
-		t.Fatalf("Navigate opener: %v", err)
-	}
-	t.Cleanup(func() { _ = e.Close() })
+	e := startLiveBlockEngine(t, "", srv.URL+"/opener")
 
-	f := waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "OPENER_WAITING_TOKEN")
 	}, "opener initial text")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Click the full-width top-left button in the opener to trigger window.open.
-	e.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 1})
-	e.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 1})
+	clickCells(e, 1, 5, 1)
 
 	st := waitForTabState(t, e, 10*time.Second, func(s TabState) bool {
 		return s.Count == 2 && s.Active == 1
@@ -164,35 +176,27 @@ window.addEventListener('message', function(ev) {
 		}, "popup URL commit")
 	}
 
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		txt := frameRunsText(f.Text)
 		return strings.Contains(txt, "POPUP_VISIBLE_TOKEN") && !strings.Contains(txt, "OPENER_WAITING_TOKEN")
 	}, "popup text rendered without opener text")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Click the popup button to postMessage to window.opener and call window.close().
-	e.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 1})
-	e.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 1})
+	clickCells(e, 1, 5, 1)
 
 	waitForTabState(t, e, 10*time.Second, func(s TabState) bool {
 		return s.Count == 1 && s.Active == 0
 	}, "return focus to opener after window.close()")
 
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		txt := frameRunsText(f.Text)
 		return strings.Contains(txt, "OPENER_GOT_HANDSHAKE_OK") && !strings.Contains(txt, "POPUP_VISIBLE_TOKEN")
 	}, "opener updated with postMessage payload")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Click the second button (rows 5..9) to open a slow-loading popup whose
 	// headers commit immediately while the body streams 250ms later, keeping
 	// document.readyState == "loading" at target attach time.
-	e.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 6})
-	e.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 6})
+	clickCells(e, 1, 5, 6)
 
 	st = waitForTabState(t, e, 10*time.Second, func(s TabState) bool {
 		return s.Count == 2 && s.Active == 1
@@ -203,15 +207,12 @@ window.addEventListener('message', function(ev) {
 		}, "slow popup URL commit")
 	}
 
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		txt := frameRunsText(f.Text)
 		return f.AfterFCP &&
 			strings.Contains(txt, "SLOW_POPUP_VISIBLE_TOKEN") &&
 			!strings.Contains(txt, "OPENER_GOT_HANDSHAKE_OK")
 	}, "slow popup AfterFCP frame and Block text overlay")
-	if f.Release != nil {
-		f.Release()
-	}
 }
 
 // TestLiveTabSwitchIsolation verifies that switching between two tabs on a
@@ -243,21 +244,11 @@ func TestLiveTabSwitchIsolation(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	e := New("")
-	e.SetBackend(render.BackendBlock)
-	e.SetCellPx(8, 16)
-	e.Resize(80, 24)
-	if err := e.Navigate(srv.URL + "/red"); err != nil {
-		t.Fatalf("Navigate /red: %v", err)
-	}
-	t.Cleanup(func() { _ = e.Close() })
+	e := startLiveBlockEngine(t, "", srv.URL+"/red")
 
-	f := waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		return countColour(f.Img, redRGB) > 5000 && strings.Contains(frameRunsText(f.Text), "ALPHA_ONLY_TOKEN")
 	}, "red tab pixels and text")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	e.Find("redmatch")
 	if got := e.FindState(); got.Query != "redmatch" || got.Total != 2 || got.Current != 1 {
@@ -274,16 +265,13 @@ func TestLiveTabSwitchIsolation(t *testing.T) {
 		t.Fatalf("tab 1 FindState leaked from tab 0: got %+v, want empty", got)
 	}
 
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		txt := frameRunsText(f.Text)
 		return countColour(f.Img, blueRGB) > 5000 &&
 			countColour(f.Img, redRGB) == 0 &&
 			strings.Contains(txt, "BETA_ONLY_TOKEN") &&
 			!strings.Contains(txt, "ALPHA_ONLY_TOKEN")
 	}, "blue tab isolated pixels and text")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	e.Find("bluematch")
 	if got := e.FindState(); got.Query != "bluematch" || got.Total != 3 || got.Current != 1 {
@@ -301,16 +289,13 @@ func TestLiveTabSwitchIsolation(t *testing.T) {
 		t.Fatalf("tab 0 FindState after switch back = %+v, want redmatch 1/2", got)
 	}
 
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		txt := frameRunsText(f.Text)
 		return countColour(f.Img, redRGB) > 5000 &&
 			countColour(f.Img, blueRGB) == 0 &&
 			strings.Contains(txt, "ALPHA_ONLY_TOKEN") &&
 			!strings.Contains(txt, "BETA_ONLY_TOKEN")
 	}, "red tab isolated pixels and text after switch back")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Closing tab 0 (launchPrivate's root tab) must keep the browser and tab 1 alive.
 	if err := e.CloseTab(); err != nil {
@@ -319,13 +304,10 @@ func TestLiveTabSwitchIsolation(t *testing.T) {
 	if st := e.TabState(); st.Count != 1 || st.Active != 0 {
 		t.Fatalf("TabState after closing tab 0 = %+v, want Count=1 Active=0", st)
 	}
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		txt := frameRunsText(f.Text)
 		return countColour(f.Img, blueRGB) > 5000 && strings.Contains(txt, "BETA_ONLY_TOKEN")
 	}, "surviving tab 1 after private root tab 0 closed")
-	if f.Release != nil {
-		f.Release()
-	}
 }
 
 // TestLiveConcurrentInstanceTargetIsolation verifies that two ChromiumEngine
@@ -337,10 +319,7 @@ func TestLiveConcurrentInstanceTargetIsolation(t *testing.T) {
 		t.Skipf("no Chromium for the live test: %v", err)
 	}
 
-	profileDir := filepath.Join(t.TempDir(), "profile")
-	t.Cleanup(func() {
-		_ = exec.Command("pkill", "-9", "-f", "--user-data-dir="+profileDir).Run() //nolint:gosec,noctx // profileDir is a t.TempDir path
-	})
+	profileDir := liveTempProfileDir(t)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) {
@@ -356,23 +335,10 @@ func TestLiveConcurrentInstanceTargetIsolation(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	startEngine := func(name string) *ChromiumEngine {
-		e := New("")
-		if err := e.SetProfileDir(profileDir); err != nil {
-			t.Fatalf("%s SetProfileDir: %v", name, err)
-		}
-		e.SetBackend(render.BackendBlock)
-		e.SetCellPx(8, 16)
-		e.Resize(80, 24)
-		if err := e.Navigate(srv.URL + "/page?name=" + name); err != nil {
-			t.Fatalf("%s Navigate: %v", name, err)
-		}
-		t.Cleanup(func() { _ = e.Close() })
-		f := waitForFrameCondition(t, e, func(f render.Frame) bool {
+		e := startLiveBlockEngine(t, profileDir, srv.URL+"/page?name="+name)
+		waitForFrameCondition(t, e, func(f render.Frame) bool {
 			return strings.Contains(frameRunsText(f.Text), "TOKEN_"+name)
 		}, name+" initial frame")
-		if f.Release != nil {
-			f.Release()
-		}
 		return e
 	}
 
@@ -388,15 +354,11 @@ func TestLiveConcurrentInstanceTargetIsolation(t *testing.T) {
 	if err := e1.NewTab(srv.URL + "/page?name=INST1_B"); err != nil {
 		t.Fatalf("e1 NewTab: %v", err)
 	}
-	f := waitForFrameCondition(t, e1, func(f render.Frame) bool {
+	waitForFrameCondition(t, e1, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "TOKEN_INST1_B")
 	}, "e1 tab 2 frame")
-	if f.Release != nil {
-		f.Release()
-	}
 
-	e1.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 1})
-	e1.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 1})
+	clickCells(e1, 1, 5, 1)
 	st1 := waitForTabState(t, e1, 10*time.Second, func(s TabState) bool {
 		return s.Count == 3 && s.Active == 2
 	}, "e1 adopted its popup")
@@ -405,12 +367,9 @@ func TestLiveConcurrentInstanceTargetIsolation(t *testing.T) {
 	if err := e2.NewTab(srv.URL + "/page?name=INST2_B"); err != nil {
 		t.Fatalf("e2 NewTab: %v", err)
 	}
-	f = waitForFrameCondition(t, e2, func(f render.Frame) bool {
+	waitForFrameCondition(t, e2, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "TOKEN_INST2_B")
 	}, "e2 tab 2 frame")
-	if f.Release != nil {
-		f.Release()
-	}
 	st2 := e2.TabState()
 
 	if st1.Count != 3 || st2.Count != 2 {
@@ -452,12 +411,9 @@ func TestLiveConcurrentInstanceTargetIsolation(t *testing.T) {
 	if err := e2.SwitchTab(-1); err != nil {
 		t.Fatalf("e2 SwitchTab(-1): %v", err)
 	}
-	f = waitForFrameCondition(t, e2, func(f render.Frame) bool {
+	waitForFrameCondition(t, e2, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "TOKEN_INST2_A")
 	}, "e2 surviving tab after e1 closed")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Close e2's remaining two tabs; the final CloseTab must close Frames cleanly
 	// with StreamError == nil and terminate the shared Chromium process.
@@ -487,10 +443,7 @@ func TestLiveTargetAttach(t *testing.T) {
 		t.Skipf("no Chromium for the live test: %v", err)
 	}
 
-	profileDir := filepath.Join(t.TempDir(), "profile")
-	t.Cleanup(func() {
-		_ = exec.Command("pkill", "-9", "-f", "--user-data-dir="+profileDir).Run() //nolint:gosec,noctx // profileDir is a t.TempDir path
-	})
+	profileDir := liveTempProfileDir(t)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/opener", func(w http.ResponseWriter, _ *http.Request) {
@@ -527,39 +480,22 @@ document.getElementById('cookie').textContent = 'COOKIE_' + document.cookie;
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	e1 := New("")
-	if err := e1.SetProfileDir(profileDir); err != nil {
-		t.Fatalf("e1 SetProfileDir: %v", err)
-	}
-	e1.SetBackend(render.BackendBlock)
-	e1.SetCellPx(8, 16)
-	e1.Resize(80, 24)
-	if err := e1.Navigate(srv.URL + "/opener"); err != nil {
-		t.Fatalf("e1 Navigate: %v", err)
-	}
-	t.Cleanup(func() { _ = e1.Close() })
+	e1 := startLiveBlockEngine(t, profileDir, srv.URL+"/opener")
 
-	f := waitForFrameCondition(t, e1, func(f render.Frame) bool {
+	waitForFrameCondition(t, e1, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "OPENER_READY_TOKEN")
 	}, "e1 opener ready")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	pid := liveReadLockPID(t, profileDir)
 
 	// Open child window with window.opener preserved, then detach it from e1.
-	e1.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 1})
-	e1.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 1})
+	clickCells(e1, 1, 5, 1)
 	st := waitForTabState(t, e1, 10*time.Second, func(s TabState) bool {
 		return s.Count == 2 && s.Active == 1
 	}, "e1 adopted child tab")
-	f = waitForFrameCondition(t, e1, func(f render.Frame) bool {
+	waitForFrameCondition(t, e1, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "ATTACHED_CHILD_TOKEN")
 	}, "e1 child rendered before detach")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	childID := st.Tabs[1].ID
 	if ok := e1.DetachTab(func(targetID string) bool { return targetID == childID }); !ok {
@@ -568,22 +504,13 @@ document.getElementById('cookie').textContent = 'COOKIE_' + document.cookie;
 	if st1 := e1.TabState(); st1.Count != 1 || st1.Active != 0 {
 		t.Fatalf("e1 TabState after DetachTab = %+v, want Count=1 Active=0", st1)
 	}
-	f = waitForFrameCondition(t, e1, func(f render.Frame) bool {
+	waitForFrameCondition(t, e1, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "OPENER_READY_TOKEN")
 	}, "e1 returned to opener after detach")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Attaching to an unknown target ID must fail fast without spawning a browser.
-	eBad := New("")
-	if err := eBad.SetProfileDir(profileDir); err != nil {
-		t.Fatalf("eBad SetProfileDir: %v", err)
-	}
+	eBad := newLiveBlockEngine(t, profileDir)
 	eBad.SetAttachTargetID("NONEXISTENT_TARGET_ID")
-	eBad.SetBackend(render.BackendBlock)
-	eBad.SetCellPx(8, 16)
-	eBad.Resize(80, 24)
 	if err := eBad.Navigate(""); err == nil {
 		_ = eBad.Close()
 		t.Fatal("eBad Navigate with nonexistent target ID = nil, want error")
@@ -591,42 +518,29 @@ document.getElementById('cookie').textContent = 'COOKIE_' + document.cookie;
 	_ = eBad.Close()
 
 	// Attach e2 to the detached child target without navigating.
-	e2 := New("")
-	if err := e2.SetProfileDir(profileDir); err != nil {
-		t.Fatalf("e2 SetProfileDir: %v", err)
-	}
+	e2 := newLiveBlockEngine(t, profileDir)
 	e2.SetAttachTargetID(childID)
-	e2.SetBackend(render.BackendBlock)
-	e2.SetCellPx(8, 16)
-	e2.Resize(80, 24)
 	if err := e2.Navigate(""); err != nil {
 		t.Fatalf("e2 Navigate(--target %s): %v", childID, err)
 	}
 	t.Cleanup(func() { _ = e2.Close() })
 
-	f = waitForFrameCondition(t, e2, func(f render.Frame) bool {
+	waitForFrameCondition(t, e2, func(f render.Frame) bool {
 		txt := frameRunsText(f.Text)
 		return f.AfterFCP &&
 			strings.Contains(txt, "ATTACHED_CHILD_TOKEN") &&
 			strings.Contains(txt, "SHARED_COOKIE_OK")
 	}, "e2 attached child AfterFCP frame with cookie")
-	if f.Release != nil {
-		f.Release()
-	}
 	if got := e2.CurrentURL(); !strings.Contains(got, "/child") {
 		t.Fatalf("e2 CurrentURL = %q, want /child", got)
 	}
 
 	// Click PING_OPENER inside e2 to prove window.opener survived cross-instance attach.
-	e2.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 1})
-	e2.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 1})
+	clickCells(e2, 1, 5, 1)
 
-	f = waitForFrameCondition(t, e1, func(f render.Frame) bool {
+	waitForFrameCondition(t, e1, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "OPENER_GOT_FROM_ATTACHED")
 	}, "e1 opener received postMessage from attached e2")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Closing e2 must leave e1 and the shared browser alive and undisturbed.
 	if err := e2.Close(); err != nil {
@@ -659,10 +573,7 @@ func TestLiveMuxHandoffFallback(t *testing.T) {
 		t.Skipf("no Chromium for the live test: %v", err)
 	}
 
-	profileDir := filepath.Join(t.TempDir(), "profile")
-	t.Cleanup(func() {
-		_ = exec.Command("pkill", "-9", "-f", "--user-data-dir="+profileDir).Run() //nolint:gosec,noctx // profileDir is a t.TempDir path
-	})
+	profileDir := liveTempProfileDir(t)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/home", func(w http.ResponseWriter, _ *http.Request) {
@@ -698,10 +609,7 @@ func TestLiveMuxHandoffFallback(t *testing.T) {
 		lastAccessState bool
 	)
 
-	e := New("")
-	if err := e.SetProfileDir(profileDir); err != nil {
-		t.Fatalf("SetProfileDir: %v", err)
-	}
+	e := newLiveBlockEngine(t, profileDir)
 	e.SetNewTargetHandler(func(targetID string, canAccessOpener bool) bool {
 		mu.Lock()
 		handlerCalls++
@@ -710,20 +618,14 @@ func TestLiveMuxHandoffFallback(t *testing.T) {
 		mu.Unlock()
 		return false
 	})
-	e.SetBackend(render.BackendBlock)
-	e.SetCellPx(8, 16)
-	e.Resize(80, 24)
 	if err := e.Navigate(srv.URL + "/home"); err != nil {
 		t.Fatalf("Navigate /home: %v", err)
 	}
 	t.Cleanup(func() { _ = e.Close() })
 
-	f := waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "HOME_FALLBACK_TOKEN")
 	}, "home initial frame")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// Single-tab DetachTab must be refused.
 	if e.DetachTab(func(string) bool { return true }) {
@@ -732,18 +634,14 @@ func TestLiveMuxHandoffFallback(t *testing.T) {
 
 	// Clicking target="_blank" rel="noopener" invokes newTargetHandler; returning
 	// false must fall back to Layer 1 adoption without dropping the navigation.
-	e.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 1})
-	e.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 1})
+	clickCells(e, 1, 5, 1)
 
 	st := waitForTabState(t, e, 10*time.Second, func(s TabState) bool {
 		return s.Count == 2 && s.Active == 1
 	}, "fallback adopted blank tab")
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "BLANK_FALLBACK_TOKEN")
 	}, "blank tab rendered in Layer 1 after handler returned false")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	mu.Lock()
 	calls, gotID, gotAccess := handlerCalls, lastHandlerID, lastAccessState
@@ -763,12 +661,9 @@ func TestLiveMuxHandoffFallback(t *testing.T) {
 	if fs := e.FindState(); fs.Total != 1 {
 		t.Fatalf("FindState after failed DetachTab = %+v, want Total=1 on surviving tab", fs)
 	}
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "BLANK_FALLBACK_TOKEN")
 	}, "blank tab resumed streaming after failed DetachTab")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	// DetachTab returning true must detach without closing the Chromium target.
 	detachedID := st.Tabs[1].ID
@@ -778,12 +673,9 @@ func TestLiveMuxHandoffFallback(t *testing.T) {
 	if stAfter := e.TabState(); stAfter.Count != 1 || stAfter.Active != 0 {
 		t.Fatalf("TabState after successful DetachTab = %+v, want Count=1 Active=0", stAfter)
 	}
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "HOME_FALLBACK_TOKEN")
 	}, "home tab resumed after DetachTab")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	liveTargets, err := ListTargets(t.Context(), profileDir, "")
 	if err != nil {
@@ -806,18 +698,14 @@ func TestLiveMuxHandoffFallback(t *testing.T) {
 	handlerCalls = 0
 	mu.Unlock()
 
-	e.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 6})
-	e.SendMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 6})
+	clickCells(e, 1, 5, 6)
 
 	waitForTabState(t, e, 10*time.Second, func(s TabState) bool {
 		return s.Count == 2 && s.Active == 1
 	}, "window.open popup adopted into Layer 1")
-	f = waitForFrameCondition(t, e, func(f render.Frame) bool {
+	waitForFrameCondition(t, e, func(f render.Frame) bool {
 		return strings.Contains(frameRunsText(f.Text), "POPUP_LAYER1_TOKEN")
 	}, "popup rendered in Layer 1")
-	if f.Release != nil {
-		f.Release()
-	}
 
 	mu.Lock()
 	popupCalls := handlerCalls

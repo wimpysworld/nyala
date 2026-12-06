@@ -12,11 +12,6 @@ import (
 
 var chromiumNames = []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"}
 
-type browserCandidate struct {
-	path   string
-	family string
-}
-
 type browserDiscovery struct {
 	goos, home, username string
 	getenv               func(string) string
@@ -43,15 +38,15 @@ func (d browserDiscovery) resolve(flag string) (string, error) {
 		}
 	}
 	for _, candidate := range d.candidates() {
-		if path, err := d.lookPath(candidate.path); err == nil {
+		if path, err := d.lookPath(candidate); err == nil {
 			return filepath.Abs(path)
 		}
 	}
 	return "", fmt.Errorf("no Chromium found: set --browser, NYALA_BROWSER or CHROME_PATH; searched Chrome/Chromium on PATH, native installations and active Nix profiles, then Brave and Edge")
 }
 
-func (d browserDiscovery) candidates() []browserCandidate {
-	var candidates []browserCandidate
+func (d browserDiscovery) candidates() []string {
+	var candidates []string
 	seen := make(map[string]bool)
 	for _, family := range []string{"chromium", "brave", "edge"} {
 		paths := append([]string{}, d.names(family)...)
@@ -71,7 +66,7 @@ func (d browserDiscovery) candidates() []browserCandidate {
 			}
 			if !seen[key] {
 				seen[key] = true
-				candidates = append(candidates, browserCandidate{path: path, family: family})
+				candidates = append(candidates, path)
 			}
 		}
 	}

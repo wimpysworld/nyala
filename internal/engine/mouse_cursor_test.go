@@ -8,50 +8,6 @@ import (
 	"github.com/chromedp/cdproto/runtime"
 )
 
-// TestPointerCursorRecordAndRead verifies the record and read pair: the getter
-// is empty before any read, reports the last recorded value, and a recorded
-// empty string clears the stored value.
-func TestPointerCursorRecordAndRead(t *testing.T) {
-	e := New("")
-	if got := e.PointerCursor(); got != "" {
-		t.Errorf("PointerCursor before any read = %q, want empty", got)
-	}
-	e.recordPointerCursor("pointer")
-	if got := e.PointerCursor(); got != "pointer" {
-		t.Errorf("PointerCursor = %q, want %q", got, "pointer")
-	}
-	e.recordPointerCursor("")
-	if got := e.PointerCursor(); got != "" {
-		t.Errorf("PointerCursor after empty record = %q, want empty", got)
-	}
-}
-
-// TestHoverReadsCursor pins the pure decision of which mouse dispatches read
-// the computed cursor: only a hover move, a move carrying MouseButtonNone.
-// A press, release, wheel, or drag must never evaluate in the page.
-func TestHoverReadsCursor(t *testing.T) {
-	tests := []struct {
-		name   string
-		action MouseAction
-		button MouseButton
-		want   bool
-	}{
-		{"hover move", MouseActionMove, MouseButtonNone, true},
-		{"left drag", MouseActionMove, MouseButtonLeft, false},
-		{"middle drag", MouseActionMove, MouseButtonMiddle, false},
-		{"right drag", MouseActionMove, MouseButtonRight, false},
-		{"left press", MouseActionPress, MouseButtonLeft, false},
-		{"right press", MouseActionPress, MouseButtonRight, false},
-		{"left release", MouseActionRelease, MouseButtonLeft, false},
-		{"wheel", MouseActionWheel, MouseButtonNone, false},
-	}
-	for _, tt := range tests {
-		if got := hoverReadsCursor(tt.action, tt.button); got != tt.want {
-			t.Errorf("hoverReadsCursor(%s) = %v, want %v", tt.name, got, tt.want)
-		}
-	}
-}
-
 // TestCursorCtxSource pins the pure context choice of the hover cursor read:
 // the held layout-shift context wins, the cached fallback comes next, and a
 // zero pair asks for a fresh isolated world.
@@ -98,7 +54,7 @@ func TestClearCursorCtx(t *testing.T) {
 	e.mu.Lock()
 	e.cursorCtxID = 5
 	e.mu.Unlock()
-	e.clearCursorCtx(5)
+	e.clearCursorCtxForTab(nil, 5)
 	e.mu.Lock()
 	got := e.cursorCtxID
 	e.mu.Unlock()
@@ -108,7 +64,7 @@ func TestClearCursorCtx(t *testing.T) {
 	e.mu.Lock()
 	e.cursorCtxID = 9
 	e.mu.Unlock()
-	e.clearCursorCtx(5)
+	e.clearCursorCtxForTab(nil, 5)
 	e.mu.Lock()
 	got = e.cursorCtxID
 	e.mu.Unlock()

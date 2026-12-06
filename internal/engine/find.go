@@ -171,13 +171,9 @@ func (e *ChromiumEngine) FindState() FindState {
 	return e.find
 }
 
-// resetFind drops the search state on a main-frame commit: the new document
-// carries neither the highlights nor the page-side state, so a stale count must
-// not survive the navigation.
-func (e *ChromiumEngine) resetFind() {
-	e.resetFindForTab(nil)
-}
-
+// resetFindForTab drops the search state on a main-frame commit: the new
+// document carries neither the highlights nor the page-side state, so a stale
+// count must not survive the navigation.
 func (e *ChromiumEngine) resetFindForTab(tab *tabEntry) {
 	e.mu.Lock()
 	if tab != nil {
@@ -266,16 +262,12 @@ func (e *ChromiumEngine) findConfigLocked(op findOp, query string, step int) (fi
 	}, true
 }
 
-// applyFindResult folds one dispatch outcome into the search state. A failure
-// keeps the last known counts and marks the state failed, because the previous
-// search's highlights are still painted on the page. A success adopts the page's
-// settled scroll offset as the engine's held offset, so a revealing scroll
-// leaves the wheel transport, the Home key, and crash recovery aligned with
-// where the page actually sits.
-func (e *ChromiumEngine) applyFindResult(res findResult, err error) {
-	e.applyFindResultForTab(nil, res, err)
-}
-
+// applyFindResultForTab folds one dispatch outcome into the search state. A
+// failure keeps the last known counts and marks the state failed, because the
+// previous search's highlights are still painted on the page. A success adopts
+// the page's settled scroll offset as the engine's held offset, so a revealing
+// scroll leaves the wheel transport, the Home key, and crash recovery aligned
+// with where the page actually sits.
 func (e *ChromiumEngine) applyFindResultForTab(tab *tabEntry, res findResult, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

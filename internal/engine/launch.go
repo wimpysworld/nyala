@@ -116,13 +116,7 @@ const surfaceFloorPx = 16
 // non-zero surface rather than a blank one.
 func (e *ChromiumEngine) surfaceSize(cols, rows int) (pxW, pxH int) {
 	w, h := render.GraphicsCaptureSize(cols, rows, e.cellW, e.cellH)
-	if w < surfaceFloorPx {
-		w = surfaceFloorPx
-	}
-	if h < surfaceFloorPx {
-		h = surfaceFloorPx
-	}
-	return w, h
+	return max(w, surfaceFloorPx), max(h, surfaceFloorPx)
 }
 
 // screencastCap returns the painted device surface the screencast is capped to:
@@ -921,25 +915,7 @@ func (e *ChromiumEngine) launchShared(cfg allocatorConfig) (context.Context, con
 			var targetCancel context.CancelFunc
 			targetCtx, targetCancel, err = newInstanceTarget(holder)
 			if err == nil {
-				cancel := func() {
-					targetCancel()
-					closeSocket()
-				}
-				closeTarget := func(context.Context) error {
-					if targetCtx.Err() != nil {
-						return nil
-					}
-					return chromedp.Cancel(targetCtx)
-				}
-				terminate := func(ctx context.Context, pid int) error {
-					return terminateOwnedBrowser(ctx, pid, cfg.profileDir)
-				}
-				e.mu.Lock()
-				e.browserCtx = holder
-				e.browserCancel = closeSocket
-				e.initialTabCancel = targetCancel
-				e.mu.Unlock()
-				return targetCtx, cancel, sharedCloseOp(guard, closeTarget, terminate, closeSocket), nil
+				return e.bindSharedTarget(holder, targetCtx, targetCancel, closeSocket, guard, cfg.profileDir)
 			}
 			closeSocket()
 		}
@@ -1017,6 +993,10 @@ func (e *ChromiumEngine) attachSharedTarget(cfg allocatorConfig, targetID target
 		return fail(fmt.Errorf("attach target %q: live page target not found in profile %q", targetID, cfg.profileDir))
 	}
 	targetCtx, targetCancel := chromedp.NewContext(holder, chromedp.WithTargetID(targetID))
+	return e.bindSharedTarget(holder, targetCtx, targetCancel, closeSocket, guard, cfg.profileDir)
+}
+
+func (e *ChromiumEngine) bindTargetSession(holder, targetCtx context.Context, targetCancel, closeSocket context.CancelFunc) (context.CancelFunc, func(context.Context) error) {
 	cancel := func() {
 		targetCancel()
 		closeSocket()
@@ -1027,14 +1007,19 @@ func (e *ChromiumEngine) attachSharedTarget(cfg allocatorConfig, targetID target
 		}
 		return chromedp.Cancel(targetCtx)
 	}
-	terminate := func(ctx context.Context, pid int) error {
-		return terminateOwnedBrowser(ctx, pid, cfg.profileDir)
-	}
 	e.mu.Lock()
 	e.browserCtx = holder
 	e.browserCancel = closeSocket
 	e.initialTabCancel = targetCancel
 	e.mu.Unlock()
+	return cancel, closeTarget
+}
+
+func (e *ChromiumEngine) bindSharedTarget(holder, targetCtx context.Context, targetCancel, closeSocket context.CancelFunc, guard *profileGuard, profileDir string) (context.Context, context.CancelFunc, func(context.Context) error, error) {
+	cancel, closeTarget := e.bindTargetSession(holder, targetCtx, targetCancel, closeSocket)
+	terminate := func(ctx context.Context, pid int) error {
+		return terminateOwnedBrowser(ctx, pid, profileDir)
+	}
 	return targetCtx, cancel, sharedCloseOp(guard, closeTarget, terminate, closeSocket), nil
 }
 
@@ -1244,21 +1229,7 @@ func (e *ChromiumEngine) launchRemote(url string) (context.Context, context.Canc
 		closeSocket()
 		return nil, nil, nil, remoteError(url, err)
 	}
-	cancel := func() {
-		targetCancel()
-		closeSocket()
-	}
-	closeTarget := func(context.Context) error {
-		if targetCtx.Err() != nil {
-			return nil
-		}
-		return chromedp.Cancel(targetCtx)
-	}
-	e.mu.Lock()
-	e.browserCtx = holder
-	e.browserCancel = closeSocket
-	e.initialTabCancel = targetCancel
-	e.mu.Unlock()
+	cancel, closeTarget := e.bindTargetSession(holder, targetCtx, targetCancel, closeSocket)
 	return targetCtx, cancel, remoteCloseOp(closeTarget, closeSocket), nil
 }
 

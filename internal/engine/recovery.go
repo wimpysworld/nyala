@@ -80,59 +80,21 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		return nil, err
 	}
 
-	// Feed a bounded, drop-oldest queue to a small pool of decode
-	// workers, so several frames decode in parallel and the block-backend frame rate is
-	// no longer capped by a single ~28 ms decode. A collector re-serialises the pool by
-	// arrival sequence, so the live screen stays monotonic.
-	workers := decodeWorkerCount()
-	rawQ := newRawFrameQueue(workers + 1)
-	// acks is the unbounded FIFO the ack pump drains. The pump starts before
-	// StartScreencast, so the first delivered frame can release Chromium's in-flight
-	// credit at once without running a CDP command on the event goroutine.
-	acks := newAckQueue()
-	ackPumpDone := make(chan struct{})
-	ts := &textSync{}
-	// reSnap, reflow, and scroll clock the snapshot goroutine off the page, not off
-	// frame delivery: reSnap fires an immediate re-snapshot on resize or backend
-	// switch (restartStream), reflow carries the debounced networkAlmostIdle late
-	// reflow (watchLifecycle), and scroll carries the debounced scroll-offset change the
-	// frame loop detects. Each is capacity 1 latest-wins, so a burst coalesces to one
-	// wake. All are goroutine-scoped to this stream, so streamCtx cancellation stops
-	// the goroutines cleanly on tab switch or session teardown.
-	reSnap := make(chan struct{}, 1)
-	reflow := make(chan struct{}, 1)
-	scroll := make(chan struct{}, 1)
-	// reEmit carries the held-frame re-emit poke from the snapshot goroutine to the
-	// frame loop, so a static page repaints with text once the snapshot publishes.
-	// Capacity 1 latest-wins, so a burst of publishes coalesces to one re-emit.
-	reEmit := make(chan struct{}, 1)
+	plumb := newStreamPlumbing(ctx)
 	lifecycle := tab0.lifecycle
-	streamCtx, streamCancel := context.WithCancel(ctx)
 	tabOps := newTabOpQueue()
 	crashed = make(chan struct{})
 	crashedOnce := &sync.Once{}
 	if err := e.activateSession(ctx, func() {
-		e.streamCtx = streamCtx
-		e.streamCancel = streamCancel
-		e.rawQ = rawQ
-		e.acks = acks
-		e.ackPumpDone = ackPumpDone
-		e.text = ts
-		e.reSnap = reSnap
-		e.reflow = reflow
-		e.scroll = scroll
-		e.reEmit = reEmit
+		plumb.installLocked(e)
 		e.lifecycle = lifecycle
 		e.timing = timer
-		e.screencastFmt = screencastFmt{}
-		e.screencastStarted = false
-		e.streamSeq = 0
 		e.tabOps = tabOps
 		e.sessionCrashed = crashed
 		e.sessionCrashedOnce = crashedOnce
 		tab0.colourScheme = e.colourScheme
 	}); err != nil {
-		streamCancel()
+		plumb.streamCancel()
 		e.teardownSession()
 		return nil, err
 	}
@@ -144,23 +106,7 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	e.watchLifecycleForTab(tab0)
 	e.registerTabScreencastListener(tab0)
 	e.watchBrowserTargets(browserCtx, tabOps)
-	go func() {
-		defer close(ackPumpDone)
-		e.ackPump(streamCtx, acks)
-	}()
-	{
-		// Live: a pool of decode workers feeds one collector that re-serialises them by
-		// arrival sequence and owns the compose, the held-frame re-emit, the scroll
-		// tracking, and the frame send. The decoded channel is buffered to the worker
-		// count so a finished worker never blocks handing off to the collector. The
-		// pipeline completion joins both the collector and every worker.
-		decoded := make(chan decodedFrame, workers)
-		publisherDone := make(chan struct{})
-		e.mu.Lock()
-		e.framePublisherDone = publisherDone
-		e.mu.Unlock()
-		go e.runDecodePipeline(streamCtx, rawQ, decoded, frames, ts, scroll, reEmit, workers, publisherDone)
-	}
+	plumb.startDecode(e, frames)
 
 	// Dispatch raw Page.navigate and wait only for its matching main-frame commit.
 	// Capture starts after that commit, so about:blank can never enter the raw queue
@@ -188,16 +134,11 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 	timer.mark(labelScreencastStarted)
 	// Text sync starts only after the committed document exists. Its first
 	// snapshot separately waits for this main frame's first contentful paint.
-	textSyncDone := make(chan struct{})
+	plumb.startTextSync(e)
 	tabWorkerDone := make(chan struct{})
 	e.mu.Lock()
-	e.textSyncDone = textSyncDone
 	e.tabWorkerDone = tabWorkerDone
 	e.mu.Unlock()
-	go func() {
-		defer close(textSyncDone)
-		e.runTextSync(streamCtx, ts, reSnap, reflow, scroll, reEmit)
-	}()
 	// Start the serialised tab worker after initial tab 0 setup finishes so any
 	// Target.targetCreated queued during load drains cleanly without racing startup.
 	go e.runTabWorker(browserCtx, tabOps, tabWorkerDone)
@@ -209,17 +150,95 @@ func (e *ChromiumEngine) startSession() (crashed chan struct{}, err error) {
 		go func() {
 			select {
 			case <-lifecycle.fcp:
-			case <-streamCtx.Done():
+			case <-plumb.streamCtx.Done():
 				return
 			}
 			wheel := input.DispatchMouseEvent(input.MouseWheel, cx, cy).
 				WithDeltaX(float64(scrollX)).
 				WithDeltaY(float64(scrollY))
-			_ = chromedp.Run(streamCtx, wheel)
+			_ = chromedp.Run(plumb.streamCtx, wheel)
 		}()
 	}
 	e.notifyTabEvents()
 	return crashed, nil
+}
+
+// streamPlumbing holds the per-stream queues, channels, and contexts that
+// startSession and activateTabOnWorker both install on ChromiumEngine.
+type streamPlumbing struct {
+	workers       int
+	rawQ          *rawFrameQueue
+	acks          *ackQueue
+	ackPumpDone   chan struct{}
+	ts            *textSync
+	reSnap        chan struct{}
+	reflow        chan struct{}
+	scroll        chan struct{}
+	reEmit        chan struct{}
+	decoded       chan decodedFrame
+	publisherDone chan struct{}
+	streamCtx     context.Context
+	streamCancel  context.CancelFunc
+}
+
+func newStreamPlumbing(ctx context.Context) *streamPlumbing {
+	workers := decodeWorkerCount()
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	return &streamPlumbing{
+		workers:       workers,
+		rawQ:          newRawFrameQueue(workers + 1),
+		acks:          newAckQueue(),
+		ackPumpDone:   make(chan struct{}),
+		ts:            &textSync{},
+		reSnap:        make(chan struct{}, 1),
+		reflow:        make(chan struct{}, 1),
+		scroll:        make(chan struct{}, 1),
+		reEmit:        make(chan struct{}, 1),
+		decoded:       make(chan decodedFrame, workers),
+		publisherDone: make(chan struct{}),
+		streamCtx:     streamCtx,
+		streamCancel:  streamCancel,
+	}
+}
+
+func (p *streamPlumbing) installLocked(e *ChromiumEngine) {
+	e.streamCtx = p.streamCtx
+	e.streamCancel = p.streamCancel
+	e.rawQ = p.rawQ
+	e.acks = p.acks
+	e.ackPumpDone = p.ackPumpDone
+	e.text = p.ts
+	e.reSnap = p.reSnap
+	e.reflow = p.reflow
+	e.scroll = p.scroll
+	e.reEmit = p.reEmit
+	e.framePublisherDone = p.publisherDone
+	e.screencastFmt = screencastFmt{}
+	e.screencastStarted = false
+	e.streamSeq = 0
+}
+
+func (p *streamPlumbing) startDecode(e *ChromiumEngine, frames chan render.Frame) {
+	go func() {
+		defer close(p.ackPumpDone)
+		e.ackPump(p.streamCtx, p.acks)
+	}()
+	go e.runDecodePipeline(p.streamCtx, p.rawQ, p.decoded, frames, p.ts, p.scroll, p.reEmit, p.workers, p.publisherDone)
+}
+
+func (p *streamPlumbing) startTextSync(e *ChromiumEngine) {
+	done := make(chan struct{})
+	e.mu.Lock()
+	if e.streamCtx != p.streamCtx {
+		e.mu.Unlock()
+		return
+	}
+	e.textSyncDone = done
+	e.mu.Unlock()
+	go func() {
+		defer close(done)
+		e.runTextSync(p.streamCtx, p.ts, p.reSnap, p.reflow, p.scroll, p.reEmit)
+	}()
 }
 
 // activateSession applies any recorded DEC 2031 colour scheme before marking
@@ -727,17 +746,7 @@ func (e *ChromiumEngine) applyLoadEvent(ev loadEvent) {
 func (e *ChromiumEngine) applyLoadEventForTab(tab *tabEntry, ev loadEvent) {
 	e.mu.Lock()
 	if e.sessionActive || ev == loadEventNavError {
-		if tab != nil {
-			tab.loadState = transitionLoadState(tab.loadState, ev)
-			if e.isActiveTabLocked(tab) {
-				e.loadState = tab.loadState
-			}
-		} else {
-			e.loadState = transitionLoadState(e.loadState, ev)
-			if active := e.activeTabLocked(); active != nil {
-				active.loadState = e.loadState
-			}
-		}
+		e.applyLoadEventLocked(tab, ev)
 	}
 	e.mu.Unlock()
 }
@@ -752,19 +761,23 @@ func (e *ChromiumEngine) applyLoadEventForTab(tab *tabEntry, ev loadEvent) {
 func (e *ChromiumEngine) recordNavDispatchErrorForTab(tab *tabEntry) {
 	e.mu.Lock()
 	if e.sessionActive {
-		if tab != nil {
-			tab.loadState = transitionLoadState(tab.loadState, loadEventNavError)
-			if e.isActiveTabLocked(tab) {
-				e.loadState = tab.loadState
-			}
-		} else {
-			e.loadState = transitionLoadState(e.loadState, loadEventNavError)
-			if active := e.activeTabLocked(); active != nil {
-				active.loadState = e.loadState
-			}
-		}
+		e.applyLoadEventLocked(tab, loadEventNavError)
 	}
 	e.mu.Unlock()
+}
+
+func (e *ChromiumEngine) applyLoadEventLocked(tab *tabEntry, ev loadEvent) {
+	if tab != nil {
+		tab.loadState = transitionLoadState(tab.loadState, ev)
+		if e.isActiveTabLocked(tab) {
+			e.loadState = tab.loadState
+		}
+		return
+	}
+	e.loadState = transitionLoadState(e.loadState, ev)
+	if active := e.activeTabLocked(); active != nil {
+		active.loadState = e.loadState
+	}
 }
 
 // handleLayoutShiftPayload applies one decoded layout-shift binding payload. An
@@ -1079,6 +1092,7 @@ func (e *ChromiumEngine) teardownSession() {
 	if closeGuardCtx == nil {
 		closeGuardCtx = ctx
 	}
+	closeFailed := true
 	if closeGuardCtx != nil && closeGuardCtx.Err() == nil && closeBrowser != nil {
 		// chromedp.Cancel cancels ctx before it returns. Keep that cancellation
 		// separate from the deadline that bounds the graceful close attempt.
@@ -1094,7 +1108,6 @@ func (e *ChromiumEngine) teardownSession() {
 			}
 			closeDone <- err
 		}()
-		var closeFailed bool
 		select {
 		case err := <-closeDone:
 			closeFailed = err != nil || errors.Is(closeCtx.Err(), context.DeadlineExceeded)
@@ -1102,29 +1115,10 @@ func (e *ChromiumEngine) teardownSession() {
 			closeFailed = true
 		}
 		stopClose()
-		if closeFailed {
-			for _, tab := range remainingTabs {
-				if tab.listenerCancel != nil {
-					tab.listenerCancel()
-				}
-				if !tab.isPrivateRoot && tab.cancel != nil {
-					tab.cancel()
-				}
-			}
-			if cancel != nil {
-				cancel()
-			} else if browserCancel != nil {
-				browserCancel()
-			}
-		}
-	} else {
+	}
+	if closeFailed {
 		for _, tab := range remainingTabs {
-			if tab.listenerCancel != nil {
-				tab.listenerCancel()
-			}
-			if !tab.isPrivateRoot && tab.cancel != nil {
-				tab.cancel()
-			}
+			cancelTabContexts(tab)
 		}
 		if cancel != nil {
 			cancel()

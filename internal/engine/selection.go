@@ -36,12 +36,6 @@ const (
 
 // SelectionResult holds the outcome of one explicit page copy.
 type SelectionResult struct {
-	Text    string
-	Over    bool
-	Refused bool
-}
-
-type selectionPayload struct {
 	Text    string `json:"text"`
 	Over    bool   `json:"over"`
 	Refused bool   `json:"refused"`
@@ -201,11 +195,11 @@ func finishSelectionHandle(c context.Context, handleID runtime.RemoteObjectID) (
 	if obj == nil || len(obj.Value) == 0 {
 		return SelectionResult{}, nil
 	}
-	var p selectionPayload
-	if err := json.Unmarshal(obj.Value, &p); err != nil {
+	var res SelectionResult
+	if err := json.Unmarshal(obj.Value, &res); err != nil {
 		return SelectionResult{}, err
 	}
-	return SelectionResult(p), nil
+	return res, nil
 }
 
 func restoreSelectionHandle(c context.Context, handleID runtime.RemoteObjectID) {

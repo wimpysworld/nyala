@@ -4,7 +4,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -224,57 +223,7 @@ const srOnlyTestPage = "data:text/html," +
 // hidden variants emit no run while the visible narrow text survives. The live tag
 // keeps it off `just test` and CI; run it with `just live`.
 func TestLiveScreenReaderOnlyTextDropped(t *testing.T) {
-	if _, err := resolveExecutable(""); err != nil {
-		t.Skipf("no Chromium for the live test: %v", err)
-	}
-
-	const cellW, cellH = 8.0, 16.0
-
-	e := New("")
-	e.SetCellPx(cellW, cellH)
-	e.Resize(80, 24)
-	if err := e.Navigate(srOnlyTestPage); err != nil {
-		t.Fatalf("navigate: %v", err)
-	}
-	t.Cleanup(func() { _ = e.Close() })
-
-	// Wait for the first synced frame so the page has laid out before the walk.
-	deadline := time.NewTimer(30 * time.Second)
-	defer deadline.Stop()
-	select {
-	case _, ok := <-e.Frames():
-		if !ok {
-			t.Fatal("frames channel closed before a frame arrived")
-		}
-	case <-deadline.C:
-		t.Fatal("no synced frame within the deadline")
-	}
-
-	e.mu.Lock()
-	ctx := e.ctx
-	e.mu.Unlock()
-	if ctx == nil {
-		t.Fatal("engine context is nil after navigate")
-	}
-	// The announce arrives on its own bindingCalled event, so the first synced
-	// frame does not imply the id is held yet. Poll for it, or the walk fails on
-	// the missing-context guard whenever the event lands second.
-	ctxID := awaitProductionLayoutShiftContext(t, e)
-
-	// Inject the production forcing stylesheet and wait for the embedded font, so the
-	// walk reads the forced monospace layout exactly as production does.
-	styleScript := buildStylesheetScript(font.FiraCodeTTF(), cellW, cellH)
-	if err := evaluateVoid(ctx, "inject forcing", styleScript, false); err != nil {
-		t.Fatalf("inject forcing stylesheet: %v", err)
-	}
-	if err := evaluateVoid(ctx, "fonts ready", "document.fonts.ready", true); err != nil {
-		t.Fatalf("await fonts ready: %v", err)
-	}
-
-	res, err := evaluateWalk(ctx, buildTextWalkScript(cellW, cellH), ctxID)
-	if err != nil {
-		t.Fatalf("text walk: %v", err)
-	}
+	res := liveTextWalk(t, srOnlyTestPage)
 
 	var joined strings.Builder
 	visibleFound := false
@@ -343,57 +292,7 @@ const occlusionTestPage = "data:text/html," +
 // over the image stand-in, and the two partly covered lines all survive. The live
 // tag keeps it off `just test` and CI; run it with `just live`.
 func TestLiveOccludedTextDropped(t *testing.T) {
-	if _, err := resolveExecutable(""); err != nil {
-		t.Skipf("no Chromium for the live test: %v", err)
-	}
-
-	const cellW, cellH = 8.0, 16.0
-
-	e := New("")
-	e.SetCellPx(cellW, cellH)
-	e.Resize(80, 24)
-	if err := e.Navigate(occlusionTestPage); err != nil {
-		t.Fatalf("navigate: %v", err)
-	}
-	t.Cleanup(func() { _ = e.Close() })
-
-	// Wait for the first synced frame so the page has laid out before the walk.
-	deadline := time.NewTimer(30 * time.Second)
-	defer deadline.Stop()
-	select {
-	case _, ok := <-e.Frames():
-		if !ok {
-			t.Fatal("frames channel closed before a frame arrived")
-		}
-	case <-deadline.C:
-		t.Fatal("no synced frame within the deadline")
-	}
-
-	e.mu.Lock()
-	ctx := e.ctx
-	e.mu.Unlock()
-	if ctx == nil {
-		t.Fatal("engine context is nil after navigate")
-	}
-	// The announce arrives on its own bindingCalled event, so the first synced
-	// frame does not imply the id is held yet. Poll for it, or the walk fails on
-	// the missing-context guard whenever the event lands second.
-	ctxID := awaitProductionLayoutShiftContext(t, e)
-
-	// Inject the production forcing stylesheet and wait for the embedded font, so the
-	// walk reads the forced monospace layout exactly as production does.
-	styleScript := buildStylesheetScript(font.FiraCodeTTF(), cellW, cellH)
-	if err := evaluateVoid(ctx, "inject forcing", styleScript, false); err != nil {
-		t.Fatalf("inject forcing stylesheet: %v", err)
-	}
-	if err := evaluateVoid(ctx, "fonts ready", "document.fonts.ready", true); err != nil {
-		t.Fatalf("await fonts ready: %v", err)
-	}
-
-	res, err := evaluateWalk(ctx, buildTextWalkScript(cellW, cellH), ctxID)
-	if err != nil {
-		t.Fatalf("text walk: %v", err)
-	}
+	res := liveTextWalk(t, occlusionTestPage)
 
 	var joined strings.Builder
 	for _, r := range res.Runs {
@@ -472,6 +371,18 @@ func TestLiveFixedBoxesReportViewportAnchoredRects(t *testing.T) {
 	}
 }
 
+func fixedBoxAtTop(t *testing.T, boxes []walkFixedBox, top float64) walkFixedBox {
+	t.Helper()
+	const tolerance = 0.5
+	for _, box := range boxes {
+		if math.Abs(box.Top-top) <= tolerance {
+			return box
+		}
+	}
+	t.Fatalf("no fixed box with top %.0f: %+v", top, boxes)
+	return walkFixedBox{}
+}
+
 // transparentFixedBoxTestPage pairs two position:fixed bars over an opaque body,
 // which is the discrimination the opaque flag has to make. The top bar sets no
 // background of its own, so it must read non-opaque even though the body under it is
@@ -506,18 +417,7 @@ func TestLiveTransparentFixedBoxIsNotOpaque(t *testing.T) {
 	}
 	// Named by top edge rather than by index, so collection order cannot decide the
 	// result. The bars are 32 CSS pixels tall at Y 0 and Y 96.
-	const tolerance = 0.5
-	boxAtTop := func(top float64) walkFixedBox {
-		t.Helper()
-		for _, box := range res.Fixed {
-			if math.Abs(box.Top-top) <= tolerance {
-				return box
-			}
-		}
-		t.Fatalf("no fixed box with top %.0f: %+v", top, res.Fixed)
-		return walkFixedBox{}
-	}
-	transparent, opaque := boxAtTop(0), boxAtTop(96)
+	transparent, opaque := fixedBoxAtTop(t, res.Fixed, 0), fixedBoxAtTop(t, res.Fixed, 96)
 
 	if transparent.Opaque {
 		t.Error("the bar with no background of its own reported opaque; only the body under it is solid, and compositing to the body culls text the reader can see")
@@ -603,18 +503,9 @@ func TestLiveNearOpaqueBannerCullsUnderlyingText(t *testing.T) {
 	if len(res.Fixed) != 3 {
 		t.Fatalf("fixed boxes = %d, want the scrim, dimmed banner, and near-opaque banner: %+v", len(res.Fixed), res.Fixed)
 	}
-	const tolerance = 0.5
-	boxAtTop := func(top float64) walkFixedBox {
-		t.Helper()
-		for _, box := range res.Fixed {
-			if math.Abs(box.Top-top) <= tolerance {
-				return box
-			}
-		}
-		t.Fatalf("no fixed box with top %.0f: %+v", top, res.Fixed)
-		return walkFixedBox{}
-	}
-	scrim, dimmed, banner := boxAtTop(96), boxAtTop(176), boxAtTop(320)
+	scrim := fixedBoxAtTop(t, res.Fixed, 96)
+	dimmed := fixedBoxAtTop(t, res.Fixed, 176)
+	banner := fixedBoxAtTop(t, res.Fixed, 320)
 	if scrim.Opaque {
 		t.Error("translucent rgba(0,0,0,0.3) scrim reported opaque, want false")
 	}
@@ -728,39 +619,18 @@ func TestLiveFixedContainerDoesNotFreezeFlowText(t *testing.T) {
 	}
 }
 
-// stackRun is the pair of walk run fields the stacking tests read: the run text
-// and the dense front-to-back rank. walkRun does not model the rank, so these
-// tests decode the walk's raw JSON into this local struct instead.
-type stackRun struct {
-	Text string `json:"t"`
-	Rank int    `json:"z"`
-}
-
-// stackWalk is the walk envelope reduced to the runs the stacking tests read.
-type stackWalk struct {
-	Runs []stackRun `json:"runs"`
-}
-
 // liveStackRanks walks page in a real Chromium and returns both the decoded runs
 // and a lookup from run text to stacking rank, rank 0 being front-most. Every
 // fixture below gives each box unique text, so the lookup names a box by what it
 // holds. The runs come back too, so a test can assert over the whole rank set.
-func liveStackRanks(t *testing.T, page string) ([]stackRun, map[string]int) {
+func liveStackRanks(t *testing.T, page string) ([]walkRun, map[string]int) {
 	t.Helper()
-	ctx, ctxID, cellW, cellH := liveWalkPage(t, page)
-	raw, err := evaluateWalkJSON(ctx, buildTextWalkScript(cellW, cellH), ctxID)
-	if err != nil {
-		t.Fatalf("text walk: %v", err)
+	res := liveTextWalk(t, page)
+	ranks := make(map[string]int, len(res.Runs))
+	for _, run := range res.Runs {
+		ranks[run.Text] = run.StackRank
 	}
-	var decoded stackWalk
-	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
-		t.Fatalf("decode walk JSON: %v", err)
-	}
-	ranks := make(map[string]int, len(decoded.Runs))
-	for _, run := range decoded.Runs {
-		ranks[run.Text] = run.Rank
-	}
-	return decoded.Runs, ranks
+	return res.Runs, ranks
 }
 
 // stackRankOf returns the rank of the run holding text and fails when the walk
@@ -799,26 +669,20 @@ const zIndexOrderTestPage = "data:text/html," +
 	"</body></html>"
 
 // TestLiveStackRankFollowsZIndexNotDOMOrder checks that a higher z-index ranks in
-// front of a later sibling with a lower z-index, and that both rank in front of the
-// z-index 0 box that precedes them both in the document.
+// front of a later sibling with a lower z-index, that both rank in front of the
+// z-index 0 box that precedes them both in the document, and that emitted ranks
+// are dense and unique integers 0 to n-1.
 func TestLiveStackRankFollowsZIndexNotDOMOrder(t *testing.T) {
-	_, ranks := liveStackRanks(t, zIndexOrderTestPage)
+	runs, ranks := liveStackRanks(t, zIndexOrderTestPage)
 	assertRankedInFront(t, ranks, "zhigh", "zlow")
 	assertRankedInFront(t, ranks, "zhigh", "zbase")
 	assertRankedInFront(t, ranks, "zlow", "zbase")
-}
-
-// TestLiveStackRanksAreDenseAndUnique checks that the emitted ranks over a page are
-// exactly the integers 0 to n-1 for n runs, so nothing downstream has to cope with
-// a gap or a repeat.
-func TestLiveStackRanksAreDenseAndUnique(t *testing.T) {
-	runs, _ := liveStackRanks(t, zIndexOrderTestPage)
 	if len(runs) == 0 {
 		t.Fatal("the walk emitted no runs")
 	}
 	got := make([]int, 0, len(runs))
 	for _, run := range runs {
-		got = append(got, run.Rank)
+		got = append(got, run.StackRank)
 	}
 	sort.Ints(got)
 	for i, rank := range got {
@@ -863,56 +727,6 @@ const autoZIndexTestPage = "data:text/html," +
 func TestLiveStackRankPositionedAutoInFrontOfInFlowText(t *testing.T) {
 	_, ranks := liveStackRanks(t, autoZIndexTestPage)
 	assertRankedInFront(t, ranks, "overtext", "inflowtext")
-}
-
-// stackingTrapTestPageTemplate proves a non-positioned wrapper that establishes a
-// stacking context traps its descendant's z-index. The wrapper carries a trigger in
-// place of the style placeholder and holds the absolutely positioned "trapped" box at
-// z-index 100. Its sibling "sibling" is absolutely positioned at z-index 1. When the
-// wrapper establishes a context, the trapped box cannot rise above the sibling,
-// because the wrapper itself paints as non-positioned in-flow content below every
-// positioned box. With the trigger removed the two boxes share the root context and
-// z-index 100 wins. Both boxes carry no background and sit at distinct tops, so
-// neither occludes the other.
-const stackingTrapTestPageTemplate = "data:text/html," +
-	"<html><body style='margin:0'>" +
-	"<div style='__TRIGGER__'>" +
-	"<div style='position:absolute;top:0;left:0;z-index:100'>trapped</div>" +
-	"</div>" +
-	"<div style='position:absolute;top:40px;left:0;z-index:1'>sibling</div>" +
-	"</body></html>"
-
-// stackingTrapTestPage returns the trap page with trigger as the wrapper's style. An
-// empty trigger gives the control page whose wrapper establishes no context.
-func stackingTrapTestPage(trigger string) string {
-	return strings.Replace(stackingTrapTestPageTemplate, "__TRIGGER__", trigger, 1)
-}
-
-// TestLiveStackRankNonPositionedTriggersTrapDescendantZIndex checks each
-// non-positioned stacking-context trigger. The trapped z-index 100 descendant must
-// rank behind its wrapper's z-index 1 sibling, and the control with no trigger must
-// rank it in front, which proves the trigger was detected rather than the assertion
-// passing by accident.
-func TestLiveStackRankNonPositionedTriggersTrapDescendantZIndex(t *testing.T) {
-	triggers := []struct {
-		name  string
-		style string
-	}{
-		{name: "opacity", style: "opacity:0.5"},
-		{name: "transform", style: "transform:translateZ(0)"},
-		{name: "filter", style: "filter:blur(0px)"},
-		{name: "will-change", style: "will-change:transform"},
-	}
-	for _, trigger := range triggers {
-		t.Run(trigger.name, func(t *testing.T) {
-			_, ranks := liveStackRanks(t, stackingTrapTestPage(trigger.style))
-			assertRankedInFront(t, ranks, "sibling", "trapped")
-		})
-	}
-	t.Run("control", func(t *testing.T) {
-		_, ranks := liveStackRanks(t, stackingTrapTestPage(""))
-		assertRankedInFront(t, ranks, "trapped", "sibling")
-	})
 }
 
 // flexChildZIndexTestPage proves a flex child ranks by z-index while it stays at
@@ -1048,20 +862,24 @@ func TestLiveStackRankEqualZIndexKeepsLaterSiblingInFront(t *testing.T) {
 	assertRankedInFront(t, ranks, "laterbox", "earlierbox")
 }
 
-// stackingTriggerTraps lists the stacking-context triggers that no other live
-// test covers, each with the wrapper style that carries it. Every one of them
-// makes the wrapper a real stacking context, so the z-index 100 box inside it
-// cannot rise above a z-index 1 box outside it. Deleting any one of these lines
-// from the walk's stacks() passes every other live test.
+// stackingTriggerTraps lists every stacking-context trigger covered by the
+// single-page trap matrix, each with the wrapper style that carries it. Every
+// one makes the wrapper a real stacking context, so the z-index 100 box inside
+// it cannot rise above a z-index 1 box outside it. Deleting any one of these
+// lines from the walk's stacks() passes every other live test.
 //
-// The last two are positioned triggers rather than the non-positioned ones the
-// older test covers: a positioned box with an explicit z-index, and a sticky box
-// at z-index auto. Both take their own branch of the three-state participation
-// test, so neither falls out of the blanket positioned rule any more.
+// The last two are positioned triggers: a positioned box with an explicit
+// z-index, and a sticky box at z-index auto. Both take their own branch of the
+// three-state participation test, so neither falls out of the blanket
+// positioned rule any more.
 var stackingTriggerTraps = []struct {
 	name  string
 	style string
 }{
+	{name: "opacity", style: "opacity:0.5"},
+	{name: "transform", style: "transform:translateZ(0)"},
+	{name: "filter", style: "filter:blur(0px)"},
+	{name: "will-change", style: "will-change:transform"},
 	{name: "mix-blend-mode", style: "mix-blend-mode:multiply"},
 	{name: "scale", style: "scale:1.01"},
 	{name: "rotate", style: "rotate:1deg"},
@@ -1122,8 +940,8 @@ func stackingTriggerTrapPage() string {
 }
 
 // TestLiveStackRankTriggerMatrixTrapsDescendantZIndex checks every stacking
-// trigger the older non-positioned test leaves out. Each trigger's trapped
-// z-index 100 descendant must rank behind the shared z-index 1 sibling, and the
+// trigger in stackingTriggerTraps. Each trigger's trapped z-index 100
+// descendant must rank behind the shared z-index 1 sibling, and the
 // untriggered control must rank its own trapped box in front, which proves the
 // assertions are not passing by accident.
 func TestLiveStackRankTriggerMatrixTrapsDescendantZIndex(t *testing.T) {

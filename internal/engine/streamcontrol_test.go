@@ -136,11 +136,9 @@ func TestKittyDecodeBackendCycleUsesFixedDestinationFormat(t *testing.T) {
 				startedFormats = append(startedFormats, format)
 				return nil
 			}
-			e.SetKittyDecode(tc.nextDecode)
-			if stops != 0 || starts != 0 {
-				t.Fatalf("mode update issued stops=%d starts=%d, want none", stops, starts)
+			if err := e.ConfigureCapture(tc.nextBackend, e.cols, e.rows, e.cellW, e.cellH, tc.nextDecode); err != nil {
+				t.Fatalf("ConfigureCapture returned error: %v", err)
 			}
-			e.SetBackend(tc.nextBackend)
 			wantFormats := []screencastFmt{tc.want}
 			if stops != 1 || starts != 1 || !slices.Equal(startedFormats, wantFormats) {
 				t.Fatalf("backend change issued stops=%d starts=%v, want one stop and %v", stops, startedFormats, wantFormats)

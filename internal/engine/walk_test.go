@@ -18,19 +18,6 @@ import (
 // would surface the transport's own failure instead of this message.
 func TestLayoutShiftWalkRequiresContextID(t *testing.T) {
 	const want = "engine: text walk has no layout-shift execution context"
-	raw, err := evaluateWalkJSON(context.Background(), "1", 0)
-	if err == nil {
-		t.Fatalf("evaluateWalkJSON with a zero context id returned %q, want an error", raw)
-	}
-	if err.Error() != want {
-		t.Errorf("error = %q, want %q", err.Error(), want)
-	}
-	if raw != "" {
-		t.Errorf("raw = %q, want empty on the guard path", raw)
-	}
-
-	// The same guard fronts the decoding wrapper, so a zero id can never reach a
-	// decode either.
 	res, err := evaluateWalk(context.Background(), "1", 0)
 	if err == nil || err.Error() != want {
 		t.Errorf("evaluateWalk error = %v, want %q", err, want)
@@ -45,9 +32,9 @@ func TestLayoutShiftWalkRequiresContextID(t *testing.T) {
 // than on the missing-context message. Without this pairing the guard test above
 // would still pass if the guard rejected every call.
 func TestLayoutShiftWalkNonZeroContextIDPassesGuard(t *testing.T) {
-	_, err := evaluateWalkJSON(context.Background(), "1", 7)
+	_, err := evaluateWalk(context.Background(), "1", 7)
 	if err == nil {
-		t.Fatal("evaluateWalkJSON without a browser returned no error")
+		t.Fatal("evaluateWalk without a browser returned no error")
 	}
 	if strings.Contains(err.Error(), "no layout-shift execution context") {
 		t.Errorf("a non-zero context id hit the zero-id guard: %v", err)

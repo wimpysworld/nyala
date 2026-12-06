@@ -23,8 +23,7 @@ import (
 // pin the project RGBA byte order against the pngPayload gradient.
 func TestKittyShmDecodePlane(t *testing.T) {
 	t.Parallel()
-	e := &ChromiumEngine{backend: backendKitty}
-	e.SetKittyDecode(true)
+	e := &ChromiumEngine{backend: backendKitty, kittyDecode: true}
 	rawQ, frames, stop := drivePool(t, e, 1)
 	defer stop()
 	rawQ.put(seqRawFrame{seq: 1, data: pngPayload(t)})
@@ -96,8 +95,7 @@ func TestKittyShmDecodeJPEGPlane(t *testing.T) {
 	}
 	want := imageToRGBA(stdImg)
 
-	e := &ChromiumEngine{backend: backendKitty}
-	e.SetKittyDecode(true)
+	e := &ChromiumEngine{backend: backendKitty, kittyDecode: true}
 	rawQ, frames, stop := drivePool(t, e, 1)
 	defer stop()
 	rawQ.put(seqRawFrame{seq: 1, data: payload})

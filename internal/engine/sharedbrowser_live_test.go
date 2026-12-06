@@ -358,18 +358,24 @@ func liveReadFrame(t *testing.T, e *ChromiumEngine, what string) {
 	}
 }
 
-// liveSharedTwoEngines drives the production shared-browser path in one
-// process: two engines share one profile and one Chromium, each renders a
-// frame, the first to close leaves the browser running for the other, and the
-// last to close terminates the pid the launcher stored in the lock file.
-func liveSharedTwoEngines(t *testing.T) {
+// liveTempProfileDir creates a temporary shared profile directory and registers
+// a cleanup kill for any leaked Chromium still bound to it.
+func liveTempProfileDir(t *testing.T) string {
+	t.Helper()
 	profileDir := filepath.Join(t.TempDir(), "profile")
 	t.Cleanup(func() {
 		// Any Chromium still bound to this profile is a leak; kill it so the
 		// temp directory removal and later runs are not blocked.
 		_ = exec.Command("pkill", "-9", "-f", "--user-data-dir="+profileDir).Run() //nolint:gosec,noctx // profileDir is a t.TempDir path
 	})
+	return profileDir
+}
 
+// liveStartSharedPair starts two engines sharing one temporary profile on
+// liveTestPage and waits until each delivers its first frame.
+func liveStartSharedPair(t *testing.T) (string, []*ChromiumEngine) {
+	t.Helper()
+	profileDir := liveTempProfileDir(t)
 	engines := make([]*ChromiumEngine, 2)
 	for i := range engines {
 		e := New("")
@@ -387,42 +393,48 @@ func liveSharedTwoEngines(t *testing.T) {
 	for i, e := range engines {
 		liveReadFrame(t, e, "engine "+strconv.Itoa(i)+" first frame")
 	}
+	return profileDir, engines
+}
 
-	raw, err := os.ReadFile(filepath.Join(profileDir, profileLockName))
-	if err != nil {
-		t.Fatalf("read lock file: %v", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 {
-		t.Fatalf("lock file pid %q: %v", raw, err)
-	}
-	if err := unix.Kill(pid, 0); err != nil {
-		t.Fatalf("shared browser pid %d is not alive before any close: %v", pid, err)
-	}
-
+// liveCloseSharedPair closes the first engine, verifies the shared browser
+// stays alive and renders for the surviving engine after a resize, then closes
+// the surviving engine and confirms pid and all profile-bound processes exit.
+func liveCloseSharedPair(t *testing.T, profileDir string, engines []*ChromiumEngine, pid, resizeCols, resizeRows int, frameLabel, goneLabel string) {
+	t.Helper()
 	if err := engines[0].Close(); err != nil {
 		t.Fatalf("first engine Close: %v", err)
 	}
 	if err := unix.Kill(pid, 0); err != nil {
 		t.Fatalf("shared browser pid %d died when the first of two clients closed: %v", pid, err)
 	}
-	engines[1].Resize(60, 20)
-	liveReadFrame(t, engines[1], "surviving engine frame after Resize")
+	engines[1].Resize(resizeCols, resizeRows)
+	liveReadFrame(t, engines[1], frameLabel)
 
 	if err := engines[1].Close(); err != nil {
 		t.Fatalf("last engine Close: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for unix.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("shared browser pid %d still alive 10 s after the last client closed", pid)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	liveWaitPIDGone(t, pid, 10*time.Second, goneLabel)
 	out, _ := exec.Command("pgrep", "-f", "--user-data-dir="+profileDir).Output() //nolint:gosec,noctx // profileDir is a t.TempDir path
 	if left := strings.TrimSpace(string(out)); left != "" {
 		t.Fatalf("processes still bound to %s after the last close: %s", profileDir, left)
 	}
+}
+
+// liveSharedTwoEngines drives the production shared-browser path in one
+// process: two engines share one profile and one Chromium, each renders a
+// frame, the first to close leaves the browser running for the other, and the
+// last to close terminates the pid the launcher stored in the lock file.
+func liveSharedTwoEngines(t *testing.T) {
+	profileDir, engines := liveStartSharedPair(t)
+
+	pid := liveReadLockPID(t, profileDir)
+	if err := unix.Kill(pid, 0); err != nil {
+		t.Fatalf("shared browser pid %d is not alive before any close: %v", pid, err)
+	}
+
+	liveCloseSharedPair(t, profileDir, engines, pid, 60, 20,
+		"surviving engine frame after Resize",
+		"shared browser after the last client closed")
 	t.Logf("shared_two_engines: browser pid %d gone after the last client closed, no process left on %s", pid, profileDir)
 }
 
@@ -462,31 +474,8 @@ func liveWaitPIDGone(t *testing.T, pid int, d time.Duration, what string) {
 // lock file must then name a different live pid, the first close must leave
 // the browser for the survivor, and the last close must end it.
 func liveSharedBrowserKilledBothRecover(t *testing.T) {
-	profileDir := filepath.Join(t.TempDir(), "profile")
-	t.Cleanup(func() {
-		// Any Chromium still bound to this profile is a leak; kill it so the
-		// temp directory removal and later runs are not blocked.
-		_ = exec.Command("pkill", "-9", "-f", "--user-data-dir="+profileDir).Run() //nolint:gosec,noctx // profileDir is a t.TempDir path
-	})
-
 	start := time.Now()
-	engines := make([]*ChromiumEngine, 2)
-	for i := range engines {
-		e := New("")
-		if err := e.SetProfileDir(profileDir); err != nil {
-			t.Fatalf("engine %d SetProfileDir: %v", i, err)
-		}
-		e.SetCellPx(8, 16)
-		e.Resize(80, 24)
-		if err := e.Navigate(liveTestPage); err != nil {
-			t.Fatalf("engine %d navigate: %v", i, err)
-		}
-		t.Cleanup(func() { _ = e.Close() })
-		engines[i] = e
-	}
-	for i, e := range engines {
-		liveReadFrame(t, e, "engine "+strconv.Itoa(i)+" first frame")
-	}
+	profileDir, engines := liveStartSharedPair(t)
 	t.Logf("shared_browser_killed_both_recover: two engines started and framed in %v", time.Since(start).Round(time.Millisecond))
 
 	oldPID := liveReadLockPID(t, profileDir)
@@ -562,23 +551,9 @@ func liveSharedBrowserKilledBothRecover(t *testing.T) {
 		t.Fatalf("new shared browser pid %d is not alive after both engines framed: %v", newPID, err)
 	}
 
-	if err := engines[0].Close(); err != nil {
-		t.Fatalf("first engine Close: %v", err)
-	}
-	if err := unix.Kill(newPID, 0); err != nil {
-		t.Fatalf("new shared browser pid %d died when the first of two clients closed: %v", newPID, err)
-	}
-	engines[1].Resize(70, 22)
-	liveReadFrame(t, engines[1], "surviving engine frame after Resize on the new browser")
-
-	if err := engines[1].Close(); err != nil {
-		t.Fatalf("last engine Close: %v", err)
-	}
-	liveWaitPIDGone(t, newPID, 10*time.Second, "new browser after the last close")
-	out, _ := exec.Command("pgrep", "-f", "--user-data-dir="+profileDir).Output() //nolint:gosec,noctx // profileDir is a t.TempDir path
-	if left := strings.TrimSpace(string(out)); left != "" {
-		t.Fatalf("processes still bound to %s after the last close: %s", profileDir, left)
-	}
+	liveCloseSharedPair(t, profileDir, engines, newPID, 70, 22,
+		"surviving engine frame after Resize on the new browser",
+		"new browser after the last close")
 	t.Logf("FACT (e): true, both engines recovered onto new pid %d after SIGKILL of pid %d, last close ended it, no process left on %s, total %v",
 		newPID, oldPID, profileDir, time.Since(start).Round(time.Millisecond))
 }

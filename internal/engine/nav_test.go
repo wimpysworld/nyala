@@ -115,11 +115,11 @@ func TestCurrentURL(t *testing.T) {
 		t.Fatalf("CurrentURL() = %q before a commit, want the launch URL %q", got, launch)
 	}
 	const committed = "https://example.org/page#section"
-	e.recordCurrentURL(committed)
+	e.recordTabURL(nil, committed)
 	if got := e.CurrentURL(); got != committed {
 		t.Fatalf("CurrentURL() = %q after a commit, want %q", got, committed)
 	}
-	e.recordCurrentURL("")
+	e.recordTabURL(nil, "")
 	if got := e.CurrentURL(); got != committed {
 		t.Fatalf("CurrentURL() = %q after an empty record, want %q kept", got, committed)
 	}

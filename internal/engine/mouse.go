@@ -291,12 +291,8 @@ func (e *ChromiumEngine) cursorReadContext(c context.Context, tab *tabEntry, hel
 	return created
 }
 
-// clearCursorCtx drops the cached cursor context when it still matches ctxID,
-// so the next hover recreates the world, and never clobbers a newer id.
-func (e *ChromiumEngine) clearCursorCtx(ctxID runtime.ExecutionContextID) {
-	e.clearCursorCtxForTab(nil, ctxID)
-}
-
+// clearCursorCtxForTab drops the cached cursor context when it still matches
+// ctxID, so the next hover recreates the world, and never clobbers a newer id.
 func (e *ChromiumEngine) clearCursorCtxForTab(tab *tabEntry, ctxID runtime.ExecutionContextID) {
 	e.mu.Lock()
 	if tab != nil {
@@ -345,12 +341,8 @@ func (e *ChromiumEngine) pointerCursorReadAction(tab *tabEntry, heldCtxID runtim
 	})
 }
 
-// recordPointerCursor stores the raw computed cursor value PointerCursor
+// recordPointerCursorForTab stores the raw computed cursor value PointerCursor
 // reports.
-func (e *ChromiumEngine) recordPointerCursor(cursor string) {
-	e.recordPointerCursorForTab(nil, cursor)
-}
-
 func (e *ChromiumEngine) recordPointerCursorForTab(tab *tabEntry, cursor string) {
 	e.mu.Lock()
 	if tab != nil {

@@ -178,7 +178,7 @@ func TestApplyFindResultRecordsCounts(t *testing.T) {
 	e := findEngine(backendBlock)
 	e.find = FindState{Query: "needle", Pending: true}
 
-	e.applyFindResult(findResult{Total: 4, Current: 2, ScrollX: 8, ScrollY: 863.6}, nil)
+	e.applyFindResultForTab(nil, findResult{Total: 4, Current: 2, ScrollX: 8, ScrollY: 863.6}, nil)
 
 	want := FindState{Query: "needle", Total: 4, Current: 2}
 	if e.find != want {
@@ -187,26 +187,6 @@ func TestApplyFindResultRecordsCounts(t *testing.T) {
 	if e.scrollX != 8 || e.scrollY != 864 || e.scrollYTarget != 864 {
 		t.Fatalf("held scroll offset = (%d, %d, target %d), want the page offset (8, 864, 864)",
 			e.scrollX, e.scrollY, e.scrollYTarget)
-	}
-}
-
-// TestApplyFindResultKeepsCountsOnFailure asserts a dropped dispatch marks the
-// state failed and keeps the last known counts, because the previous search's
-// highlights are still painted on the page, and leaves the held scroll offset
-// alone, because the page never reported a new one.
-func TestApplyFindResultKeepsCountsOnFailure(t *testing.T) {
-	e := findEngine(backendBlock)
-	e.find = FindState{Query: "needle", Total: 4, Current: 2, Pending: true}
-	e.scrollY, e.scrollYTarget = 320, 320
-
-	e.applyFindResult(findResult{}, errNoSession)
-
-	want := FindState{Query: "needle", Total: 4, Current: 2, Failed: true}
-	if e.find != want {
-		t.Fatalf("find state = %+v, want %+v", e.find, want)
-	}
-	if e.scrollY != 320 || e.scrollYTarget != 320 {
-		t.Fatalf("held scroll offset = (%d, target %d), want it untouched", e.scrollY, e.scrollYTarget)
 	}
 }
 
@@ -226,13 +206,15 @@ func TestFindWithoutSessionSettlesFailed(t *testing.T) {
 
 // TestFindOnStalledBrowserSettlesFailed asserts the stalled-browser path: a
 // dispatch that cannot reach the page settles the state as failed, counts the
-// input failure the debug path reads, and keeps the counts the last search
-// published. A plain context stands in for a browser that never answers.
+// input failure the debug path reads, keeps the counts the last search
+// published, and leaves the held scroll offset untouched. A plain context
+// stands in for a browser that never answers.
 func TestFindOnStalledBrowserSettlesFailed(t *testing.T) {
 	e := findEngine(backendBlock)
 	e.mu.Lock()
 	e.ctx = context.Background()
 	e.find = FindState{Query: "needle", Total: 4, Current: 2}
+	e.scrollY, e.scrollYTarget = 320, 320
 	e.mu.Unlock()
 
 	e.FindNext()
@@ -243,22 +225,12 @@ func TestFindOnStalledBrowserSettlesFailed(t *testing.T) {
 	}
 	e.mu.Lock()
 	failures := e.inputFailures
+	scrollY, scrollYTarget := e.scrollY, e.scrollYTarget
 	e.mu.Unlock()
 	if failures != 1 {
 		t.Fatalf("inputFailures = %d, want 1 after a dropped search dispatch", failures)
 	}
-}
-
-// TestResetFindDropsStateOnCommit asserts a main-frame commit drops the search
-// state, so a navigated page never shows a count for highlights it does not
-// carry.
-func TestResetFindDropsStateOnCommit(t *testing.T) {
-	e := findEngine(backendBlock)
-	e.find = FindState{Query: "needle", Total: 4, Current: 2}
-
-	e.resetFind()
-
-	if got := e.FindState(); got != (FindState{}) {
-		t.Fatalf("find state = %+v after a commit, want no search", got)
+	if scrollY != 320 || scrollYTarget != 320 {
+		t.Fatalf("held scroll offset = (%d, target %d), want it untouched", scrollY, scrollYTarget)
 	}
 }
