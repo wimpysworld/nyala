@@ -461,8 +461,9 @@ inline decode on the receiver goroutine capped ingest near 7 fps;
 ack-on-receive with off-goroutine decode lifted it to 40 to 59 fps. The ack never runs inline on the
 `ListenTarget` event goroutine: a `chromedp.Run` there is the chromedp #920
 self-deadlock, because the ack command waits for a response only the parked
-event goroutine can read. Instead `ackFrame` pushes the SessionID onto an
-unbounded FIFO `ackQueue`, and one `ackPump` goroutine drains it and runs
+event goroutine can read. Instead the listener's `receiveScreencastFrameTo`
+pushes the SessionID onto an unbounded FIFO `ackQueue` (`acks.push`), and one
+`ackPump` goroutine drains it and runs
 `page.ScreencastFrameAck` off the event goroutine. A failed ack loses
 Chromium's credit, so the pump cancels the session and lets the supervisor
 rebuild it rather than risk a duplicate ack.
