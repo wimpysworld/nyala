@@ -82,9 +82,9 @@ func TestBackendRestartsUseFixedFormats(t *testing.T) {
 	}
 }
 
-// TestKittyDecodeBackendCycleUsesFixedDestinationFormat proves the transport
-// mode update issues no stream control. The paired backend change performs one
-// restart with its fixed destination format, without an intermediate restart.
+// TestKittyDecodeBackendCycleUsesFixedDestinationFormat proves a combined
+// ConfigureCapture backend and transport-mode change performs one restart with
+// the fixed destination format.
 func TestKittyDecodeBackendCycleUsesFixedDestinationFormat(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
