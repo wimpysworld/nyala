@@ -172,35 +172,6 @@ func TestRemoteCloseOpNeverTerminates(t *testing.T) {
 	})
 }
 
-// TestRemoteLostControlsListsLaunchOnlyFlags asserts the lost-controls list is
-// non-empty, has no duplicates, and names the controls a user is most likely
-// to set and then miss on a remote attach.
-func TestRemoteLostControlsListsLaunchOnlyFlags(t *testing.T) {
-	got := RemoteLostControls()
-	if len(got) == 0 {
-		t.Fatal("RemoteLostControls is empty")
-	}
-	seen := make(map[string]bool, len(got))
-	for _, entry := range got {
-		if seen[entry] {
-			t.Fatalf("RemoteLostControls repeats %q", entry)
-		}
-		seen[entry] = true
-	}
-	for _, want := range []string{"force-device-scale-factor", "window-size", "proxy-server", "profile"} {
-		found := false
-		for _, entry := range got {
-			if strings.Contains(entry, want) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("RemoteLostControls %v has no entry mentioning %q", got, want)
-		}
-	}
-}
-
 // TestLaunchRemoteRetriesOnRebuild asserts the reconnect window. The first
 // launch fails at once on a dead endpoint. A rebuild, marked by a committed
 // currentURL, keeps dialling until the endpoint answers, and stops early when

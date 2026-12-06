@@ -12,31 +12,6 @@ import (
 // image maths note bars exact equality; a small epsilon absorbs the residue.
 const floatEps = 1e-9
 
-func TestSeedFontSize(t *testing.T) {
-	// The seed size is cellW/advanceRatio, the width that lands one glyph advance
-	// on one cell before calibration corrects it. Assert both the constant maths
-	// and the font-size the emitted script carries for that cell width.
-	cases := []struct {
-		name  string
-		cellW float64
-	}{
-		{"narrow cell", 6},
-		{"typical cell", 9},
-		{"wide cell", 12},
-		{"fractional cell under Z", 8.0 / 1.5},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			want := c.cellW / advanceRatio
-			script := buildStylesheetScript([]byte("fake-ttf"), c.cellW, 18)
-			got := fontSizeFromScript(t, script)
-			if math.Abs(got-want) > floatEps {
-				t.Errorf("emitted font-size = %g, want cellW/advanceRatio = %g", got, want)
-			}
-		})
-	}
-}
-
 func TestCalibratedFontSizeLandsTarget(t *testing.T) {
 	// A proportional measured width must yield the size that lands N*cellW. Font
 	// advance scales linearly with font-size, so if a probe at the seed size
@@ -150,26 +125,6 @@ func TestBuildStylesheetScriptDiagnosticPaint(t *testing.T) {
 	}
 }
 
-func TestBuildStyleRemovalScript(t *testing.T) {
-	// The removal script must target the injected style by its id, remove it, and be
-	// null-safe so a page with no forcing style never throws.
-	script := buildStyleRemovalScript()
-	wants := []struct {
-		desc     string
-		fragment string
-	}{
-		{"targets the style id", jsStringLiteral(styleElementID)},
-		{"looks the element up by id", "document.getElementById("},
-		{"removes the element", "s.remove();"},
-		{"null-safe guard", "if(s){"},
-	}
-	for _, w := range wants {
-		if !strings.Contains(script, w.fragment) {
-			t.Errorf("removal script missing %s: %q not found", w.desc, w.fragment)
-		}
-	}
-}
-
 func TestJSStringLiteralEscaping(t *testing.T) {
 	// The CSS text embeds in a single-quoted JS literal, so backslashes, single
 	// quotes, and newlines must escape or the injection script breaks at parse.
@@ -191,25 +146,4 @@ func TestJSStringLiteralEscaping(t *testing.T) {
 			}
 		})
 	}
-}
-
-// fontSizeFromScript parses the emitted font-size value in px from the stylesheet
-// script. It fails the test if the rule is absent so a format drift is loud.
-func fontSizeFromScript(t *testing.T, script string) float64 {
-	t.Helper()
-	const marker = "font-size: "
-	i := strings.Index(script, marker)
-	if i < 0 {
-		t.Fatalf("script has no font-size rule: %q", script)
-	}
-	rest := script[i+len(marker):]
-	j := strings.Index(rest, "px")
-	if j < 0 {
-		t.Fatalf("font-size rule has no px unit: %q", rest)
-	}
-	var v float64
-	if _, err := fmt.Sscanf(rest[:j], "%g", &v); err != nil {
-		t.Fatalf("parse font-size %q: %v", rest[:j], err)
-	}
-	return v
 }

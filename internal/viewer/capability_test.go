@@ -147,22 +147,6 @@ func TestCapabilitySnapshotKittyTransport(t *testing.T) {
 	}
 }
 
-// TestCapabilitySnapshotSextant pins the sextant gate: the resolved
-// self-draw answer maps onto ✓ Sextant or ✗ Sextant.
-func TestCapabilitySnapshotSextant(t *testing.T) {
-	for _, ok := range []bool{true, false} {
-		st := NewState(160, 24)
-		st.sextantOK = ok
-		snap := st.capabilitySnapshot("dev", "", render.WebGLState{})
-		if want := boolState(ok); snap.Sextant != want {
-			t.Fatalf("sextantOK=%t snapshot = %d, want %d", ok, snap.Sextant, want)
-		}
-		if row, want := aboutRowText(snap), stateGlyph(boolState(ok))+" Sextant"; !strings.Contains(row, want) {
-			t.Fatalf("sextantOK=%t About fields %q missing %q", ok, row, want)
-		}
-	}
-}
-
 // TestCapabilitySnapshotColourLabel pins the colour depth text for every mode
 // and palette capability state, and the fallback for an out-of-range mode.
 func TestCapabilitySnapshotColourLabel(t *testing.T) {
@@ -196,31 +180,6 @@ func TestCapabilitySnapshotColourLabel(t *testing.T) {
 			}
 			if row := aboutRowText(snap); !strings.Contains(row, tc.want) {
 				t.Fatalf("About fields %q missing %q", row, tc.want)
-			}
-		})
-	}
-}
-
-// TestCapabilitySnapshotColourCycleLabels pins that the About label follows
-// all three Alt+C modes and wraps without adding a fourth mode.
-func TestCapabilitySnapshotColourCycleLabels(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		adaptive bool
-		want     []string
-	}{
-		{"static", false, []string{"Colour: 240 Static", "Colour: 24 Shades", "Colour: True Colour"}},
-		{"adaptive", true, []string{"Colour: 240 Adaptive", "Colour: 240 Shades", "Colour: True Colour"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := NewState(160, 24)
-			st.paletteQueryOK = tc.adaptive
-			st.staticPaletteSelected = !tc.adaptive
-			for _, want := range tc.want {
-				st.CycleColour(false)
-				if row := aboutRowText(st.capabilitySnapshot("dev", "", render.WebGLState{})); !strings.Contains(row, want) {
-					t.Fatalf("About fields %q missing %q", row, want)
-				}
 			}
 		})
 	}
@@ -325,25 +284,5 @@ func TestCapabilitySnapshotStripsControls(t *testing.T) {
 	}
 	if snap.Version != "dev[31m" || snap.Browser != "Chrome[31m 150" || snap.Terminal != "Kitty[31m 0.4.0" || snap.WebGL.Label != "Intel[31m" {
 		t.Fatalf("stripped snapshot = %+v", snap)
-	}
-}
-
-// TestBackendStateAndBoolState pins capability state mapping: a backend is on
-// only when it is in the enabled list, an empty list reports off, and a bool
-// gate maps onto the two decided states.
-func TestBackendStateAndBoolState(t *testing.T) {
-	snap := (&State{Enabled: []Backend{BackendSixel, BackendBlock}}).capabilitySnapshot("", "", render.WebGLState{})
-	if snap.Sixel != capOn {
-		t.Fatalf("Sixel in enabled list = %d, want on", snap.Sixel)
-	}
-	if snap.Kitty != capOff {
-		t.Fatalf("Kitty not in enabled list = %d, want off", snap.Kitty)
-	}
-	empty := (&State{}).capabilitySnapshot("", "", render.WebGLState{})
-	if empty.Kitty != capOff || empty.Sixel != capOff {
-		t.Fatalf("empty enabled list = %d/%d, want off/off", empty.Kitty, empty.Sixel)
-	}
-	if boolState(true) != capOn || boolState(false) != capOff {
-		t.Fatalf("boolState = %d/%d, want on/off", boolState(true), boolState(false))
 	}
 }

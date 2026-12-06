@@ -32,32 +32,6 @@ func newStreamControlTestEngine(t *testing.T) (*ChromiumEngine, context.Context)
 	return e, ctx
 }
 
-// TestSixelFrameBurstAndIdleKeepJPEG proves frame arrival rate no longer controls
-// Sixel's format. A rapid burst and an idle period issue no stop or start and leave
-// the active stream at JPEG.
-func TestSixelFrameBurstAndIdleKeepJPEG(t *testing.T) {
-	e, _ := newStreamControlTestEngine(t)
-	stops, starts := 0, 0
-	e.stopScreencastOp = func(context.Context) error {
-		stops++
-		return nil
-	}
-	e.startScreencastOp = func(context.Context, int, int, screencastFmt) error {
-		starts++
-		return nil
-	}
-	for sessionID := int64(1); sessionID <= 8; sessionID++ {
-		e.receiveScreencastFrame(&page.EventScreencastFrame{SessionID: sessionID})
-	}
-	time.Sleep(25 * time.Millisecond)
-	e.mu.Lock()
-	format := e.screencastFmt.format
-	e.mu.Unlock()
-	if stops != 0 || starts != 0 || format != page.ScreencastFormatJpeg {
-		t.Fatalf("burst and idle issued stops=%d starts=%d format=%q, want no controls and JPEG", stops, starts, format)
-	}
-}
-
 // TestBackendRestartsUseFixedFormats proves live backend switches restart with the
 // destination policy: Block JPEG q90, then Kitty PNG and Sixel JPEG q90.
 func TestBackendRestartsUseFixedFormats(t *testing.T) {
@@ -271,120 +245,100 @@ func TestInitialStartSerialisesWithBackendRestart(t *testing.T) {
 	}
 }
 
-// TestResizeBeforeInitialStartDefersRestart pauses the initial transition before it
-// takes screencastCtl, then lets Resize win the lock after the frame sink is
-// published. Resize must update the held geometry without a pre-start stop or start;
-// the released initial transition applies the new size with one StartScreencast.
-func TestResizeBeforeInitialStartDefersRestart(t *testing.T) {
-	e, ctx := newStreamControlTestEngine(t)
-	e.screencastStarted = false
-	paused := make(chan struct{})
-	release := make(chan struct{})
-	releaseStart := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseStart)
-	e.beforeInitialLock = func() {
-		close(paused)
-		<-release
+// TestPreStartChangeDefersRestart pauses the initial transition before it takes
+// screencastCtl, then lets Resize or a rebuild-session SetBackend win the lock
+// after the frame sink is published. The pre-start update must not issue a stop
+// or start; the released initial transition applies the updated state once.
+func TestPreStartChangeDefersRestart(t *testing.T) {
+	cases := []struct {
+		name   string
+		setup  func(*ChromiumEngine)
+		change func(*ChromiumEngine)
+		verify func(*testing.T, *ChromiumEngine, int, int, screencastFmt)
+	}{
+		{
+			name:   "resize",
+			change: func(e *ChromiumEngine) { e.Resize(96, 30) },
+			verify: func(t *testing.T, e *ChromiumEngine, startW, startH int, _ screencastFmt) {
+				wantW, wantH := e.screencastCap(96, 30)
+				if startW != wantW || startH != wantH {
+					t.Fatalf("initial start cap = %dx%d, want %dx%d", startW, startH, wantW, wantH)
+				}
+			},
+		},
+		{
+			name: "backend rebuild",
+			setup: func(e *ChromiumEngine) {
+				e.backend = backendBlock
+				e.screencastFmt = screencastFmt{format: page.ScreencastFormatJpeg, quality: blockScreencastQuality}
+			},
+			change: func(e *ChromiumEngine) { e.SetBackend(backendKitty) },
+			verify: func(t *testing.T, e *ChromiumEngine, _, _ int, format screencastFmt) {
+				if format.format != page.ScreencastFormatPng {
+					t.Fatalf("rebuild initial format = %q, want PNG", format.format)
+				}
+				e.mu.Lock()
+				b, started := e.backend, e.screencastStarted
+				e.mu.Unlock()
+				if b != backendKitty || !started {
+					t.Fatalf("replacement stream = backend %q started=%v, want Kitty started", b, started)
+				}
+			},
+		},
 	}
-	stops, sizes, starts := 0, 0, 0
-	var startW, startH int
-	e.stopScreencastOp = func(context.Context) error {
-		stops++
-		return nil
-	}
-	e.applySizingOp = func(context.Context, browser.WindowID, int, int, float64) error {
-		sizes++
-		return nil
-	}
-	e.startScreencastOp = func(_ context.Context, capW, capH int, _ screencastFmt) error {
-		starts++
-		startW, startH = capW, capH
-		return nil
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, ctx := newStreamControlTestEngine(t)
+			e.screencastStarted = false
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			paused := make(chan struct{})
+			release := make(chan struct{})
+			releaseStart := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseStart)
+			e.beforeInitialLock = func() {
+				close(paused)
+				<-release
+			}
+			stops, sizes, starts := 0, 0, 0
+			var startW, startH int
+			var startedFormat screencastFmt
+			e.stopScreencastOp = func(context.Context) error {
+				stops++
+				return nil
+			}
+			e.applySizingOp = func(context.Context, browser.WindowID, int, int, float64) error {
+				sizes++
+				return nil
+			}
+			e.startScreencastOp = func(_ context.Context, capW, capH int, format screencastFmt) error {
+				starts++
+				startW, startH = capW, capH
+				startedFormat = format
+				return nil
+			}
 
-	initialDone := make(chan error, 1)
-	go func() { initialDone <- e.startInitialScreencast(ctx) }()
-	select {
-	case <-paused:
-	case <-time.After(time.Second):
-		t.Fatal("initial start did not reach the pre-lock barrier")
-	}
-	e.Resize(96, 30)
-	if stops != 0 || sizes != 0 || starts != 0 {
-		t.Fatalf("pre-start resize issued stops=%d sizes=%d starts=%d", stops, sizes, starts)
-	}
-	releaseStart()
-	if err := <-initialDone; err != nil {
-		t.Fatalf("initial start: %v", err)
-	}
-	wantW, wantH := e.screencastCap(96, 30)
-	if stops != 0 || sizes != 1 || starts != 1 {
-		t.Fatalf("initial start issued stops=%d sizes=%d starts=%d", stops, sizes, starts)
-	}
-	if startW != wantW || startH != wantH {
-		t.Fatalf("initial start cap = %dx%d, want %dx%d", startW, startH, wantW, wantH)
-	}
-}
-
-// TestBackendBeforeRebuildInitialStartDefersRestart reproduces the same reverse
-// ordering for a replacement session carrying the old session's format. A backend
-// change before the replacement's first start must not stop that unstarted stream,
-// and the single initial start must select the new backend's PNG policy.
-func TestBackendBeforeRebuildInitialStartDefersRestart(t *testing.T) {
-	e, ctx := newStreamControlTestEngine(t)
-	e.backend = backendBlock
-	e.screencastFmt = screencastFmt{format: page.ScreencastFormatJpeg, quality: blockScreencastQuality}
-	e.screencastStarted = false
-	paused := make(chan struct{})
-	release := make(chan struct{})
-	releaseStart := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseStart)
-	e.beforeInitialLock = func() {
-		close(paused)
-		<-release
-	}
-	stops, sizes, starts := 0, 0, 0
-	var startedFormat screencastFmt
-	e.stopScreencastOp = func(context.Context) error {
-		stops++
-		return nil
-	}
-	e.applySizingOp = func(context.Context, browser.WindowID, int, int, float64) error {
-		sizes++
-		return nil
-	}
-	e.startScreencastOp = func(_ context.Context, _, _ int, format screencastFmt) error {
-		starts++
-		startedFormat = format
-		return nil
-	}
-
-	initialDone := make(chan error, 1)
-	go func() { initialDone <- e.startInitialScreencast(ctx) }()
-	select {
-	case <-paused:
-	case <-time.After(time.Second):
-		t.Fatal("rebuild initial start did not reach the pre-lock barrier")
-	}
-	e.SetBackend(backendKitty)
-	if stops != 0 || sizes != 0 || starts != 0 {
-		t.Fatalf("pre-start backend change issued stops=%d sizes=%d starts=%d", stops, sizes, starts)
-	}
-	releaseStart()
-	if err := <-initialDone; err != nil {
-		t.Fatalf("rebuild initial start: %v", err)
-	}
-	if stops != 0 || sizes != 1 || starts != 1 {
-		t.Fatalf("rebuild initial start issued stops=%d sizes=%d starts=%d", stops, sizes, starts)
-	}
-	if startedFormat.format != page.ScreencastFormatPng {
-		t.Fatalf("rebuild initial format = %q, want PNG", startedFormat.format)
-	}
-	e.mu.Lock()
-	backend, started := e.backend, e.screencastStarted
-	e.mu.Unlock()
-	if backend != backendKitty || !started {
-		t.Fatalf("replacement stream = backend %q started=%v, want Kitty started", backend, started)
+			initialDone := make(chan error, 1)
+			go func() { initialDone <- e.startInitialScreencast(ctx) }()
+			select {
+			case <-paused:
+			case <-time.After(time.Second):
+				t.Fatal("initial start did not reach the pre-lock barrier")
+			}
+			tc.change(e)
+			if stops != 0 || sizes != 0 || starts != 0 {
+				t.Fatalf("pre-start change issued stops=%d sizes=%d starts=%d", stops, sizes, starts)
+			}
+			releaseStart()
+			if err := <-initialDone; err != nil {
+				t.Fatalf("initial start: %v", err)
+			}
+			if stops != 0 || sizes != 1 || starts != 1 {
+				t.Fatalf("initial start issued stops=%d sizes=%d starts=%d", stops, sizes, starts)
+			}
+			tc.verify(t, e, startW, startH, startedFormat)
+		})
 	}
 }
 

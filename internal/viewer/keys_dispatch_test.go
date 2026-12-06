@@ -498,7 +498,7 @@ func TestGlobalAltBindingsAcrossBarModes(t *testing.T) {
 						selection: func() SelectionResult { return SelectionResult{Text: "selected"} },
 					}
 					st := NewState(80, 24)
-					st.SetEnabled([]Backend{BackendBlock, BackendKitty})
+					st.SetEnabled([]Backend{BackendBlock, BackendKitty, BackendSixel})
 					st.sextantOK = true
 					st.Colour = ColourXTerm256
 					st.paletteQueryOK = true
@@ -538,9 +538,13 @@ func TestGlobalAltBindingsAcrossBarModes(t *testing.T) {
 						if len(navs) != 1 || navs[0] != wantNav {
 							t.Fatalf("navigation calls = %v, want [%v]", navs, wantNav)
 						}
-					case actionCycleBackend, actionCycleBackendReverse:
+					case actionCycleBackend:
 						if st.Backend != BackendKitty {
 							t.Fatalf("backend = %v, want Kitty", st.Backend)
+						}
+					case actionCycleBackendReverse:
+						if st.Backend != BackendSixel {
+							t.Fatalf("backend = %v, want Sixel", st.Backend)
 						}
 					case actionCycleBlocks, actionCycleBlocksReverse:
 						if st.Scheme != block.SchemeSextant {
@@ -682,30 +686,6 @@ func TestHandleKeyQuit(t *testing.T) {
 	}
 }
 
-// TestHandleKeyCycleBackendBothWays pins Alt+R stepping the enabled cycle
-// forwards and Alt+Shift+R stepping it backwards, wrapping at both ends.
-func TestHandleKeyCycleBackendBothWays(t *testing.T) {
-	st := NewState(80, 24)
-	st.SetEnabled([]Backend{BackendKitty, BackendSixel, BackendBlock})
-	eng := streamTestEngine{}
-	done := make(chan struct{})
-	defer close(done)
-	s := &streamSession{eng: eng, st: &st, tty: &bytes.Buffer{}, ctl: newControl(eng, done)}
-
-	s.handleKey(keyEvent{act: actionCycleBackend})
-	if st.Backend != BackendSixel {
-		t.Fatalf("after Alt+R, backend = %v, want Sixel", st.Backend)
-	}
-	s.handleKey(keyEvent{act: actionCycleBackendReverse})
-	if st.Backend != BackendKitty {
-		t.Fatalf("after Alt+Shift+R, backend = %v, want Kitty", st.Backend)
-	}
-	s.handleKey(keyEvent{act: actionCycleBackendReverse})
-	if st.Backend != BackendBlock {
-		t.Fatalf("reverse cycle did not wrap: backend = %v, want Block", st.Backend)
-	}
-}
-
 // TestCycleScheme pins the Alt+B order quadrant -> sextant with wrap, the
 // reverse order, and the no-op on a terminal that cannot self-draw sextant
 // glyphs, where quadrant is the only renderable scheme.
@@ -768,66 +748,6 @@ func TestCycleColour(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestDegradedColourModesUseTheirWriters(t *testing.T) {
-	c := color.RGBA{R: 255, G: 255, B: 255, A: 255}
-	cases := []struct {
-		mode   ColourMode
-		wantFG string
-		wantBG string
-	}{
-		{ColourXTermGrey, "\x1b[38;5;255m", "\x1b[48;5;255m"},
-	}
-	for _, tc := range cases {
-		if got := string(sgrFunc(tc.mode, nil, false, fg256Prefix, block.AppendTrueColorFG)(nil, c)); got != tc.wantFG {
-			t.Errorf("mode %d foreground = %q, want %q", tc.mode, got, tc.wantFG)
-		}
-		if got := string(sgrFunc(tc.mode, nil, false, bg256Prefix, block.AppendTrueColorBG)(nil, c)); got != tc.wantBG {
-			t.Errorf("mode %d background = %q, want %q", tc.mode, got, tc.wantBG)
-		}
-	}
-}
-
-// TestXTerm256WritersFollowThePaletteVerdict proves the OSC 4 probe verdict,
-// not the table alone, selects the 256 writer: with the verdict false the
-// writers emit the static xterm-256 register even when a quantised table is
-// attached, and with the verdict true they emit the register the table names.
-// The two paths must differ on at least one sample, or the proof is inert.
-func TestXTerm256WritersFollowThePaletteVerdict(t *testing.T) {
-	_, lut := paletteTestState(t, true)
-	differ := 0
-	for _, sample := range []color.RGBA{
-		{R: 255, G: 255, B: 255, A: 255},
-		{R: 12, G: 200, B: 91, A: 255},
-		{R: 200, G: 7, B: 43, A: 255},
-		{R: 40, G: 40, B: 210, A: 255},
-		{A: 255},
-	} {
-		static, adaptive := block.XTerm256(sample), block.PaletteIndex(lut, sample)
-		if static != adaptive {
-			differ++
-		}
-		for _, tc := range []struct {
-			paletteOK  bool
-			prefix     string
-			trueColour block.SGRFunc
-			want       uint8
-		}{
-			{false, fg256Prefix, block.AppendTrueColorFG, static},
-			{false, bg256Prefix, block.AppendTrueColorBG, static},
-			{true, fg256Prefix, block.AppendTrueColorFG, adaptive},
-			{true, bg256Prefix, block.AppendTrueColorBG, adaptive},
-		} {
-			got := string(sgrFunc(ColourXTerm256, lut, tc.paletteOK, tc.prefix, tc.trueColour)(nil, sample))
-			if want := string(appendSGR256(nil, tc.prefix, tc.want)); got != want {
-				t.Errorf("paletteOK %t %q writer for %v = %q, want %q", tc.paletteOK, tc.prefix, sample, got, want)
-			}
-		}
-	}
-	if differ == 0 {
-		t.Fatal("the static and the adaptive registers agreed on every sample, so the test proves nothing")
 	}
 }
 

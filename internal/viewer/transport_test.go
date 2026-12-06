@@ -59,24 +59,3 @@ func TestResolveKittyTransport(t *testing.T) {
 		})
 	}
 }
-
-// TestTerminalNameToken pins the identity normalisation the list match keys on:
-// the lower-case leading whitespace-separated token, empty for an empty reply.
-func TestTerminalNameToken(t *testing.T) {
-	cases := []struct {
-		termID string
-		want   string
-	}{
-		{"kitty 0.40.1", "kitty"},
-		{"WezTerm 20240203-110809-5046fc22", "wezterm"},
-		{"Konsole 24.12.3", "konsole"},
-		{"ghostty", "ghostty"},
-		{"", ""},
-		{"   ", ""},
-	}
-	for _, tc := range cases {
-		if got := terminalNameToken(tc.termID); got != tc.want {
-			t.Fatalf("terminalNameToken(%q) = %q, want %q", tc.termID, got, tc.want)
-		}
-	}
-}

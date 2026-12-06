@@ -361,24 +361,6 @@ func TestSendMouseMoveKeepsClickChain(t *testing.T) {
 	e.mu.Lock()
 	got := e.click
 	e.mu.Unlock()
-	if got.count != 2 || got.col != 2 || got.row != 3 {
-		t.Errorf("click chain = %+v, want count 2 on the press cell (2, 3)", got)
-	}
-}
-
-// TestSendMousePressTracksChain asserts a press without a browser context
-// still advances the click chain under mu, so the first dispatch after a
-// rebuild carries the right count.
-func TestSendMousePressTracksChain(t *testing.T) {
-	e := New("")
-	e.SetCellPx(8, 16)
-	e.Resize(120, 40)
-
-	e.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 2, Row: 3})
-	e.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 2, Row: 3})
-	e.mu.Lock()
-	got := e.click
-	e.mu.Unlock()
 	if got.count != 2 || got.button != MouseButtonLeft || got.col != 2 || got.row != 3 {
 		t.Errorf("click chain = %+v, want count 2 on left at (2, 3)", got)
 	}

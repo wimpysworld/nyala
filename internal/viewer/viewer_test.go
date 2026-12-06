@@ -18,48 +18,38 @@ import (
 	"github.com/wimpysworld/nyala/internal/renderdecode"
 )
 
-// TestCycleBackendOrder asserts the default cycle is best-first kitty -> sixel ->
-// block: the initial active backend is kitty and the cycle steps down, wrapping.
-func TestCycleBackendOrder(t *testing.T) {
-	s := NewState(120, 40)
-	s.SetEnabled([]Backend{BackendKitty, BackendSixel, BackendBlock})
-	if s.Backend != BackendKitty {
-		t.Fatalf("initial backend = %d, want BackendKitty", s.Backend)
+// TestSetEnabledAndCycleBackend asserts SetEnabled nominates the best available
+// backend with block as the floor, and CycleBackend steps only through the
+// enabled set, wrapping around.
+func TestSetEnabledAndCycleBackend(t *testing.T) {
+	cases := []struct {
+		name       string
+		enabled    []Backend
+		wantActive Backend
+		wantLast   Backend
+		wantCycle  []Backend
+	}{
+		{"kitty and sixel", []Backend{BackendKitty, BackendSixel, BackendBlock}, BackendKitty, BackendBlock, []Backend{BackendSixel, BackendBlock, BackendKitty}},
+		{"kitty only", []Backend{BackendKitty, BackendBlock}, BackendKitty, BackendBlock, []Backend{BackendBlock, BackendKitty, BackendBlock}},
+		{"sixel only", []Backend{BackendSixel, BackendBlock}, BackendSixel, BackendBlock, []Backend{BackendBlock, BackendSixel}},
+		{"block only", []Backend{BackendBlock}, BackendBlock, BackendBlock, []Backend{BackendBlock, BackendBlock, BackendBlock}},
 	}
-	want := []Backend{BackendSixel, BackendBlock, BackendKitty}
-	for i, w := range want {
-		if got := s.CycleBackend(); got != w {
-			t.Fatalf("cycle %d: got %d, want %d", i, got, w)
-		}
-	}
-}
-
-// TestCycleBackendSkipsDisabled asserts CycleBackend steps only through the
-// enabled set. With sixel disabled, configureBackends orders it kitty -> block,
-// so the initial active backend is kitty and the cycle steps block -> kitty.
-func TestCycleBackendSkipsDisabled(t *testing.T) {
-	s := NewState(120, 40)
-	s.SetEnabled([]Backend{BackendKitty, BackendBlock})
-	if s.Backend != BackendKitty {
-		t.Fatalf("after SetEnabled, backend = %d, want BackendKitty", s.Backend)
-	}
-	want := []Backend{BackendBlock, BackendKitty, BackendBlock}
-	for i, w := range want {
-		if got := s.CycleBackend(); got != w {
-			t.Fatalf("cycle %d: got %d, want %d", i, got, w)
-		}
-	}
-}
-
-// TestCycleBackendBlockOnly asserts CycleBackend stays on block when block is the
-// only enabled backend.
-func TestCycleBackendBlockOnly(t *testing.T) {
-	s := NewState(120, 40)
-	s.SetEnabled([]Backend{BackendBlock})
-	for i := range 3 {
-		if got := s.CycleBackend(); got != BackendBlock {
-			t.Fatalf("cycle %d: got %d, want BackendBlock", i, got)
-		}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewState(120, 40)
+			s.SetEnabled(c.enabled)
+			if s.Backend != c.wantActive {
+				t.Fatalf("active backend = %d, want %d", s.Backend, c.wantActive)
+			}
+			if last := s.Enabled[len(s.Enabled)-1]; last != c.wantLast {
+				t.Fatalf("last enabled = %d, want %d (block floor)", last, c.wantLast)
+			}
+			for i, w := range c.wantCycle {
+				if got := s.CycleBackend(); got != w {
+					t.Fatalf("cycle %d: got %d, want %d", i, got, w)
+				}
+			}
+		})
 	}
 }
 
@@ -214,35 +204,6 @@ func TestSanitiseTitle(t *testing.T) {
 func TestSetTitleUsesSTTerminator(t *testing.T) {
 	if got := setTitle("Nyala"); got != "\x1b]0;Nyala\x1b\\" {
 		t.Fatalf("setTitle(\"Nyala\") = %q, want %q", got, "\x1b]0;Nyala\x1b\\")
-	}
-}
-
-// TestSetEnabledNominatesCeiling asserts SetEnabled nominates the best available
-// backend: enabled[0] is the active backend and block sits last as the floor. It
-// pins the orderings configureBackends builds for each detected set.
-func TestSetEnabledNominatesCeiling(t *testing.T) {
-	cases := []struct {
-		name       string
-		enabled    []Backend
-		wantActive Backend
-		wantLast   Backend
-	}{
-		{"kitty and sixel", []Backend{BackendKitty, BackendSixel, BackendBlock}, BackendKitty, BackendBlock},
-		{"kitty only", []Backend{BackendKitty, BackendBlock}, BackendKitty, BackendBlock},
-		{"sixel only", []Backend{BackendSixel, BackendBlock}, BackendSixel, BackendBlock},
-		{"block only", []Backend{BackendBlock}, BackendBlock, BackendBlock},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			s := NewState(120, 40)
-			s.SetEnabled(c.enabled)
-			if s.Backend != c.wantActive {
-				t.Fatalf("active backend = %d, want %d", s.Backend, c.wantActive)
-			}
-			if last := s.Enabled[len(s.Enabled)-1]; last != c.wantLast {
-				t.Fatalf("last enabled = %d, want %d (block floor)", last, c.wantLast)
-			}
-		})
 	}
 }
 
@@ -525,12 +486,6 @@ func decodedSGRs(t *testing.T, out string) [][]int {
 	return decoded
 }
 
-// noSGRFunc returns an SGRFunc that appends nothing, so a differ test can
-// observe cursor movement without SGR noise.
-func noSGRFunc() block.SGRFunc {
-	return func(dst []byte, _ color.RGBA) []byte { return dst }
-}
-
 func monochromeRampImage(width, height int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	for y := range height {
@@ -540,28 +495,6 @@ func monochromeRampImage(width, height int) *image.RGBA {
 		}
 	}
 	return img
-}
-
-// TestRenderFrameGraphics asserts the graphics backends emit a non-empty framed
-// payload through RenderStreamFrame for an engine-sized image.
-func TestRenderFrameGraphics(t *testing.T) {
-	s := NewState(8, 4)
-	src := solidImage(color.RGBA{R: 0x40, G: 0x80, B: 0xc0, A: 0xff})
-
-	for _, b := range []Backend{BackendSixel, BackendKitty} {
-		s.Backend = b
-		frame := render.Frame{Img: src}
-		if b == BackendKitty {
-			frame = render.Frame{EncodedPNG: encodedPNG(t, src)}
-		}
-		var buf bytes.Buffer
-		if err := s.RenderStreamFrame(frame, &buf); err != nil {
-			t.Fatalf("render backend %d: %v", b, err)
-		}
-		if buf.Len() == 0 {
-			t.Fatalf("render backend %d: empty output", b)
-		}
-	}
 }
 
 // TestRenderFrameGraphicsFillsGrid asserts the graphics backends fill the whole
@@ -641,18 +574,6 @@ func TestRenderFrameGraphicsFillsGrid(t *testing.T) {
 	}
 }
 
-func TestRenderFrameKittyDropsImageOnlyFrame(t *testing.T) {
-	s := NewState(8, 4)
-	s.Backend = BackendKitty
-	var out bytes.Buffer
-	if err := s.RenderStreamFrame(render.Frame{Img: solidImage(color.RGBA{A: 0xff})}, &out); err != nil {
-		t.Fatalf("render image-only Kitty frame: %v", err)
-	}
-	if out.Len() != 0 {
-		t.Fatalf("image-only Kitty frame wrote %d bytes, want 0", out.Len())
-	}
-}
-
 // cupPresent reports whether out holds a cursor-position escape (\x1b[<n>;<n>H).
 // It distinguishes the CUP move from the other CSI escapes the graphics payload
 // may carry, so the fills-grid case asserts the move is absent, not that no CSI
@@ -711,11 +632,12 @@ func newTempTTY(t *testing.T) *os.File {
 	return f
 }
 
-// TestFitSixelToGrid pins the Sixel grid fit: a frame at the grid extent
-// returns unchanged (the common path pays nothing), a height-only shortfall
-// under one cell draws as-is (the engine's floored fractional-density row
-// band, not a zoom), and a stale-density frame (both axes short, the post-zoom
-// shape) scales onto the full grid extent.
+// TestFitSixelToGrid pins the Sixel grid fit: a frame at the reserved engine
+// grid extent returns unchanged (the common path pays nothing and does not
+// upscale over the bar row), a height-only shortfall under one cell draws
+// as-is (the engine's floored fractional-density row band, not a zoom), a
+// stale-density frame (both axes short) scales onto the full grid extent, and a
+// stale full-height frame rescales down to the reserved extent.
 func TestFitSixelToGrid(t *testing.T) {
 	st := NewState(10, 5) // cell 8x16 default: page grid 10x4, extent 80x64
 	exact := image.NewRGBA(image.Rect(0, 0, 80, 64))
@@ -731,29 +653,10 @@ func TestFitSixelToGrid(t *testing.T) {
 	if b := got.Bounds(); b.Dx() != 80 || b.Dy() != 64 {
 		t.Fatalf("stale frame fitted to %dx%d, want the 80x64 grid extent", b.Dx(), b.Dy())
 	}
-}
-
-// TestFitSixelToGridHonoursBottomRowReservation pins the reconciliation
-// between fitSixelToGrid and the engine-grid bar reservation: an engine-sized
-// (rows-1) frame passes through unchanged rather than being upscaled back
-// over the reserved bar row, and a stale full-height frame is rescaled down
-// to the reserved extent.
-func TestFitSixelToGridHonoursBottomRowReservation(t *testing.T) {
-	st := NewState(8, 4)
-	st.Backend = BackendSixel
-	gridW, gridH := 8*st.W, 3*st.H // engine grid: rows-1
-
-	engineSized := image.NewRGBA(image.Rect(0, 0, gridW, gridH))
-	if got := st.fitSixelToGrid(engineSized); got != engineSized {
-		t.Fatalf("engine-sized frame was rescaled: bounds %v, want unchanged %v",
-			got.Bounds(), engineSized.Bounds())
-	}
-
-	fullHeight := image.NewRGBA(image.Rect(0, 0, gridW, 4*st.H))
-	got := st.fitSixelToGrid(fullHeight)
-	if got.Bounds().Dx() != gridW || got.Bounds().Dy() != gridH {
-		t.Fatalf("full-height frame fit = %v, want %dx%d (reserved bottom row)",
-			got.Bounds(), gridW, gridH)
+	fullHeight := image.NewRGBA(image.Rect(0, 0, 80, 5*st.H))
+	got = st.fitSixelToGrid(fullHeight)
+	if b := got.Bounds(); b.Dx() != 80 || b.Dy() != 64 {
+		t.Fatalf("full-height frame fitted to %dx%d, want the 80x64 reserved extent", b.Dx(), b.Dy())
 	}
 }
 
@@ -890,125 +793,4 @@ func (e streamTestEngine) Close() error { return nil }
 // solidImage builds a 16 x 16 RGBA image filled with one colour.
 func solidImage(c color.RGBA) *image.RGBA {
 	return solidImageSize(16, 16, c)
-}
-
-// diffGridOf builds a cols x rows block grid filled with one cell value, for the
-// viewer-side cell-diff tests.
-func diffGridOf(cols, rows int, fill block.Cell) block.Grid {
-	g := block.Grid{Cols: cols, Rows: rows, Cells: make([]block.Cell, cols*rows)}
-	for i := range g.Cells {
-		g.Cells[i] = fill
-	}
-	return g
-}
-
-// TestRenderStreamFrameRoutesThroughDiff asserts the viewer routes block frames
-// through the cell differ once SetDiff is set: a second identical frame emits no
-// bytes, the diff's defining behaviour, where a full rewrite would re-emit every
-// cell.
-func TestRenderStreamFrameRoutesThroughDiff(t *testing.T) {
-	s := NewState(8, 4)
-	s.SetEnabled([]Backend{BackendBlock})
-	var d block.GridDiff
-	s.SetDiff(&d)
-
-	frame := render.Frame{Img: solidImage(color.RGBA{R: 0x40, G: 0x80, B: 0xc0, A: 0xff})}
-
-	var first bytes.Buffer
-	if err := s.RenderStreamFrame(frame, &first); err != nil {
-		t.Fatalf("first RenderStreamFrame: %v", err)
-	}
-	if first.Len() == 0 {
-		t.Fatal("first frame emitted nothing through the differ")
-	}
-	var second bytes.Buffer
-	if err := s.RenderStreamFrame(frame, &second); err != nil {
-		t.Fatalf("second RenderStreamFrame: %v", err)
-	}
-	if second.Len() != 0 {
-		t.Fatalf("unchanged frame re-emitted through the differ: %q", second.String())
-	}
-}
-
-// TestViewerDiffChangedCellCountDrivesEmit pins AC 4 on the viewer's differ path:
-// one changed cell emits escapes for that cell only, not the whole grid. It drives
-// the viewer's own GridDiff with SGR-free colour funcs, so the only escape is
-// the single cell's CUP.
-func TestViewerDiffChangedCellCountDrivesEmit(t *testing.T) {
-	var d block.GridDiff
-	fg, bg := noSGRFunc(), noSGRFunc()
-	g := diffGridOf(6, 3, block.Cell{Glyph: 'a'})
-	if err := d.Emit(&bytes.Buffer{}, g, fg, bg); err != nil {
-		t.Fatal(err)
-	}
-	g.At(4, 2).Glyph = 'z'
-	var out bytes.Buffer
-	if err := d.Emit(&out, g, fg, bg); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if n := strings.Count(got, "\x1b["); n != 1 {
-		t.Fatalf("want one CUP for the single changed cell, got %d: %q", n, got)
-	}
-	if strings.Contains(got, "a") {
-		t.Fatalf("emitted an unchanged cell: %q", got)
-	}
-	if !strings.HasSuffix(got, "z") {
-		t.Fatalf("changed glyph not last byte: %q", got)
-	}
-}
-
-// TestViewerDiffUniformRowOneSGRPair pins AC 5 on the viewer's differ path: a
-// uniform-colour changed row sends one truecolour SGR pair, not one per cell.
-func TestViewerDiffUniformRowOneSGRPair(t *testing.T) {
-	var d block.GridDiff
-	fg, bg := sgrFunc(ColourTrue, nil, false, fg256Prefix, block.AppendTrueColorFG), sgrFunc(ColourTrue, nil, false, bg256Prefix, block.AppendTrueColorBG)
-	g := diffGridOf(5, 1, block.Cell{
-		Glyph: 'a',
-		FG:    color.RGBA{R: 0x10, G: 0x20, B: 0x30, A: 0xff},
-		BG:    color.RGBA{R: 0x40, G: 0x50, B: 0x60, A: 0xff},
-	})
-	if err := d.Emit(&bytes.Buffer{}, g, fg, bg); err != nil {
-		t.Fatal(err)
-	}
-	for col := range 5 {
-		g.At(col, 0).Glyph = 'z'
-	}
-	var out bytes.Buffer
-	if err := d.Emit(&out, g, fg, bg); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if n := strings.Count(got, "\x1b[38;2;"); n != 1 {
-		t.Fatalf("want one fg SGR for the uniform row, got %d: %q", n, got)
-	}
-	if n := strings.Count(got, "\x1b[48;2;"); n != 1 {
-		t.Fatalf("want one bg SGR for the uniform row, got %d: %q", n, got)
-	}
-}
-
-// TestViewerDiffContiguousRunOneCUP pins AC 6 on the viewer's differ path: a
-// contiguous changed run emits a single CUP for the run. SGR-free colour funcs
-// remove SGR noise, so every escape in the stream is a CUP.
-func TestViewerDiffContiguousRunOneCUP(t *testing.T) {
-	var d block.GridDiff
-	fg, bg := noSGRFunc(), noSGRFunc()
-	g := diffGridOf(6, 1, block.Cell{Glyph: 'a'})
-	if err := d.Emit(&bytes.Buffer{}, g, fg, bg); err != nil {
-		t.Fatal(err)
-	}
-	for _, col := range []int{1, 2, 3} {
-		g.At(col, 0).Glyph = 'z'
-	}
-	var out bytes.Buffer
-	if err := d.Emit(&out, g, fg, bg); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if n := strings.Count(got, "\x1b["); n != 1 {
-		t.Fatalf("want one CUP for the contiguous run, got %d: %q", n, got)
-	}
-	if n := strings.Count(got, "z"); n != 3 {
-		t.Fatalf("want 3 changed glyphs in the run, got %d: %q", n, got)
-	}
 }

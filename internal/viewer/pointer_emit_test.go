@@ -234,21 +234,3 @@ func TestPointerShapeWakeAfterIsolatedHover(t *testing.T) {
 		t.Fatalf("post-wake emit = %q, want %q", got, want)
 	}
 }
-
-// TestMaybeEmitPointerShapeBytes verifies the emitted sequence is OSC 22
-// terminated by ST, with no BEL anywhere in the write.
-func TestMaybeEmitPointerShapeBytes(t *testing.T) {
-	eng := &pointerEngine{cursor: "text"}
-	s, out := newPointerSession(eng, "text")
-	s.maybeEmitPointerShape()
-	got := out.String()
-	if !strings.HasPrefix(got, "\x1b]22;") {
-		t.Fatalf("emit %q does not start with OSC 22", got)
-	}
-	if !strings.HasSuffix(got, "\x1b\\") {
-		t.Fatalf("emit %q does not end with ST", got)
-	}
-	if strings.Contains(got, "\a") {
-		t.Fatalf("emit %q contains a BEL", got)
-	}
-}

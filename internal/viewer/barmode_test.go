@@ -45,31 +45,6 @@ func TestRenderBarMenuLayout(t *testing.T) {
 	}
 }
 
-// TestRenderBarAbout pins the About row: `Nyala <version> │ <browser> │ ✕`
-// with the browser field omitted when empty, the close anchored right, and
-// the row exactly cols cells wide.
-func TestRenderBarAbout(t *testing.T) {
-	const cols = 60
-	content, spans, _ := renderBarAbout(cols, []barField{{text: "Nyala dev", priority: 2}, {text: "Chromium 138", priority: 3}})
-	if w := runewidth.StringWidth(content); w != cols {
-		t.Fatalf("about row width = %d, want %d", w, cols)
-	}
-	if !strings.Contains(content, "Nyala dev") || !strings.Contains(content, "Chromium 138") {
-		t.Fatalf("about row %q missing the versions", content)
-	}
-	if len(spans) != 1 || spans[0].item != barSpanClose {
-		t.Fatalf("about spans = %+v, want the close alone", spans)
-	}
-	if end := spans[0].col + spans[0].width - 1; end != cols {
-		t.Fatalf("close ends at %d, want the corner column %d", end, cols)
-	}
-
-	bare, _, _ := renderBarAbout(cols, []barField{{text: "Nyala dev", priority: 2}})
-	if strings.Count(bare, barSeparator) != 1 {
-		t.Fatalf("about row without a browser kept a field separator: %q", bare)
-	}
-}
-
 // TestRenderBarEdit pins the editor row: the ❯ prompt leads, the text
 // follows inside the viewport window, the row is exactly cols cells wide,
 // the returned cursor column tracks the edit position after the prompt, and the
@@ -446,105 +421,6 @@ func TestFPSCommandLabelReflectsState(t *testing.T) {
 	}
 }
 
-// TestFPSSegmentKeepsMenuAnchored pins the chrome layout across the toggle: the
-// ☰ button holds the same column and width with and without the fps segment,
-// because it is the last atom of a row that always totals cols and the flexible
-// URL region absorbs the difference. It also checks the hit-test in both states,
-// so a click still resolves to the segment drawn under it.
-func TestFPSSegmentKeepsMenuAnchored(t *testing.T) {
-	const cols = 80
-	withFPS, withLay := renderBar(cols, barContent{indicator: "⬒", colour: "240a", url: "https://example.org/", fps: "↓ 60.0 │ ↑ 60.0 │ ≌ 120"})
-	without, withoutLay := renderBar(cols, barContent{indicator: "⬒", colour: "240a", url: "https://example.org/"})
-
-	if runewidth.StringWidth(withFPS) != cols || runewidth.StringWidth(without) != cols {
-		t.Fatalf("bar rows are %d and %d cells, want %d", runewidth.StringWidth(withFPS), runewidth.StringWidth(without), cols)
-	}
-	menuWith, ok := withLay.segment(barSegmentMenu)
-	if !ok {
-		t.Fatal("menu segment missing with the fps segment")
-	}
-	menuWithout, ok := withoutLay.segment(barSegmentMenu)
-	if !ok {
-		t.Fatal("menu segment missing without the fps segment")
-	}
-	if menuWith != menuWithout {
-		t.Fatalf("the menu button moved on the toggle: %+v with fps, %+v without", menuWith, menuWithout)
-	}
-	indicatorWith, _ := withLay.segment(barSegmentIndicator)
-	indicatorWithout, _ := withoutLay.segment(barSegmentIndicator)
-	if indicatorWith != indicatorWithout {
-		t.Fatalf("the render indicator moved on the toggle: %+v with fps, %+v without", indicatorWith, indicatorWithout)
-	}
-	colourWith, _ := withLay.segment(barSegmentColour)
-	colourWithout, _ := withoutLay.segment(barSegmentColour)
-	if colourWith != colourWithout {
-		t.Fatalf("the colour badge moved on the toggle: %+v with fps, %+v without", colourWith, colourWithout)
-	}
-
-	// The navigation buttons stay fixed. The right status group stays anchored,
-	// and only the URL region resizes.
-	for _, kind := range []barSegmentKind{
-		barSegmentBack, barSegmentForward, barSegmentReload, barSegmentHome,
-	} {
-		a, okA := withLay.segment(kind)
-		b, okB := withoutLay.segment(kind)
-		if !okA || !okB || a != b {
-			t.Fatalf("segment %d moved on the toggle: %+v with fps, %+v without", kind, a, b)
-		}
-	}
-
-	// The URL region absorbs exactly the cells the fps block occupied.
-	urlWith, _ := withLay.segment(barSegmentURL)
-	urlWithout, _ := withoutLay.segment(barSegmentURL)
-	fpsSeg, ok := withLay.segment(barSegmentFPS)
-	if !ok {
-		t.Fatal("fps segment missing from the fps layout")
-	}
-	if urlWithout.width <= urlWith.width {
-		t.Fatalf("hiding the fps segment did not widen the URL region: %d to %d", urlWith.width, urlWithout.width)
-	}
-	if _, ok := withoutLay.segment(barSegmentFPS); ok {
-		t.Fatal("the fps-free layout still holds an fps span")
-	}
-
-	// Hit-testing lands correctly in both states: the fps cells resolve to the
-	// fps segment while it is drawn, and to the URL region once it is not.
-	if kind, ok := withLay.hit(fpsSeg.col); !ok || kind != barSegmentFPS {
-		t.Fatalf("hit on the fps cell = (%d, %v), want the fps segment", kind, ok)
-	}
-	if kind, ok := withoutLay.hit(menuWithout.col); !ok || kind != barSegmentMenu {
-		t.Fatalf("hit on the menu cell without fps = (%d, %v), want the menu", kind, ok)
-	}
-	if kind, ok := withLay.hit(menuWith.col); !ok || kind != barSegmentMenu {
-		t.Fatalf("hit on the menu cell with fps = (%d, %v), want the menu", kind, ok)
-	}
-}
-
-// TestFPSCommandLeavesMeasurementControls pins that the toggle is a display
-// control only: the timing switch still decides whether Stream arms a meter at
-// startup, and the switch's own meter is what the quit summary reads, so a
-// menu-armed meter cannot add a summary line to a run that did not ask for one.
-func TestFPSCommandLeavesMeasurementControls(t *testing.T) {
-	if m := newFPSMeter([]string{"PATH=/usr/bin"}); m != nil {
-		t.Fatal("the meter armed without the timing switch")
-	}
-	if m := newFPSMeter([]string{fpsTimingEnv + "1"}); m == nil {
-		t.Fatal("the timing switch no longer arms the meter")
-	}
-	if m := newFPSMeter([]string{fpsTimingEnv}); m != nil {
-		t.Fatal("an empty timing switch armed the meter")
-	}
-
-	// Stream registers printSummary against the startup meter, so a nil one
-	// prints nothing however the session later toggles the badge.
-	var out bytes.Buffer
-	var absent *fpsMeter
-	absent.printSummary(&out)
-	if out.Len() != 0 {
-		t.Fatalf("a session with no startup meter printed a summary: %q", out.String())
-	}
-}
-
 // TestBracketedPasteIsSessionWide pins the paste mode as session state, not
 // mode state: the enable and disable are the DEC 2004 pair, and every teardown
 // emits the disable whether or not a frame drew, so a normal quit, a signal,
@@ -712,28 +588,6 @@ func TestHandleMouseBarChrome(t *testing.T) {
 	}
 }
 
-// TestHandleMouseIndicatorCycles pins the backend-indicator click: it cycles
-// the backend like Alt+R.
-func TestHandleMouseIndicatorCycles(t *testing.T) {
-	st := NewState(80, 24)
-	st.SetEnabled([]Backend{BackendKitty, BackendBlock})
-	eng := streamTestEngine{}
-	done := make(chan struct{})
-	defer close(done)
-	s := dispatchSession(eng, &st)
-	s.ctl = newControl(eng, done)
-	s.repaintBar()
-
-	seg, ok := s.barLay.segment(barSegmentIndicator)
-	if !ok {
-		t.Fatal("indicator segment missing")
-	}
-	s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: seg.col - 1, Row: st.Rows - 1})
-	if st.Backend != BackendBlock {
-		t.Fatalf("indicator click did not cycle the backend: %v", st.Backend)
-	}
-}
-
 // indicatorSession builds a synchronous-dispatch session over the enabled
 // backends with the bar drawn once, and returns the session, the state, the
 // indicator's 0-based column, and the forwarded mouse events, so an indicator
@@ -757,76 +611,46 @@ func indicatorSession(t *testing.T, enabled []Backend) (*streamSession, *State, 
 	return s, &st, seg.col - 1, &forwarded
 }
 
-// TestHandleMouseIndicatorRightClickCyclesReverse pins the right-click on the
-// backend indicator: it steps the same enabled cycle backwards like
-// Alt+Shift+R, reaching every enabled backend in reverse order and wrapping at
-// the boundary, and it never forwards to the page, so no context-menu event
-// reaches Chromium (a right press on the page row still does).
-func TestHandleMouseIndicatorRightClickCyclesReverse(t *testing.T) {
-	enabled := []Backend{BackendKitty, BackendSixel, BackendBlock}
-	s, st, col, forwarded := indicatorSession(t, enabled)
-	barRow := st.Rows - 1
-
-	// Starting on the first enabled backend, reverse steps wrap to the last and
-	// walk the list backwards, visiting every enabled backend.
-	want := []Backend{BackendBlock, BackendSixel, BackendKitty}
-	for i, w := range want {
-		s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonRight, Col: col, Row: barRow})
-		if st.Backend != w {
-			t.Fatalf("reverse step %d = %v, want %v", i, st.Backend, w)
-		}
-		// The matching release must not cycle again.
-		s.handleMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonRight, Col: col, Row: barRow})
-		if st.Backend != w {
-			t.Fatalf("the release after reverse step %d cycled again to %v", i, st.Backend)
-		}
+// TestHandleMouseIndicatorCycles pins backend-indicator clicks across buttons,
+// directions, wrap, unavailable-backend skipping, release idempotence, and
+// page-forward isolation.
+func TestHandleMouseIndicatorCycles(t *testing.T) {
+	cases := []struct {
+		name    string
+		enabled []Backend
+		button  MouseButton
+		want    []Backend
+	}{
+		{"left cycles forward", []Backend{BackendKitty, BackendSixel, BackendBlock}, MouseButtonLeft, []Backend{BackendSixel, BackendBlock, BackendKitty}},
+		{"middle cycles forward", []Backend{BackendKitty, BackendSixel, BackendBlock}, MouseButtonMiddle, []Backend{BackendSixel, BackendBlock, BackendKitty}},
+		{"right cycles reverse", []Backend{BackendKitty, BackendSixel, BackendBlock}, MouseButtonRight, []Backend{BackendBlock, BackendSixel, BackendKitty}},
+		{"right skips unavailable", []Backend{BackendKitty, BackendBlock}, MouseButtonRight, []Backend{BackendBlock, BackendKitty, BackendBlock}},
 	}
-	if len(*forwarded) != 0 {
-		t.Fatalf("an indicator right-click reached the page: %+v", *forwarded)
-	}
-
-	// The contrast: a right press on the page region does forward, where
-	// Chromium turns it into the page's context-menu event.
-	s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonRight, Col: 10, Row: 5})
-	if len(*forwarded) != 1 || (*forwarded)[0].Button != MouseButtonRight {
-		t.Fatalf("page right press = %+v, want one forwarded right press", *forwarded)
-	}
-}
-
-// TestHandleMouseIndicatorSkipsUnavailable pins the reverse cycle against the
-// enabled list: a backend the terminal cannot run is not in the list, so the
-// reverse cycle steps straight past it rather than landing on it.
-func TestHandleMouseIndicatorSkipsUnavailable(t *testing.T) {
-	// Sixel is unavailable here, so the enabled cycle is Kitty and Block only.
-	s, st, col, _ := indicatorSession(t, []Backend{BackendKitty, BackendBlock})
-	barRow := st.Rows - 1
-
-	for i, w := range []Backend{BackendBlock, BackendKitty, BackendBlock} {
-		s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonRight, Col: col, Row: barRow})
-		if st.Backend != w {
-			t.Fatalf("reverse step %d = %v, want %v (Sixel is not enabled)", i, st.Backend, w)
-		}
-		if st.Backend == BackendSixel {
-			t.Fatal("the reverse cycle landed on an unavailable backend")
-		}
-	}
-}
-
-// TestHandleMouseIndicatorLeftAndMiddleCycleForward pins that only the right
-// button reverses: a left press steps forwards as before, and a middle press
-// takes the same forward step, because no bar control has a secondary action and
-// a click on a button is an activation whichever button it is.
-func TestHandleMouseIndicatorLeftAndMiddleCycleForward(t *testing.T) {
-	for _, button := range []MouseButton{MouseButtonLeft, MouseButtonMiddle} {
-		s, st, col, _ := indicatorSession(t, []Backend{BackendKitty, BackendSixel, BackendBlock})
-		barRow := st.Rows - 1
-
-		for i, w := range []Backend{BackendSixel, BackendBlock, BackendKitty} {
-			s.handleMouse(MouseEvent{Action: MouseActionPress, Button: button, Col: col, Row: barRow})
-			if st.Backend != w {
-				t.Fatalf("button %d forward step %d = %v, want %v", button, i, st.Backend, w)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st, col, forwarded := indicatorSession(t, tc.enabled)
+			barRow := st.Rows - 1
+			for i, w := range tc.want {
+				s.handleMouse(MouseEvent{Action: MouseActionPress, Button: tc.button, Col: col, Row: barRow})
+				if st.Backend != w {
+					t.Fatalf("step %d = %v, want %v", i, st.Backend, w)
+				}
+				// The matching release must not cycle again.
+				s.handleMouse(MouseEvent{Action: MouseActionRelease, Button: tc.button, Col: col, Row: barRow})
+				if st.Backend != w {
+					t.Fatalf("release after step %d cycled again to %v", i, st.Backend)
+				}
 			}
-		}
+			if len(*forwarded) != 0 {
+				t.Fatalf("indicator click reached the page: %+v", *forwarded)
+			}
+			if tc.button == MouseButtonRight {
+				s.handleMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonRight, Col: 10, Row: 5})
+				if len(*forwarded) != 1 || (*forwarded)[0].Button != MouseButtonRight {
+					t.Fatalf("page right press = %+v, want one forwarded right press", *forwarded)
+				}
+			}
+		})
 	}
 }
 

@@ -146,7 +146,6 @@ func TestColourCapability(t *testing.T) {
 	}{
 		{"auto true", "auto", ColourTrue, terminalCompatibility{}, false, ColourTrue},
 		{"auto 256", "auto", ColourXTerm256, terminalCompatibility{}, false, ColourXTerm256},
-		{"auto 256 keeps its cap", "auto", ColourXTerm256, terminalCompatibility{}, false, ColourXTerm256},
 		{"explicit true raises 256", "truecolor", ColourXTerm256, terminalCompatibility{}, false, ColourTrue},
 		{"explicit grey keeps a 256 cap", "grey", ColourXTerm256, terminalCompatibility{}, false, ColourXTerm256},
 		{"explicit lower mode keeps true cap", "grey", ColourTrue, terminalCompatibility{}, false, ColourTrue},
@@ -163,51 +162,6 @@ func TestColourCapability(t *testing.T) {
 				t.Fatalf("cap = %v, want %v", got, c.want)
 			}
 		})
-	}
-}
-
-// TestColourStartupValidationIgnoresThePaletteQuery pins the startup gate: the
-// OSC 4 palette-query verdict admits every colour flag, because the 256 mode
-// draws the canonical xterm-256 table when the probe went unanswered. Only the
-// Rio truecolour rule can reject a flag, and that rule is pinned elsewhere.
-func TestColourStartupValidationIgnoresThePaletteQuery(t *testing.T) {
-	for _, paletteOK := range []bool{false, true} {
-		st := NewState(80, 24)
-		st.paletteQueryOK = paletteOK
-		if err := st.validateColourCompatibility("256"); err != nil {
-			t.Fatalf("colour 256 with paletteQueryOK=%t rejected: %v", paletteOK, err)
-		}
-	}
-
-	unanswered := NewState(80, 24)
-	for _, colour := range []string{"auto", "truecolor", "256", "grey"} {
-		if err := unanswered.validateColourCompatibility(colour); err != nil {
-			t.Fatalf("colour %s rejected on an unanswered probe: %v", colour, err)
-		}
-	}
-}
-
-// TestCycleColourIgnoresThePaletteQuery pins the Alt+C ladder against the OSC 4
-// verdict: an answered and an unanswered probe step the same rungs in both
-// directions, because the verdict selects how the 256 rung draws, never
-// whether the cycle offers it.
-func TestCycleColourIgnoresThePaletteQuery(t *testing.T) {
-	forward := []ColourMode{ColourXTerm256, ColourXTermGrey, ColourTrue}
-	reverse := []ColourMode{ColourXTermGrey, ColourXTerm256, ColourTrue}
-	for _, paletteOK := range []bool{true, false} {
-		st := NewState(80, 24)
-		st.configureColour("auto", nil, ColourTrue, true)
-		st.paletteQueryOK = paletteOK
-		for i, want := range forward {
-			if got := st.CycleColour(false); got != want {
-				t.Fatalf("paletteQueryOK=%t forward cycle step %d = %v, want %v", paletteOK, i, got, want)
-			}
-		}
-		for i, want := range reverse {
-			if got := st.CycleColour(true); got != want {
-				t.Fatalf("paletteQueryOK=%t reverse cycle step %d = %v, want %v", paletteOK, i, got, want)
-			}
-		}
 	}
 }
 

@@ -19,26 +19,6 @@ import (
 	"github.com/wimpysworld/nyala/internal/render"
 )
 
-// TabInfo describes one browser tab owned by a ChromiumEngine.
-type TabInfo struct {
-	// ID is the CDP target identifier for this tab.
-	ID string
-	// Title is the last recorded page title, empty when unset.
-	Title string
-	// URL is the last committed main-frame URL, falling back to the tab's launch URL.
-	URL string
-}
-
-// TabState is a snapshot of the tabs owned by a ChromiumEngine and which one is active.
-type TabState struct {
-	// Active is the zero-based index of the active tab, or -1 when no tabs exist.
-	Active int
-	// Count is the number of owned tabs.
-	Count int
-	// Tabs lists the owned tabs in stable display order.
-	Tabs []TabInfo
-}
-
 const (
 	// tabScreencastStopTimeout bounds Page.stopScreencast when switching away
 	// from an active tab so a slow or closing target cannot wedge switching.
@@ -294,36 +274,6 @@ func drainFrames(frames chan render.Frame) {
 			return
 		}
 	}
-}
-
-// TabState returns a snapshot of the tabs owned by the engine and which tab is
-// active. It takes only the state lock and never waits on Chromium.
-func (e *ChromiumEngine) TabState() TabState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.tabs) == 0 {
-		return TabState{Active: -1}
-	}
-	state := TabState{
-		Active: -1,
-		Count:  len(e.tabs),
-		Tabs:   make([]TabInfo, len(e.tabs)),
-	}
-	for i, tab := range e.tabs {
-		u := tab.currentURL
-		if u == "" {
-			u = tab.launchURL
-		}
-		state.Tabs[i] = TabInfo{
-			ID:    string(tab.id),
-			Title: tab.currentTitle,
-			URL:   u,
-		}
-		if tab.id == e.activeTabID {
-			state.Active = i
-		}
-	}
-	return state
 }
 
 // TabSummary returns the active tab's target ID, its zero-based index (-1 when

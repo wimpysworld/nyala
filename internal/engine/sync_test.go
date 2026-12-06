@@ -26,110 +26,74 @@ var priorRuns = []render.GlyphRun{
 	{Col: 1, Row: 2, Text: "before", FG: color.RGBA{G: 255, A: 255}},
 }
 
-func TestHoldDecisionSuccessEmitsDecodedAndResetsClock(t *testing.T) {
-	// A successful read emits the freshly decoded runs, records them as the new
-	// last-matched, and clears the failure clock.
-	now := time.Unix(100, 0)
-	emit, last, failing := holdDecision(nil, decodedRuns, priorRuns, now, now)
-
-	if !reflect.DeepEqual(emit, decodedRuns) {
-		t.Errorf("emit = %v, want decoded runs %v", emit, decodedRuns)
-	}
-	if !reflect.DeepEqual(last, decodedRuns) {
-		t.Errorf("last-matched = %v, want decoded runs %v", last, decodedRuns)
-	}
-	if !failing.IsZero() {
-		t.Errorf("failingSince = %v, want zero (clock reset on success)", failing)
-	}
-}
-
-func TestHoldDecisionFirstFailureHoldsPriorAndStartsClock(t *testing.T) {
-	// The first failure of a run holds the prior matched text and starts the
-	// failure clock at now, so the bound is measured from here.
-	now := time.Unix(100, 0)
-	emit, last, failing := holdDecision(errSnapshot, nil, priorRuns, time.Time{}, now)
-
-	if !reflect.DeepEqual(emit, priorRuns) {
-		t.Errorf("emit = %v, want held prior runs %v", emit, priorRuns)
-	}
-	if !reflect.DeepEqual(last, priorRuns) {
-		t.Errorf("last-matched = %v, want unchanged prior runs %v", last, priorRuns)
-	}
-	if !failing.Equal(now) {
-		t.Errorf("failingSince = %v, want the failure start %v", failing, now)
-	}
-}
-
-func TestHoldDecisionWithinBoundHoldsPrior(t *testing.T) {
-	// A failure still inside holdStalenessLimit holds the prior text. Exactly at the
-	// bound still holds (the limit is inclusive).
+func TestHoldDecision(t *testing.T) {
 	start := time.Unix(100, 0)
-	now := start.Add(holdStalenessLimit)
-	emit, last, failing := holdDecision(errSnapshot, nil, priorRuns, start, now)
-
-	if !reflect.DeepEqual(emit, priorRuns) {
-		t.Errorf("emit = %v, want held prior runs %v at the bound", emit, priorRuns)
+	cases := []struct {
+		name         string
+		snapshotErr  error
+		decoded      []render.GlyphRun
+		lastMatched  []render.GlyphRun
+		failingSince time.Time
+		now          time.Time
+		wantEmit     []render.GlyphRun
+		wantLast     []render.GlyphRun
+		wantFailing  time.Time
+	}{
+		{
+			name:         "success emits decoded and resets clock",
+			decoded:      decodedRuns,
+			lastMatched:  priorRuns,
+			failingSince: start,
+			now:          start,
+			wantEmit:     decodedRuns,
+			wantLast:     decodedRuns,
+		},
+		{
+			name:        "first failure holds prior and starts clock",
+			snapshotErr: errSnapshot,
+			lastMatched: priorRuns,
+			now:         start,
+			wantEmit:    priorRuns,
+			wantLast:    priorRuns,
+			wantFailing: start,
+		},
+		{
+			name:         "within inclusive bound holds prior",
+			snapshotErr:  errSnapshot,
+			lastMatched:  priorRuns,
+			failingSince: start,
+			now:          start.Add(holdStalenessLimit),
+			wantEmit:     priorRuns,
+			wantLast:     priorRuns,
+			wantFailing:  start,
+		},
+		{
+			name:         "past bound drops to bitmap-only",
+			snapshotErr:  errSnapshot,
+			lastMatched:  priorRuns,
+			failingSince: start,
+			now:          start.Add(holdStalenessLimit + time.Millisecond),
+			wantFailing:  start,
+		},
+		{
+			name:        "first failure with no prior emits bitmap-only",
+			snapshotErr: errSnapshot,
+			now:         start,
+			wantFailing: start,
+		},
 	}
-	if !reflect.DeepEqual(last, priorRuns) {
-		t.Errorf("last-matched = %v, want unchanged prior runs %v", last, priorRuns)
-	}
-	if !failing.Equal(start) {
-		t.Errorf("failingSince = %v, want unchanged start %v", failing, start)
-	}
-}
-
-func TestHoldDecisionPastBoundDropsToBitmapOnly(t *testing.T) {
-	// Past holdStalenessLimit of continuous failure the hold drops to a bitmap-only
-	// frame (nil runs) rather than show stale text, and forgets the stale text so a
-	// later success replaces it.
-	start := time.Unix(100, 0)
-	now := start.Add(holdStalenessLimit + time.Millisecond)
-	emit, last, failing := holdDecision(errSnapshot, nil, priorRuns, start, now)
-
-	if len(emit) != 0 {
-		t.Errorf("emit = %v, want nil/empty bitmap-only past the bound", emit)
-	}
-	if len(last) != 0 {
-		t.Errorf("last-matched = %v, want nil/empty past the bound", last)
-	}
-	if !failing.Equal(start) {
-		t.Errorf("failingSince = %v, want the unchanged failure start %v", failing, start)
-	}
-}
-
-func TestHoldDecisionFirstFailureNoPriorEmitsBitmapOnly(t *testing.T) {
-	// A first failure with no prior match emits bitmap-only (nil), still within the
-	// bound (the start is now), so there is no wrong text to hold.
-	now := time.Unix(100, 0)
-	emit, last, _ := holdDecision(errSnapshot, nil, nil, time.Time{}, now)
-
-	if len(emit) != 0 {
-		t.Errorf("emit = %v, want nil/empty bitmap-only", emit)
-	}
-	if len(last) != 0 {
-		t.Errorf("last-matched = %v, want nil/empty", last)
-	}
-}
-
-func TestSustainedScrollPlacesCurrentTextNotHeld(t *testing.T) {
-	// Place-don't-fold: a sustained scroll shows the current text. Frame A decodes
-	// runsA at its scroll; frame B decodes runsB at the next scroll. The old sync
-	// held runsA on scroll divergence; the rewrite places by the snapshot's own
-	// scroll, so frame B must emit runsB, never the held runsA.
-	runsA := []render.GlyphRun{{Col: 0, Row: 0, Text: "frame-A"}}
-	runsB := []render.GlyphRun{{Col: 0, Row: 5, Text: "frame-B"}}
-	now := time.Unix(100, 0)
-
-	emitA, lastA, _ := holdDecision(nil, runsA, nil, time.Time{}, now)
-	if !reflect.DeepEqual(emitA, runsA) {
-		t.Fatalf("frame A emit = %v, want runsA %v", emitA, runsA)
-	}
-
-	emitB, _, _ := holdDecision(nil, runsB, lastA, time.Time{}, now.Add(16*time.Millisecond))
-	if reflect.DeepEqual(emitB, runsA) {
-		t.Fatalf("frame B emit = %v, must not be the held frame-A text", emitB)
-	}
-	if !reflect.DeepEqual(emitB, runsB) {
-		t.Errorf("frame B emit = %v, want the current runsB %v placed by its own scroll", emitB, runsB)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			emit, last, failing := holdDecision(c.snapshotErr, c.decoded, c.lastMatched, c.failingSince, c.now)
+			if !reflect.DeepEqual(emit, c.wantEmit) {
+				t.Errorf("emit = %v, want %v", emit, c.wantEmit)
+			}
+			if !reflect.DeepEqual(last, c.wantLast) {
+				t.Errorf("last-matched = %v, want %v", last, c.wantLast)
+			}
+			if !failing.Equal(c.wantFailing) {
+				t.Errorf("failingSince = %v, want %v", failing, c.wantFailing)
+			}
+		})
 	}
 }

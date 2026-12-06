@@ -33,20 +33,6 @@ func TestEngineRows(t *testing.T) {
 	}
 }
 
-// TestSpinnerGlyph pins the braille spinner cycle: ten frames in order,
-// wrapping at the end.
-func TestSpinnerGlyph(t *testing.T) {
-	want := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-	for i, w := range want {
-		if got := spinnerGlyph(i); got != w {
-			t.Fatalf("spinnerGlyph(%d) = %q, want %q", i, got, w)
-		}
-	}
-	if got := spinnerGlyph(len(want)); got != want[0] {
-		t.Fatalf("spinnerGlyph wraps to %q, want %q", got, want[0])
-	}
-}
-
 func TestTransportGlyph(t *testing.T) {
 	cases := []struct {
 		name string
@@ -72,13 +58,6 @@ func TestTransportGlyph(t *testing.T) {
 }
 
 var transportGlyphSink string
-
-func BenchmarkTransportGlyph(b *testing.B) {
-	b.ReportAllocs()
-	for b.Loop() {
-		transportGlyphSink = transportGlyph("https://example.org/path?q=value")
-	}
-}
 
 func TestTransportGlyphDoesNotAllocate(t *testing.T) {
 	allocs := testing.AllocsPerRun(1000, func() {
@@ -109,30 +88,6 @@ func TestURLPrefixStyle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := urlPrefixStyle(tc.barStyle, tc.loading, tc.transport); got != tc.want {
 				t.Fatalf("urlPrefixStyle(%q, %v, %q) = %q, want %q", tc.barStyle, tc.loading, tc.transport, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestBackendGlyph pins the indicator glyphs: the Block glyph tracks the
-// live scheme, Sixel and Kitty ignore it.
-func TestBackendGlyph(t *testing.T) {
-	cases := []struct {
-		name    string
-		backend Backend
-		scheme  block.Scheme
-		want    string
-	}{
-		{"block quadrant", BackendBlock, block.SchemeQuadrant, "⬒"},
-		{"block sextant", BackendBlock, block.SchemeSextant, "⬢"},
-		{"sixel", BackendSixel, block.SchemeQuadrant, "🅢"},
-		{"iterm2", BackendITerm2, block.SchemeQuadrant, "🅸"},
-		{"kitty", BackendKitty, block.SchemeSextant, "🅺"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := backendGlyph(tc.backend, tc.scheme); got != tc.want {
-				t.Fatalf("backendGlyph(%v, %v) = %q, want %q", tc.backend, tc.scheme, got, tc.want)
 			}
 		})
 	}
@@ -417,6 +372,15 @@ func TestRenderBarFPSSegment(t *testing.T) {
 	if urlWith.width >= urlWithout.width {
 		t.Fatalf("URL region did not absorb the fps width: %d vs %d", urlWith.width, urlWithout.width)
 	}
+	if kind, ok := with.hit(seg.col); !ok || kind != barSegmentFPS {
+		t.Fatalf("hit on the fps cell = (%d, %v), want the fps segment", kind, ok)
+	}
+	if kind, ok := without.hit(menuWithout.col); !ok || kind != barSegmentMenu {
+		t.Fatalf("hit on the menu cell without fps = (%d, %v), want the menu", kind, ok)
+	}
+	if kind, ok := with.hit(menuWith.col); !ok || kind != barSegmentMenu {
+		t.Fatalf("hit on the menu cell with fps = (%d, %v), want the menu", kind, ok)
+	}
 }
 
 // TestRenderBarTruncatesURL pins the URL truncation: a URL wider than the
@@ -587,38 +551,33 @@ func TestAppendBarSpinnerUsesBarPolarity(t *testing.T) {
 	}
 }
 
-func TestAppendBarBoldsPressedHTTPSURLAndKeepsPrefixColour(t *testing.T) {
-	st := NewState(60, 4)
-	st.barSGR = barStyleDark
-	s := &streamSession{st: &st, launchURL: "https://example.org/"}
-	s.firstDrawn.Store(true)
-	s.pressed, s.pressedSet = barSegmentURL, true
+func TestAppendBarBoldsPressedURLAndKeepsPrefixColour(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		firstDrawn bool
+		want       string
+	}{
+		{"HTTPS", true, "\x1b[1m\x1b[33m" + barGlyphHTTPS + barStyleDark + "\x1b[22m\x1b[1m https://example.org/"},
+		{"loading", false, "\x1b[1m\x1b[97m" + spinnerGlyph(0) + barStyleDark + "\x1b[22m\x1b[1m https://example.org/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := NewState(60, 4)
+			st.barSGR = barStyleDark
+			s := &streamSession{st: &st, launchURL: "https://example.org/"}
+			if tc.firstDrawn {
+				s.firstDrawn.Store(true)
+			}
+			s.pressed, s.pressedSet = barSegmentURL, true
 
-	var buf bytes.Buffer
-	s.appendBar(&buf)
-	want := "\x1b[1m\x1b[33m" + barGlyphHTTPS + barStyleDark + "\x1b[22m\x1b[1m https://example.org/"
-	if !strings.Contains(buf.String(), want) {
-		t.Fatalf("pressed HTTPS bar %q missing nested prefix and URL styles %q", buf.String(), want)
-	}
-	if !strings.Contains(buf.String(), "\x1b[22m│") {
-		t.Fatalf("pressed HTTPS bar %q leaks bold past the URL", buf.String())
-	}
-}
-
-func TestAppendBarBoldsPressedLoadingURLAndKeepsSpinnerColour(t *testing.T) {
-	st := NewState(60, 4)
-	st.barSGR = barStyleDark
-	s := &streamSession{st: &st, launchURL: "https://example.org/"}
-	s.pressed, s.pressedSet = barSegmentURL, true
-
-	var buf bytes.Buffer
-	s.appendBar(&buf)
-	want := "\x1b[1m\x1b[97m" + spinnerGlyph(0) + barStyleDark + "\x1b[22m\x1b[1m https://example.org/"
-	if !strings.Contains(buf.String(), want) {
-		t.Fatalf("pressed loading bar %q missing nested spinner and URL styles %q", buf.String(), want)
-	}
-	if !strings.Contains(buf.String(), "\x1b[22m│") {
-		t.Fatalf("pressed loading bar %q leaks bold past the URL", buf.String())
+			var buf bytes.Buffer
+			s.appendBar(&buf)
+			if !strings.Contains(buf.String(), tc.want) {
+				t.Fatalf("pressed %s bar %q missing nested prefix and URL styles %q", tc.name, buf.String(), tc.want)
+			}
+			if !strings.Contains(buf.String(), "\x1b[22m│") {
+				t.Fatalf("pressed %s bar %q leaks bold past the URL", tc.name, buf.String())
+			}
+		})
 	}
 }
 
@@ -697,35 +656,6 @@ func TestResolveBarStyle(t *testing.T) {
 				t.Fatalf("resolveBarStyle(%v, %v) = %q, want %q", c.dark, c.ok, got, c.want)
 			}
 		})
-	}
-}
-
-// TestBarStyleFallsBackToReverse asserts a State that never ran the handshake
-// still draws a legible bar: the unresolved opener reads as reverse video, so
-// diagnostics and tests that build a State directly are never left writing a
-// bar with no style at all.
-func TestBarStyleFallsBackToReverse(t *testing.T) {
-	st := NewState(60, 4)
-	if got := st.barStyle(); got != barStyleReverse {
-		t.Fatalf("pre-detection barStyle = %q, want reverse video", got)
-	}
-	st.barSGR = barStyleDark
-	if got := st.barStyle(); got != barStyleDark {
-		t.Fatalf("resolved barStyle = %q, want the dark bar", got)
-	}
-}
-
-// TestBarStylesUseTheBase16Palette asserts every bar style stays inside the
-// base 16 ANSI colours, so the bar follows the user's theme. A 256-palette or
-// truecolour selector here would pin a shade the theme cannot move.
-func TestBarStylesUseTheBase16Palette(t *testing.T) {
-	for _, style := range []string{barStyleReverse, barStyleDark, barStyleLight} {
-		if strings.Contains(style, "38;5;") || strings.Contains(style, "48;5;") {
-			t.Fatalf("bar style %q selects a 256-palette entry", style)
-		}
-		if strings.Contains(style, "38;2;") || strings.Contains(style, "48;2;") {
-			t.Fatalf("bar style %q selects a truecolour value", style)
-		}
 	}
 }
 

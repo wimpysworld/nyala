@@ -73,42 +73,10 @@ func (w *slowWriter) count() int {
 	return w.writes
 }
 
-// pipeEngine is a minimal Engine that hands a scripted frames channel to the loop
-// and no-ops every control call, so a test drives streamSession.loop end to end
-// without a browser.
-type pipeEngine struct {
-	frames chan render.Frame
-}
-
-func (e *pipeEngine) ConfigureCapture(Backend, int, int, int, int, bool) error { return nil }
-func (e *pipeEngine) SetColourScheme(string)                                   {}
-func (e *pipeEngine) StreamError() error                                       { return nil }
-func (e *pipeEngine) Navigate(string) error                                    { return nil }
-func (e *pipeEngine) Frames() <-chan render.Frame                              { return e.frames }
-func (e *pipeEngine) SendKey(string)                                           {}
-func (e *pipeEngine) SendText(string)                                          {}
-func (e *pipeEngine) SendPaste(string) bool                                    { return false }
-func (e *pipeEngine) SendNav(NavAction)                                        {}
-func (e *pipeEngine) CurrentURL() string                                       { return "" }
-func (e *pipeEngine) CurrentTitle() string                                     { return "" }
-func (e *pipeEngine) PointerCursor() string                                    { return "" }
-
-func (e *pipeEngine) LoadState() render.LoadState { return render.LoadState{} }
-func (e *pipeEngine) OpenURL(string)              {}
-func (e *pipeEngine) BrowserVersion() string      { return "" }
-func (e *pipeEngine) Find(string)                 {}
-func (e *pipeEngine) FindNext()                   {}
-func (e *pipeEngine) FindPrev()                   {}
-func (e *pipeEngine) FindClear()                  {}
-func (e *pipeEngine) FindState() FindState        { return FindState{} }
-func (e *pipeEngine) Selection() SelectionResult  { return SelectionResult{} }
-func (e *pipeEngine) SendMouse(MouseEvent)        {}
-func (e *pipeEngine) Close() error                { return nil }
-
 // shmPipeEngine records the Kitty shm decode mode while exposing the
-// same scripted frame channel as pipeEngine.
+// same scripted frame channel as fakeEngine.
 type shmPipeEngine struct {
-	pipeEngine
+	fakeEngine
 	kittyDecode bool
 	keyC        chan string
 }
@@ -234,39 +202,6 @@ func TestStreamWriterStopDrainsQueuedItems(t *testing.T) {
 	case <-w.done:
 	default:
 		t.Fatal("writer done channel not closed after stop")
-	}
-}
-
-// TestStreamWriterDrainsFrameBeforeTerminalExit pins teardown ordering across the
-// writer and Stream seams. The queued frame, including its synchronised-update
-// close, must drain before the shared terminal cleanup. Once cleanup lands, the
-// stopped writer must emit no trailing bytes.
-func TestStreamWriterDrainsFrameBeforeTerminalExit(t *testing.T) {
-	tty := &slowWriter{delay: time.Millisecond}
-	w := newStreamWriter(tty)
-
-	frame := &bytes.Buffer{}
-	frame.WriteString("FRAME")
-	frame.WriteString(endSyncUpdate)
-	w.send(writeItem{buf: frame})
-	w.stop()
-
-	cleanup := exitTerminal(24, true, false, true, false)
-	if _, err := tty.Write([]byte(cleanup)); err != nil {
-		t.Fatalf("write terminal cleanup: %v", err)
-	}
-	want := "FRAME" + endSyncUpdate + cleanup
-	if got := tty.String(); got != want {
-		t.Fatalf("teardown order = %q, want %q", got, want)
-	}
-
-	tty.markClosed()
-	time.Sleep(5 * time.Millisecond)
-	if got := tty.String(); got != want {
-		t.Fatalf("writer emitted bytes after terminal cleanup: got %q, want %q", got, want)
-	}
-	if tty.wroteAfterClose() {
-		t.Fatal("writer wrote the terminal after cleanup")
 	}
 }
 
@@ -455,42 +390,62 @@ func TestResizeResetInvalidatesAssembledKittySHMTransmit(t *testing.T) {
 // TestStreamLoopDropsStaleFramesUnderSlowWriter asserts the producer never blocks
 // its ingest on a slow writer: it keeps draining Frames() and holds only the newest,
 // so a burst of frames drops the stale ones (latest-wins) rather than queueing
-// unboundedly, and the loop still quits promptly.
+// unboundedly, and the loop still quits promptly. Running with the FPS meter armed
+// also pins under -race that the meter stays single-goroutine and no pooled buffer
+// aliases when recordPaint runs on free items.
 func TestStreamLoopDropsStaleFramesUnderSlowWriter(t *testing.T) {
-	tty := &slowWriter{delay: 3 * time.Millisecond}
-	frames := make(chan render.Frame)
-	eng := &pipeEngine{frames: frames}
+	for _, tc := range []struct {
+		name string
+		fps  bool
+	}{
+		{"plain", false},
+		{"fps armed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tty := &slowWriter{delay: 3 * time.Millisecond}
+			frames := make(chan render.Frame)
+			eng := &fakeEngine{frames: frames}
 
-	st := NewState(4, 2)
-	st.Backend = BackendBlock
-	diff := &block.GridDiff{}
-	st.SetDiff(diff)
-	s := &streamSession{eng: eng, st: &st, tty: tty, diff: diff}
+			st := NewState(4, 2)
+			st.Backend = BackendBlock
+			diff := &block.GridDiff{}
+			st.SetDiff(diff)
+			s := &streamSession{eng: eng, st: &st, tty: tty, diff: diff}
+			if tc.fps {
+				s.fps = newFPSMeter([]string{"NYALA_FPS_TIMING=1"})
+				if s.fps == nil {
+					t.Fatal("fps meter did not arm")
+				}
+			}
 
-	keys := make(chan keyEvent, 1)
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		_ = s.loop(nil, keys)
-	}()
+			keys := make(chan keyEvent, 1)
+			loopDone := make(chan struct{})
+			go func() {
+				defer close(loopDone)
+				_ = s.loop(nil, keys)
+			}()
 
-	const pushed = 40
-	for i := range pushed {
-		frames <- solidImageFrame(uint8(i))
-	}
-	keys <- keyEvent{b: keyQuitCtrlQ}
+			const pushed = 40
+			for i := range pushed {
+				frames <- solidImageFrame(uint8(i))
+			}
+			keys <- keyEvent{b: keyQuitCtrlQ}
 
-	select {
-	case <-loopDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("loop did not quit: the producer blocked on the slow writer")
-	}
+			select {
+			case <-loopDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("loop did not quit: the producer blocked on the slow writer")
+			}
 
-	if got := tty.count(); got >= pushed {
-		t.Fatalf("writer presented %d of %d frames; the drop policy did not shed stale frames", got, pushed)
-	}
-	if tty.count() == 0 {
-		t.Fatal("writer presented no frames at all")
+			if !tc.fps {
+				if got := tty.count(); got >= pushed {
+					t.Fatalf("writer presented %d of %d frames; the drop policy did not shed stale frames", got, pushed)
+				}
+			}
+			if tty.count() == 0 {
+				t.Fatal("writer presented no frames at all")
+			}
+		})
 	}
 }
 
@@ -501,7 +456,7 @@ func TestStreamLoopDropsStaleFramesUnderSlowWriter(t *testing.T) {
 // live path.
 func TestStreamLoopTeardownAfterCycleAndWinch(t *testing.T) {
 	out := &syncBuf{}
-	eng := &tabCycleEngine{frames: make(chan render.Frame, 4)}
+	eng := &tabCycleEngine{fakeEngine: fakeEngine{frames: make(chan render.Frame, 4)}}
 
 	st := NewState(8, 4)
 	eng.kittyPNG = encodedPNG(t, image.NewRGBA(image.Rect(0, 0, 16, 16)))
@@ -554,6 +509,9 @@ func TestStreamLoopTeardownAfterCycleAndWinch(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("loop did not return after cycle, winch, and quit (deadlock)")
+	}
+	if st.Backend != BackendBlock {
+		t.Fatalf("after Alt+R, state backend = %d, want BackendBlock", st.Backend)
 	}
 	close(done)
 }
@@ -667,66 +625,116 @@ func feedFrames(ch chan<- render.Frame, stop <-chan struct{}) {
 	}
 }
 
-// TestStreamLoopReturnsWriteError drives the real loop against a tty that errors on
-// its third write and asserts loop returns that exact error. The writer goroutine
-// exits with it: loop's teardown defer calls w.stop, which joins the goroutine, so a
-// returned loop proves no writer leak.
+// TestStreamLoopReturnsWriteError drives the real loop against a failing or
+// short-writing tty and asserts loop returns the exact error. The writer
+// goroutine exits with it: loop's teardown defer calls w.stop, which joins the
+// goroutine, so a returned loop proves no writer leak.
 func TestStreamLoopReturnsWriteError(t *testing.T) {
-	wantErr := errors.New("tty write failed")
-	tty := &errWriter{failAt: 3, err: wantErr}
-	frames := make(chan render.Frame)
-	eng := &pipeEngine{frames: frames}
+	writeErr := errors.New("tty write failed")
+	for _, tc := range []struct {
+		name    string
+		tty     func() io.Writer
+		wantErr error
+	}{
+		{"write error", func() io.Writer { return &errWriter{failAt: 3, err: writeErr} }, writeErr},
+		{"short write", func() io.Writer { return &shortWriter{} }, io.ErrShortWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := make(chan render.Frame)
+			eng := &fakeEngine{frames: frames}
 
-	st := NewState(4, 2)
-	st.Backend = BackendBlock
-	diff := &block.GridDiff{}
-	st.SetDiff(diff)
-	s := &streamSession{eng: eng, st: &st, tty: tty, diff: diff}
+			st := NewState(4, 2)
+			st.Backend = BackendBlock
+			diff := &block.GridDiff{}
+			st.SetDiff(diff)
+			s := &streamSession{eng: eng, st: &st, tty: tc.tty(), diff: diff}
 
-	keys := make(chan keyEvent)
-	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.loop(nil, keys) }()
+			keys := make(chan keyEvent)
+			loopDone := make(chan error, 1)
+			go func() { loopDone <- s.loop(nil, keys) }()
 
-	stop := make(chan struct{})
-	go feedFrames(frames, stop)
-	defer close(stop)
+			stop := make(chan struct{})
+			go feedFrames(frames, stop)
+			defer close(stop)
 
-	select {
-	case err := <-loopDone:
-		if !errors.Is(err, wantErr) {
-			t.Fatalf("loop returned %v, want unchanged %v", err, wantErr)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("loop did not surface the write error")
+			select {
+			case err := <-loopDone:
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("loop returned %v, want %v", err, tc.wantErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("loop did not surface the write error")
+			}
+		})
 	}
+}
+
+type kittySHMHarness struct {
+	st       State
+	shm      *testSHMWriter
+	frames   chan render.Frame
+	eng      *shmPipeEngine
+	session  *streamSession
+	released int
+}
+
+func newKittySHMHarness(t *testing.T, tty io.Writer) *kittySHMHarness {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("Kitty SHM cleanup test requires Linux /dev/shm")
+	}
+	h := &kittySHMHarness{
+		st:     shmState(),
+		shm:    newTestSHMWriter(),
+		frames: make(chan render.Frame, 1),
+	}
+	h.eng = &shmPipeEngine{fakeEngine: fakeEngine{frames: h.frames}}
+	h.st.kittySHM = h.shm
+	t.Cleanup(h.st.closeKittySHM)
+	if err := captureConfigFor(&h.st).apply(h.eng); err != nil {
+		t.Fatal(err)
+	}
+	h.session = &streamSession{eng: h.eng, st: &h.st, tty: tty}
+	return h
+}
+
+func (h *kittySHMHarness) sendFrame(t *testing.T) {
+	t.Helper()
+	img := solidImageSize(6, 4, color.RGBA{A: 0xff})
+	h.frames <- render.Frame{Img: img, EncodedPNG: encodedPNG(t, img), Release: func() { h.released++ }}
+}
+
+func (h *kittySHMHarness) assertOwnerCleanup(t *testing.T, out string) {
+	t.Helper()
+	if h.released != 1 {
+		t.Fatalf("SHM plane released %d times, want 1", h.released)
+	}
+	if !h.st.kittySHMLive() || !h.eng.kittyDecode {
+		t.Fatal("failure changed SHM transport or engine decode state")
+	}
+	if h.shm.closed || h.st.kittySHM == nil {
+		t.Fatal("loop took SHM cleanup ownership from the stream owner")
+	}
+	assertNoKittyDirectTransmit(t, out)
+	h.st.closeKittySHM()
+	if !h.shm.closed || h.st.kittySHM != nil {
+		t.Fatal("stream-owner cleanup did not close the SHM writer")
+	}
+	assertKittySHMObjectsUnlinked(t, h.shm)
 }
 
 // TestStreamLoopKittySHMAssemblyErrorReleasesOnce asserts a synchronous SHM
 // assembly failure closes and unlinks its writer, returns the source error,
 // releases the transferred plane once, and never uses retained direct PNG.
 func TestStreamLoopKittySHMAssemblyErrorReleasesOnce(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Kitty SHM cleanup test requires Linux /dev/shm")
-	}
 	wantErr := errors.New("forced SHM object close failure")
-	shm := newTestSHMWriter()
-	shm.objectCloseErr = wantErr
-	frames := make(chan render.Frame, 1)
-	eng := &shmPipeEngine{pipeEngine: pipeEngine{frames: frames}}
-	st := shmState()
-	st.kittySHM = shm
-	defer st.closeKittySHM()
-	if err := captureConfigFor(&st).apply(eng); err != nil {
-		t.Fatal(err)
-	}
 	out := &syncBuf{}
-	s := &streamSession{eng: eng, st: &st, tty: out}
+	h := newKittySHMHarness(t, out)
+	h.shm.objectCloseErr = wantErr
 
-	released := 0
-	img := solidImageSize(6, 4, color.RGBA{A: 0xff})
-	frames <- render.Frame{Img: img, EncodedPNG: encodedPNG(t, img), Release: func() { released++ }}
+	h.sendFrame(t)
 	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.loop(nil, make(chan keyEvent)) }()
+	go func() { loopDone <- h.session.loop(nil, make(chan keyEvent)) }()
 
 	var err error
 	select {
@@ -738,21 +746,21 @@ func TestStreamLoopKittySHMAssemblyErrorReleasesOnce(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("loop returned %v, want %v", err, wantErr)
 	}
-	if released != 1 {
-		t.Fatalf("failed assembled plane released %d times, want 1", released)
+	if h.released != 1 {
+		t.Fatalf("failed assembled plane released %d times, want 1", h.released)
 	}
-	gotCleanup := exitTerminal(st.Rows, s.firstDrawn.Load(), false, true, false)
-	wantCleanup := exitTerminal(st.Rows, false, false, true, false)
+	gotCleanup := exitTerminal(h.st.Rows, h.session.firstDrawn.Load(), false, true, false)
+	wantCleanup := exitTerminal(h.st.Rows, false, false, true, false)
 	if gotCleanup != wantCleanup {
 		t.Fatalf("failed first-frame teardown = %q, want pre-frame cleanup %q", gotCleanup, wantCleanup)
 	}
-	if !st.kittySHMLive() || !eng.kittyDecode {
+	if !h.st.kittySHMLive() || !h.eng.kittyDecode {
 		t.Fatal("assembly failure changed SHM transport or engine decode state")
 	}
-	if !shm.closed || st.kittySHM != nil {
+	if !h.shm.closed || h.st.kittySHM != nil {
 		t.Fatal("assembly failure did not transfer SHM cleanup ownership")
 	}
-	assertKittySHMObjectsUnlinked(t, shm)
+	assertKittySHMObjectsUnlinked(t, h.shm)
 	assertNoKittyDirectTransmit(t, out.String())
 }
 
@@ -760,27 +768,13 @@ func TestStreamLoopKittySHMAssemblyErrorReleasesOnce(t *testing.T) {
 // channel remains the terminal write failure path after an SHM transmit. The
 // stream owner retains cleanup responsibility and the decode mode stays on.
 func TestStreamLoopKittySHMWriteErrorStopsWithoutDirect(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Kitty SHM cleanup test requires Linux /dev/shm")
-	}
 	wantErr := errors.New("forced terminal write failure")
 	out := &captureErrWriter{err: wantErr}
-	shm := newTestSHMWriter()
-	frames := make(chan render.Frame, 1)
-	eng := &shmPipeEngine{pipeEngine: pipeEngine{frames: frames}}
-	st := shmState()
-	st.kittySHM = shm
-	defer st.closeKittySHM()
-	if err := captureConfigFor(&st).apply(eng); err != nil {
-		t.Fatal(err)
-	}
-	s := &streamSession{eng: eng, st: &st, tty: out}
+	h := newKittySHMHarness(t, out)
 
-	released := 0
-	img := solidImageSize(6, 4, color.RGBA{A: 0xff})
-	frames <- render.Frame{Img: img, EncodedPNG: encodedPNG(t, img), Release: func() { released++ }}
+	h.sendFrame(t)
 	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.loop(nil, make(chan keyEvent)) }()
+	go func() { loopDone <- h.session.loop(nil, make(chan keyEvent)) }()
 
 	var err error
 	select {
@@ -795,49 +789,22 @@ func TestStreamLoopKittySHMWriteErrorStopsWithoutDirect(t *testing.T) {
 	if got, want := err.Error(), "write Kitty shm frame: "+wantErr.Error(); got != want {
 		t.Fatalf("loop error = %q, want %q", got, want)
 	}
-	if released != 1 {
-		t.Fatalf("written plane released %d times, want 1", released)
-	}
-	if !st.kittySHMLive() || !eng.kittyDecode {
-		t.Fatal("terminal write failure changed SHM transport or engine decode state")
-	}
-	if shm.closed || st.kittySHM == nil {
-		t.Fatal("loop took SHM cleanup ownership from the stream owner")
-	}
-	assertNoKittyDirectTransmit(t, out.String())
-	st.closeKittySHM()
-	if !shm.closed || st.kittySHM != nil {
-		t.Fatal("stream-owner cleanup did not close the SHM writer")
-	}
-	assertKittySHMObjectsUnlinked(t, shm)
+	h.assertOwnerCleanup(t, out.String())
 }
 
 // TestStreamLoopControlWriteErrorWithKittySHMAwaiting keeps an SHM
 // acknowledgement outstanding while a later bar repaint fails. The control
 // write must keep its unwrapped terminal error despite the unrelated SHM gate.
 func TestStreamLoopControlWriteErrorWithKittySHMAwaiting(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Kitty SHM cleanup test requires Linux /dev/shm")
-	}
 	wantErr := errors.New("forced control write failure")
 	out := &captureErrWriter{err: wantErr, failAt: 2, wrote: make(chan int, 2)}
-	shm := newTestSHMWriter()
-	frames := make(chan render.Frame, 1)
-	eng := &shmPipeEngine{pipeEngine: pipeEngine{frames: frames}}
-	st := shmState()
-	st.kittySHM = shm
-	defer st.closeKittySHM()
-	if err := captureConfigFor(&st).apply(eng); err != nil {
-		t.Fatal(err)
-	}
+	h := newKittySHMHarness(t, out)
 	outcomes := make(chan inputOutcome, 1)
-	s := &streamSession{eng: eng, st: &st, tty: out, outcomes: outcomes}
+	h.session.outcomes = outcomes
 
-	released := 0
-	img := solidImageSize(6, 4, color.RGBA{A: 0xff})
-	frames <- render.Frame{Img: img, EncodedPNG: encodedPNG(t, img), Release: func() { released++ }}
+	h.sendFrame(t)
 	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.loop(nil, make(chan keyEvent)) }()
+	go func() { loopDone <- h.session.loop(nil, make(chan keyEvent)) }()
 
 	select {
 	case writes := <-out.wrote:
@@ -868,54 +835,24 @@ func TestStreamLoopControlWriteErrorWithKittySHMAwaiting(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("loop did not return the control write error")
 	}
-	if released != 1 {
-		t.Fatalf("control failure released the SHM plane %d times, want 1", released)
-	}
-	if !st.kittySHMLive() || !eng.kittyDecode {
-		t.Fatal("control failure changed SHM transport or engine decode state")
-	}
-	if shm.closed || st.kittySHM == nil {
-		t.Fatal("control failure took SHM cleanup ownership from the stream owner")
-	}
-	assertNoKittyDirectTransmit(t, out.String())
-	st.closeKittySHM()
-	if !shm.closed || st.kittySHM != nil {
-		t.Fatal("stream-owner cleanup did not close the SHM writer")
-	}
-	assertKittySHMObjectsUnlinked(t, shm)
+	h.assertOwnerCleanup(t, out.String())
 }
 
 // TestStreamLoopKittySHMWriteErrorAfterAcknowledgement clears the pacing state
 // while the SHM terminal write is blocked. The eventual failure must retain the
 // failed frame's SHM context and release its ownership exactly once.
 func TestStreamLoopKittySHMWriteErrorAfterAcknowledgement(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Kitty SHM cleanup test requires Linux /dev/shm")
-	}
 	wantErr := errors.New("forced delayed SHM write failure")
 	out := &blockingErrWriter{
 		err: wantErr, started: make(chan struct{}), release: make(chan struct{}),
 	}
-	shm := newTestSHMWriter()
-	frames := make(chan render.Frame, 1)
-	eng := &shmPipeEngine{
-		pipeEngine: pipeEngine{frames: frames},
-		keyC:       make(chan string, 1),
-	}
-	st := shmState()
-	st.kittySHM = shm
-	defer st.closeKittySHM()
-	if err := captureConfigFor(&st).apply(eng); err != nil {
-		t.Fatal(err)
-	}
-	s := &streamSession{eng: eng, st: &st, tty: out}
+	h := newKittySHMHarness(t, out)
+	h.eng.keyC = make(chan string, 1)
 	keys := make(chan keyEvent, 2)
 	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.loop(nil, keys) }()
+	go func() { loopDone <- h.session.loop(nil, keys) }()
 
-	released := 0
-	img := solidImageSize(6, 4, color.RGBA{A: 0xff})
-	frames <- render.Frame{Img: img, EncodedPNG: encodedPNG(t, img), Release: func() { released++ }}
+	h.sendFrame(t)
 	select {
 	case <-out.started:
 	case <-time.After(3 * time.Second):
@@ -924,7 +861,7 @@ func TestStreamLoopKittySHMWriteErrorAfterAcknowledgement(t *testing.T) {
 	keys <- keyEvent{apc: "i=1;OK"}
 	keys <- keyEvent{scroll: ScrollDown}
 	select {
-	case <-eng.keyC:
+	case <-h.eng.keyC:
 		// The loop handles keys in channel order, so this proves the preceding
 		// acknowledgement cleared the SHM pacing state before the write failed.
 	case <-time.After(3 * time.Second):
@@ -943,48 +880,20 @@ func TestStreamLoopKittySHMWriteErrorAfterAcknowledgement(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("loop did not return the delayed SHM write error")
 	}
-	if released != 1 {
-		t.Fatalf("delayed write failure released the SHM plane %d times, want 1", released)
-	}
-	if !st.kittySHMLive() || !eng.kittyDecode {
-		t.Fatal("delayed write failure changed SHM transport or engine decode state")
-	}
-	if shm.closed || st.kittySHM == nil {
-		t.Fatal("delayed write failure took SHM cleanup ownership from the stream owner")
-	}
-	assertNoKittyDirectTransmit(t, out.String())
-	st.closeKittySHM()
-	if !shm.closed || st.kittySHM != nil {
-		t.Fatal("stream-owner cleanup did not close the SHM writer")
-	}
-	assertKittySHMObjectsUnlinked(t, shm)
+	h.assertOwnerCleanup(t, out.String())
 }
 
 // TestStreamLoopKittySHMRejectionStopsWithoutDirect asserts an active terminal
 // rejection exits the loop, preserves SHM decode state, and leaves object
 // cleanup to the stream owner without emitting retained direct PNG.
 func TestStreamLoopKittySHMRejectionStopsWithoutDirect(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Kitty SHM cleanup test requires Linux /dev/shm")
-	}
 	out := &syncBuf{}
-	shm := newTestSHMWriter()
-	frames := make(chan render.Frame, 1)
-	eng := &shmPipeEngine{pipeEngine: pipeEngine{frames: frames}}
-	st := shmState()
-	st.kittySHM = shm
-	defer st.closeKittySHM()
-	if err := captureConfigFor(&st).apply(eng); err != nil {
-		t.Fatal(err)
-	}
-	s := &streamSession{eng: eng, st: &st, tty: out}
+	h := newKittySHMHarness(t, out)
 	keys := make(chan keyEvent, 1)
 	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.loop(nil, keys) }()
+	go func() { loopDone <- h.session.loop(nil, keys) }()
 
-	released := 0
-	img := solidImageSize(6, 4, color.RGBA{A: 0xff})
-	frames <- render.Frame{Img: img, EncodedPNG: encodedPNG(t, img), Release: func() { released++ }}
+	h.sendFrame(t)
 	if !waitFor(3*time.Second, func() bool { return strings.Contains(out.String(), "t=s") }) {
 		t.Fatalf("SHM transmit did not reach terminal: %q", out.String())
 	}
@@ -998,62 +907,7 @@ func TestStreamLoopKittySHMRejectionStopsWithoutDirect(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("loop did not return the SHM rejection")
 	}
-	if released != 1 {
-		t.Fatalf("rejected plane released %d times, want 1", released)
-	}
-	if !st.kittySHMLive() || !eng.kittyDecode {
-		t.Fatal("terminal rejection changed SHM transport or engine decode state")
-	}
-	if shm.closed || st.kittySHM == nil {
-		t.Fatal("loop took SHM cleanup ownership from the stream owner")
-	}
-	assertNoKittyDirectTransmit(t, out.String())
-	st.closeKittySHM()
-	if !shm.closed || st.kittySHM != nil {
-		t.Fatal("stream-owner cleanup did not close the SHM writer")
-	}
-	assertKittySHMObjectsUnlinked(t, shm)
-}
-
-// TestStreamLoopDropsStaleFramesWithFPSArmed repeats the drop-policy burst with the
-// fps meter armed, so assemble stamps the meter and the free-case recordPaint runs on
-// the producer goroutine concurrently with the writer's buffer frees. Under -race it
-// pins that the meter stays single-goroutine and no pooled buffer aliases.
-func TestStreamLoopDropsStaleFramesWithFPSArmed(t *testing.T) {
-	tty := &slowWriter{delay: 3 * time.Millisecond}
-	frames := make(chan render.Frame)
-	eng := &pipeEngine{frames: frames}
-
-	st := NewState(4, 2)
-	st.Backend = BackendBlock
-	diff := &block.GridDiff{}
-	st.SetDiff(diff)
-	s := &streamSession{eng: eng, st: &st, tty: tty, diff: diff, fps: newFPSMeter([]string{"NYALA_FPS_TIMING=1"})}
-	if s.fps == nil {
-		t.Fatal("fps meter did not arm")
-	}
-
-	keys := make(chan keyEvent, 1)
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		_ = s.loop(nil, keys)
-	}()
-
-	const pushed = 40
-	for i := range pushed {
-		frames <- solidImageFrame(uint8(i))
-	}
-	keys <- keyEvent{b: keyQuitCtrlQ}
-
-	select {
-	case <-loopDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("loop did not quit with the fps meter armed")
-	}
-	if tty.count() == 0 {
-		t.Fatal("writer presented no frames at all")
-	}
+	h.assertOwnerCleanup(t, out.String())
 }
 
 func TestAssembleRecordsChangedRGBPaletteAfterFCP(t *testing.T) {
@@ -1177,7 +1031,7 @@ func steppedPaletteClock() func() time.Time {
 // write stays frame-before-control ordered and never splits a frame. Run under -race.
 func TestStreamLoopControlFrameInterleaveUnderSlowTTY(t *testing.T) {
 	out := &slowWriter{delay: 500 * time.Microsecond}
-	eng := &tabCycleEngine{frames: make(chan render.Frame, 8)}
+	eng := &tabCycleEngine{fakeEngine: fakeEngine{frames: make(chan render.Frame, 8)}}
 
 	st := NewState(8, 4)
 	eng.kittyPNG = encodedPNG(t, image.NewRGBA(image.Rect(0, 0, 16, 16)))
@@ -1254,35 +1108,4 @@ func TestStreamWriterShortWriteFails(t *testing.T) {
 		t.Fatal("writer did not free the buffer after a short write")
 	}
 	w.stop()
-}
-
-// TestStreamLoopReturnsShortWriteError drives the real loop against a tty that
-// always short-writes and asserts loop returns io.ErrShortWrite, preventing a torn
-// frame from passing as a successful write.
-func TestStreamLoopReturnsShortWriteError(t *testing.T) {
-	frames := make(chan render.Frame)
-	eng := &pipeEngine{frames: frames}
-
-	st := NewState(4, 2)
-	st.Backend = BackendBlock
-	diff := &block.GridDiff{}
-	st.SetDiff(diff)
-	s := &streamSession{eng: eng, st: &st, tty: &shortWriter{}, diff: diff}
-
-	keys := make(chan keyEvent)
-	loopDone := make(chan error, 1)
-	go func() { loopDone <- s.loop(nil, keys) }()
-
-	stop := make(chan struct{})
-	go feedFrames(frames, stop)
-	defer close(stop)
-
-	select {
-	case err := <-loopDone:
-		if !errors.Is(err, io.ErrShortWrite) {
-			t.Fatalf("loop returned %v, want io.ErrShortWrite", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("loop did not surface the short-write error")
-	}
 }

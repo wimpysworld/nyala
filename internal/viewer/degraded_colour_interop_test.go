@@ -149,8 +149,8 @@ func assertDegradedVisibleGrid(t *testing.T, got, want block.Grid) {
 	for row := range want.Rows {
 		for col := range want.Cols {
 			gc, wc := got.At(col, row), want.At(col, row)
-			if gc.Wide != wc.Wide || degradedVisibleText(gc) != degradedVisibleText(wc) {
-				t.Fatalf("cell (%d,%d) = %+v, want visible text %q and wide %t", col, row, *gc, degradedVisibleText(wc), wc.Wide)
+			if gc.Wide != wc.Wide || visibleText(gc) != visibleText(wc) {
+				t.Fatalf("cell (%d,%d) = %+v, want visible text %q and wide %t", col, row, *gc, visibleText(wc), wc.Wide)
 			}
 		}
 	}
@@ -158,49 +158,17 @@ func assertDegradedVisibleGrid(t *testing.T, got, want block.Grid) {
 
 func assertDegradedPaletteRange(t *testing.T, grid block.Grid, mode ColourMode) {
 	t.Helper()
-	ansiPalette := [...]color.RGBA{
-		{A: 0xff},
-		{R: 128, A: 0xff},
-		{G: 128, A: 0xff},
-		{R: 128, G: 128, A: 0xff},
-		{B: 128, A: 0xff},
-		{R: 128, B: 128, A: 0xff},
-		{G: 128, B: 128, A: 0xff},
-		{R: 192, G: 192, B: 192, A: 0xff},
-		{R: 128, G: 128, B: 128, A: 0xff},
-		{R: 255, A: 0xff},
-		{G: 255, A: 0xff},
-		{R: 255, G: 255, A: 0xff},
-		{B: 255, A: 0xff},
-		{R: 255, B: 255, A: 0xff},
-		{G: 255, B: 255, A: 0xff},
-		{R: 255, G: 255, B: 255, A: 0xff},
+	if mode != ColourXTermGrey {
+		t.Fatalf("unsupported degraded colour mode %v", mode)
 	}
 	for i, cell := range grid.Cells {
 		for _, c := range []color.RGBA{cell.FG, cell.BG} {
-			valid := false
-			if mode == ColourXTermGrey {
-				valid = c.A == 0xff && c.R == c.G && c.G == c.B && c.R >= 8 && c.R <= 238 && (c.R-8)%10 == 0
-			} else {
-				for _, paletteColour := range ansiPalette {
-					valid = valid || c == paletteColour
-				}
-			}
+			valid := c.A == 0xff && c.R == c.G && c.G == c.B && c.R >= 8 && c.R <= 238 && (c.R-8)%10 == 0
 			if !valid {
 				t.Fatalf("cell %d colour %v is outside the degraded palette for mode %v", i, c, mode)
 			}
 		}
 	}
-}
-
-func degradedVisibleText(cell *block.Cell) string {
-	if cell.Wide {
-		return ""
-	}
-	if cell.Text != "" {
-		return cell.Text
-	}
-	return string(cell.Glyph)
 }
 
 func assertDegradedSentinelAndWidth(t *testing.T, grid block.Grid, cols, rows int) {
@@ -222,7 +190,7 @@ func assertNoFlatCellTexture(t *testing.T, rasteriser *cellraster.Rasteriser, gr
 		if cell.FG != cell.BG {
 			t.Fatalf("flat cell %d has foreground %v and background %v", col, cell.FG, cell.BG)
 		}
-		tile := rasteriser.RenderGlyphCell(degradedVisibleText(&cell), cell.FG, cell.BG)
+		tile := rasteriser.RenderGlyphCell(visibleText(&cell), cell.FG, cell.BG)
 		want := tile.RGBAAt(0, 0)
 		for y := range tile.Bounds().Dy() {
 			for x := range tile.Bounds().Dx() {

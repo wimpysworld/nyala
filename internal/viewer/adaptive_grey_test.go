@@ -444,6 +444,12 @@ func TestRecomposeBlockRestoresThePaletteOnAGreyColourCycle(t *testing.T) {
 	}
 
 	out.Reset()
+	s.recomposeBlock(true)
+	if got := out.String(); strings.Contains(got, palette.OSC104) {
+		t.Fatalf("a scheme cycle inside the 256 mode restored the palette: %q", got)
+	}
+
+	out.Reset()
 	st.Colour = ColourXTermGrey
 	s.recomposeBlock(true)
 	if got := out.String(); !strings.Contains(got, palette.OSC104) {

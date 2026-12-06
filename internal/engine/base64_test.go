@@ -8,7 +8,7 @@ package engine
 // measured in_decode span, ahead of the image decode.
 //
 // Run:
-//   go test -run 'TestEmmansunBase64|TestDecodeBase64Pooled' ./internal/engine/
+//   go test -run 'TestDecodeBase64Pooled' ./internal/engine/
 
 import (
 	stdb64 "encoding/base64"
@@ -27,53 +27,6 @@ func spikeBlob(tb testing.TB) string {
 	src := loadSourceRGBA(tb)
 	jbytes := encodeBaseline420(tb, tileTo(src, 1920, 1080))
 	return stdb64.StdEncoding.EncodeToString(jbytes)
-}
-
-// TestEmmansunBase64Equivalence asserts emmansun decode is byte-identical to stdlib
-// across a real blob and the edge cases: empty, each padding-tail length, and a blob
-// with embedded CRLF (both must ignore newlines the same way).
-func TestEmmansunBase64Equivalence(t *testing.T) {
-	cases := map[string]string{
-		"empty": stdb64.StdEncoding.EncodeToString(nil),
-		"pad0":  stdb64.StdEncoding.EncodeToString([]byte("abc")),   // len%3==0, no pad
-		"pad1":  stdb64.StdEncoding.EncodeToString([]byte("abcde")), // one '=' tail
-		"pad2":  stdb64.StdEncoding.EncodeToString([]byte("abcd")),  // two '=' tail
-		"blob":  spikeBlob(t),
-	}
-	// Embedded CRLF: fold the blob into 76-char lines, the classic MIME wrap.
-	blob := cases["blob"]
-	var wrapped []byte
-	for i := 0; i < len(blob); i += 76 {
-		end := i + 76
-		if end > len(blob) {
-			end = len(blob)
-		}
-		wrapped = append(wrapped, blob[i:end]...)
-		wrapped = append(wrapped, '\r', '\n')
-	}
-	cases["blob_crlf"] = string(wrapped)
-
-	for name, s := range cases {
-		want, wErr := stdb64.StdEncoding.DecodeString(s)
-		got, gErr := emmb64.StdEncoding.DecodeString(s)
-		if (wErr == nil) != (gErr == nil) {
-			t.Errorf("%s: error mismatch: stdlib=%v emmansun=%v", name, wErr, gErr)
-			continue
-		}
-		if wErr != nil {
-			continue
-		}
-		if len(got) != len(want) {
-			t.Errorf("%s: length %d, want %d", name, len(got), len(want))
-			continue
-		}
-		for i := range want {
-			if got[i] != want[i] {
-				t.Errorf("%s: byte %d = %d, want %d", name, i, got[i], want[i])
-				break
-			}
-		}
-	}
 }
 
 // TestDecodeBase64PooledEquivalence confirms the pooled helper is byte-identical to

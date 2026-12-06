@@ -92,56 +92,38 @@ func TestNavigateToCommitCancellation(t *testing.T) {
 	}
 }
 
-// TestNavGuardAbortsCommitWaitOnCrash pins the rebuild-path deadlock fix: a
-// navigation whose commit never arrives is released when the session crashes,
-// so the supervisor goroutine (which runs startSession on the rebuild path)
-// can never park forever and deadlock Close on supDone.
-func TestNavGuardAbortsCommitWaitOnCrash(t *testing.T) {
+// TestNavGuardAbortsCommitWait pins the rebuild-path and Close deadlock guard:
+// a navigation whose commit never arrives is released when either the session
+// crashes or Close signals shutdown, so the supervisor cannot park forever.
+func TestNavGuardAbortsCommitWait(t *testing.T) {
 	t.Parallel()
-	crashed := make(chan struct{})
-	closing := make(chan struct{})
-	navCtx, stop := navGuard(context.Background(), crashed, closing)
-	defer stop()
-	lifecycle := newSessionLifecycle()
-	e := &ChromiumEngine{navigateOp: func(context.Context, string) (cdp.FrameID, cdp.LoaderID, bool, error) {
-		return "main", "loader", false, nil // the matching commit never arrives
-	}}
-	done := make(chan error, 1)
-	go func() { done <- e.navigateToCommit(navCtx, lifecycle, "https://hung.test") }()
-	close(crashed)
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("commit wait after crash = %v, want context.Canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("commit wait ignored the crash signal")
-	}
-}
-
-// TestNavGuardAbortsCommitWaitOnClose pins the Close half of the guard: a
-// Close during a non-committing navigation releases the wait instead of
-// blocking behind it.
-func TestNavGuardAbortsCommitWaitOnClose(t *testing.T) {
-	t.Parallel()
-	crashed := make(chan struct{})
-	closing := make(chan struct{})
-	navCtx, stop := navGuard(context.Background(), crashed, closing)
-	defer stop()
-	lifecycle := newSessionLifecycle()
-	e := &ChromiumEngine{navigateOp: func(context.Context, string) (cdp.FrameID, cdp.LoaderID, bool, error) {
-		return "main", "loader", false, nil
-	}}
-	done := make(chan error, 1)
-	go func() { done <- e.navigateToCommit(navCtx, lifecycle, "https://hung.test") }()
-	close(closing)
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("commit wait after close = %v, want context.Canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("commit wait ignored the closing signal")
+	for _, signal := range []string{"crash", "close"} {
+		t.Run(signal, func(t *testing.T) {
+			t.Parallel()
+			crashed := make(chan struct{})
+			closing := make(chan struct{})
+			navCtx, stop := navGuard(t.Context(), crashed, closing)
+			defer stop()
+			lifecycle := newSessionLifecycle()
+			e := &ChromiumEngine{navigateOp: func(context.Context, string) (cdp.FrameID, cdp.LoaderID, bool, error) {
+				return "main", "loader", false, nil // the matching commit never arrives
+			}}
+			done := make(chan error, 1)
+			go func() { done <- e.navigateToCommit(navCtx, lifecycle, "https://hung.test") }()
+			if signal == "crash" {
+				close(crashed)
+			} else {
+				close(closing)
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("commit wait after %s = %v, want context.Canceled", signal, err)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("commit wait ignored the %s signal", signal)
+			}
+		})
 	}
 }
 

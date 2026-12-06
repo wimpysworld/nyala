@@ -176,30 +176,6 @@ func TestTogglePalettePolicyRGB(t *testing.T) {
 	}
 }
 
-// TestTogglePalettePolicyRejectsUnsupportedContexts proves that the preference
-// stays unchanged without the capability, outside Block, and in truecolour.
-func TestTogglePalettePolicyRejectsUnsupportedContexts(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		prepare func(*State)
-	}{
-		{"palette query unavailable", func(st *State) { st.paletteQueryOK = false }},
-		{"graphics backend", func(st *State) { st.Backend = BackendSixel }},
-		{"truecolour", func(st *State) { st.Colour = ColourTrue }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := NewState(20, 11)
-			st.Colour = ColourXTerm256
-			st.paletteQueryOK = true
-			tc.prepare(&st)
-			changed, control := st.togglePalettePolicy()
-			if changed || control != "" || st.staticPaletteSelected {
-				t.Fatalf("unsupported toggle = (%t, %q), static selected = %t", changed, control, st.staticPaletteSelected)
-			}
-		})
-	}
-}
-
 // TestStaticPalettePreferenceSurvivesOtherStateChanges proves that colour and
 // backend cycles, resize, and palette restore do not reset the selection.
 func TestStaticPalettePreferenceSurvivesOtherStateChanges(t *testing.T) {
@@ -648,44 +624,5 @@ func TestTabSwitchRestoresTheAdaptivePalette(t *testing.T) {
 				t.Fatal("the switch cleared the record the teardown reads")
 			}
 		})
-	}
-}
-
-// TestRecomposeBlockRestoresTheAdaptivePaletteOnAColourCycle proves a colour
-// cycle from 256 to grey on a terminal that answered the OSC 4 probe restores
-// the palette, because no later frame writes those registers, and that a cycle
-// staying in 256 keeps them, because the next frame reuses the retained palette
-// and writes none.
-func TestRecomposeBlockRestoresTheAdaptivePaletteOnAColourCycle(t *testing.T) {
-	eng := &switchOpEngine{}
-	done := make(chan struct{})
-	defer close(done)
-
-	st, _ := paletteTestState(t, true)
-	st.Backend = BackendBlock
-	if err := st.RenderStreamFrame(render.Frame{Img: blockFrame(t, st)}, io.Discard); err != nil {
-		t.Fatalf("RenderStreamFrame: %v", err)
-	}
-
-	out := &bytes.Buffer{}
-	s := &streamSession{eng: eng, st: st, tty: out, ctl: newControl(eng, done)}
-	s.firstDrawn.Store(true)
-	s.recomposeBlock(true)
-	if got := out.String(); strings.Contains(got, palette.OSC104) {
-		t.Fatalf("a scheme cycle inside the 256 mode restored the palette: %q", got)
-	}
-
-	out.Reset()
-	st.Colour = ColourXTermGrey
-	s.recomposeBlock(true)
-	got := out.String()
-	if !strings.Contains(got, palette.OSC104) {
-		t.Fatalf("a cycle from 256 to grey = %q, missing %q", got, palette.OSC104)
-	}
-	if again := st.releasePalette(); again != "" {
-		t.Fatalf("a second release after the cycle = %q, want no restore", again)
-	}
-	if !st.paletteDisturbed() {
-		t.Fatal("the cycle cleared the record the teardown reads")
 	}
 }

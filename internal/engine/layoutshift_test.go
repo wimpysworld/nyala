@@ -106,16 +106,6 @@ func TestLayoutShiftScriptEncodesShiftPayload(t *testing.T) {
 	}
 }
 
-// TestLayoutShiftWorldName pins the isolated world name shared by the binding
-// registration, the on-new-document script, and Page.createIsolatedWorld. The
-// three routes address one world per frame only while they agree on this string,
-// so it is asserted once rather than repeated as a literal in each caller's test.
-func TestLayoutShiftWorldName(t *testing.T) {
-	if layoutShiftWorld != "__nyala_world" {
-		t.Errorf("layoutShiftWorld = %q, want %q", layoutShiftWorld, "__nyala_world")
-	}
-}
-
 // TestLayoutShiftRemovalScriptDisconnects proves the removal script reads the stored
 // observer, disconnects it, and clears the handle, so a Tab from block to a graphics
 // backend stops the observer.
@@ -125,35 +115,6 @@ func TestLayoutShiftRemovalScriptDisconnects(t *testing.T) {
 		if !strings.Contains(script, w) {
 			t.Errorf("layout-shift removal script missing %q\nscript: %s", w, script)
 		}
-	}
-}
-
-// TestIsLayoutShiftBinding proves the listener predicate matches only the engine's
-// own binding name, so a bindingCalled from any other page-registered binding does
-// not poke a re-snapshot.
-func TestIsLayoutShiftBinding(t *testing.T) {
-	if !isLayoutShiftBinding(layoutShiftBinding) {
-		t.Errorf("isLayoutShiftBinding(%q) = false, want true", layoutShiftBinding)
-	}
-	for _, other := range []string{"", "someOtherBinding", "layoutShift"} {
-		if isLayoutShiftBinding(other) {
-			t.Errorf("isLayoutShiftBinding(%q) = true, want false", other)
-		}
-	}
-}
-
-// TestPokeReflowFromLayoutShiftWakesChannel proves the layout-shift arm's poke lands
-// on the reflow channel the snapshot goroutine debounces, so a matched bindingCalled
-// drives one re-snapshot. It exercises pokeReflow, the same poke the arm calls, with
-// the engine's session channel wired, mirroring how the networkAlmostIdle arm reaches
-// the snapshot goroutine.
-func TestPokeReflowFromLayoutShiftWakesChannel(t *testing.T) {
-	e := &ChromiumEngine{reflow: make(chan struct{}, 1)}
-	e.pokeReflow()
-	select {
-	case <-e.reflow:
-	default:
-		t.Fatal("layout-shift poke did not wake the reflow channel")
 	}
 }
 

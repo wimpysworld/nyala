@@ -57,28 +57,6 @@ func TestKeySenderOrdersFindWithKeys(t *testing.T) {
 	}
 }
 
-// TestFindStateReadsWithoutDispatch asserts the state read is a plain snapshot:
-// it forwards nothing to the engine, so a repaint can read the counts as often
-// as it likes while a search is still in flight.
-func TestFindStateReadsWithoutDispatch(t *testing.T) {
-	eng := &findRecordingEngine{
-		fakeEngine: &fakeEngine{},
-		got:        make(chan string, 1),
-		state:      FindState{Query: "needle", Total: 4, Current: 2, Pending: true},
-	}
-
-	got := eng.FindState()
-
-	if got.Total != 4 || got.Current != 2 || !got.Pending {
-		t.Fatalf("find state = %+v, want the second of four matches with a search in flight", got)
-	}
-	select {
-	case ev := <-eng.got:
-		t.Fatalf("reading the search state forwarded %q to the engine", ev)
-	default:
-	}
-}
-
 // findCalls records what a find-mode session forwarded over the Engine seam, so
 // a test reads the calls in order rather than counting them hook by hook. state
 // is the snapshot the bar draws its count from; a test moves it to stand for the

@@ -28,7 +28,7 @@ import (
 // snapshot decode, frame sync, and launch logic live in their own files.
 type ChromiumEngine struct {
 	// mu guards the session, tab, and geometry fields read or written across the
-	// viewer goroutine (Resize, SetBackend, SendKey, SendMouse, SendScroll,
+	// viewer goroutine (ConfigureCapture, SendKey, SendMouse, SendScroll,
 	// dispatchWheel), the tab worker (runTabWorker), and the supervisor
 	// goroutine (startSession, teardownSession, launch, rebuild): ctx,
 	// browserCtx, browserCancel, initialTabCancel, streamCtx, streamCancel,
@@ -399,8 +399,8 @@ type ChromiumEngine struct {
 	sessionStreamErr error
 	streamErr        error
 	// navigated guards Navigate single-shot. The frame channel is created once by
-	// the first Navigate and replaced only by Navigate; Resize and SetBackend never
-	// touch it, preserving channel stability. A second Navigate is rejected
+	// the first Navigate and replaced only by Navigate; ConfigureCapture never
+	// touches it, preserving channel stability. A second Navigate is rejected
 	// so two supervisors can never target the engine's session state at once.
 	navigated bool
 }
@@ -543,15 +543,6 @@ func (e *ChromiumEngine) IngestSummary() render.IngestStats {
 	return e.ingest.summary()
 }
 
-// SetCellPx records the resolved terminal cell pixel size. The engine uses it to
-// size the graphics-backend capture and to bin DOM text boxes to cells. The
-// caller sets it before Navigate, with the backend and the grid.
-func (e *ChromiumEngine) SetCellPx(w, h int) {
-	e.mu.Lock()
-	e.cellW, e.cellH = w, h
-	e.mu.Unlock()
-}
-
 // SetDiagnosticTextPaint controls whether Block font forcing keeps ordinary DOM
 // glyph ink in the screencast. Diagnostics set it before Navigate to measure
 // paint displacement. Production leaves the zero value false for separate layers.
@@ -643,7 +634,7 @@ func (e *ChromiumEngine) applyColourScheme(ctx context.Context, scheme string) e
 // capture size, starts the latest-wins screencast and frame loop, then dispatches
 // navigation without waiting for every page resource to finish loading. It is
 // single-shot: the frame channel is created here once and replaced only here, so
-// Resize and SetBackend (which call restartStream, never Navigate) keep a stable
+// ConfigureCapture (which calls restartStream, never Navigate) keeps a stable
 // channel handle. A second Navigate is rejected so two supervisors cannot target
 // the engine session state at once.
 func (e *ChromiumEngine) Navigate(url string) error {
@@ -718,22 +709,6 @@ func (e *ChromiumEngine) ConfigureCapture(backend render.Backend, cols, rows, ce
 	return nil
 }
 
-// Resize sets the terminal grid in cells and derives the capture size from the
-// resolved cell px and the active backend. When the engine is already streaming
-// it restarts the stream at the new capture size, so frames arrive at the new
-// grid rather than the old one.
-func (e *ChromiumEngine) Resize(cols, rows int) {
-	e.screencastCtl.Lock()
-	defer e.screencastCtl.Unlock()
-	e.mu.Lock()
-	e.cols, e.rows = cols, rows
-	streaming := e.screencastStartedLocked()
-	e.mu.Unlock()
-	if streaming {
-		_ = e.restartStreamLocked()
-	}
-}
-
 // streamingLocked reports whether a session has published a frame sink, read under
 // the caller's e.mu hold. The initial transition uses it before StartScreencast.
 func (e *ChromiumEngine) streamingLocked() bool {
@@ -741,7 +716,7 @@ func (e *ChromiumEngine) streamingLocked() bool {
 }
 
 // screencastStartedLocked reports whether the published session has completed its
-// first StartScreencast, read under the caller's e.mu hold. Resize and SetBackend use
+// first StartScreencast, read under the caller's e.mu hold. ConfigureCapture uses
 // it so a pre-start change updates held state without issuing StopScreencast.
 func (e *ChromiumEngine) screencastStartedLocked() bool {
 	return e.streamingLocked() && e.screencastStarted
@@ -762,22 +737,6 @@ func (e *ChromiumEngine) StreamError() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.streamErr
-}
-
-// SetBackend switches the active backend and recomputes the capture size, since
-// the block backend captures a sub-cell grid and the graphics backends capture a
-// cell-pixel bitmap. When the engine is already streaming it restarts the stream
-// at the new capture size, so the next frames arrive sized for the new backend.
-func (e *ChromiumEngine) SetBackend(backend render.Backend) {
-	e.screencastCtl.Lock()
-	defer e.screencastCtl.Unlock()
-	e.mu.Lock()
-	e.backend = backend
-	streaming := e.screencastStartedLocked()
-	e.mu.Unlock()
-	if streaming {
-		_ = e.restartStreamLocked()
-	}
 }
 
 // SetITerm2CaptureFormat selects the screencast capture format for the iTerm2

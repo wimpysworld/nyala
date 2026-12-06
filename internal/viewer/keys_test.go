@@ -183,120 +183,6 @@ func TestReadKeysEscapeAtBufferEnd(t *testing.T) {
 	}
 }
 
-// TestDecodeCSI asserts the CSI body decoder maps the arrow finals A/B/C/D,
-// the PageUp/PageDown bodies 5~/6~, and both encodings each of Home (H, 1~)
-// and End (F, 4~) to their scroll keys, and rejects an unrecognised body.
-func TestDecodeCSI(t *testing.T) {
-	cases := []struct {
-		body string
-		want ScrollKey
-		ok   bool
-	}{
-		{"A", ScrollUp, true},
-		{"B", ScrollDown, true},
-		{"C", ScrollRight, true},
-		{"D", ScrollLeft, true},
-		{"5~", ScrollPageUp, true},
-		{"6~", ScrollPageDown, true},
-		{"H", ScrollHome, true},
-		{"1~", ScrollHome, true},
-		{"7~", ScrollHome, true},
-		{"F", ScrollEnd, true},
-		{"4~", ScrollEnd, true},
-		{"8~", ScrollEnd, true},
-		{"99~", ScrollNone, false},
-		{"", ScrollNone, false},
-	}
-	for _, c := range cases {
-		t.Run(c.body, func(t *testing.T) {
-			got, ok := decodeCSI([]byte(c.body))
-			if ok != c.ok || got != c.want {
-				t.Fatalf("decodeCSI(%q) = (%d, %v), want (%d, %v)", c.body, got, ok, c.want, c.ok)
-			}
-		})
-	}
-}
-
-// TestDecodeCSIAction asserts the CSI body decoder maps the backtab (Z, how
-// Shift+Tab arrives), F5 (15~), and the Alt-modified cursor keys (Alt+Left
-// 1;3D, Alt+Right 1;3C, Alt+Home 1;3H and 1;3~) to their commands, and
-// rejects an unrecognised body.
-func TestDecodeCSIAction(t *testing.T) {
-	cases := []struct {
-		body string
-		want keyAction
-		ok   bool
-	}{
-		{"Z", actionFocusPrev, true},
-		{"15~", actionReload, true},
-		{"3~", actionDelete, true},
-		{"1;3D", actionBack, true},
-		{"1;3C", actionForward, true},
-		{"1;3H", actionOpenHome, true},
-		{"1;3~", actionOpenHome, true},
-		{"99~", actionNone, false},
-		{"", actionNone, false},
-	}
-	for _, c := range cases {
-		t.Run(c.body, func(t *testing.T) {
-			got, ok := decodeCSIAction([]byte(c.body))
-			if ok != c.ok || got != c.want {
-				t.Fatalf("decodeCSIAction(%q) = (%d, %v), want (%d, %v)", c.body, got, ok, c.want, c.ok)
-			}
-		})
-	}
-}
-
-// TestByteKeyAction asserts the single-byte command map: Ctrl+Q quits (with
-// Ctrl+C as the interrupt fallback), Ctrl+R reloads, Tab and Enter forward to
-// the page, both Backspace encodings edit the focused field, Esc forwards to
-// the page, and plain printable bytes, including q and Space, map to no
-// command because they are page text, not a binding.
-func TestByteKeyAction(t *testing.T) {
-	cases := []struct {
-		name string
-		b    byte
-		want keyAction
-	}{
-		{"ctrl-q", keyQuitCtrlQ, actionQuit},
-		{"ctrl-c", keyQuitCtrlC, actionQuit},
-		{"ctrl-r", keyCtrlR, actionReload},
-		{"ctrl-l", keyCtrlL, actionEditURL},
-		{"ctrl-f", keyCtrlF, actionOpenFind},
-		{"tab", keyTab, actionFocusNext},
-		{"enter", keyEnter, actionActivate},
-		{"backspace", keyBackspace, actionBackspace},
-		{"del", keyDel, actionBackspace},
-		{"esc", keyEsc, actionEscape},
-		{"plain q", 'q', actionNone},
-		{"plain Q", 'Q', actionNone},
-		{"space", ' ', actionNone},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := byteKeyAction(c.b); got != c.want {
-				t.Fatalf("byteKeyAction(%#x) = %d, want %d", c.b, got, c.want)
-			}
-		})
-	}
-}
-
-// TestPrintableByte asserts the page-text byte range: Space through tilde are
-// text, while the control bytes below Space, DEL, and the UTF-8 lead and
-// continuation bytes are not, so they never reach the page as typed text.
-func TestPrintableByte(t *testing.T) {
-	for _, b := range []byte{' ', '!', '0', 'a', 'Z', '~'} {
-		if !printableByte(b) {
-			t.Fatalf("printableByte(%#x) = false, want true", b)
-		}
-	}
-	for _, b := range []byte{0x00, keyBackspace, keyTab, keyEnter, keyEsc, keyDel, 0xc3, 0xa9} {
-		if printableByte(b) {
-			t.Fatalf("printableByte(%#x) = true, want false", b)
-		}
-	}
-}
-
 // TestNextEventCSI asserts the reader resolves whole CSI escape sequences into
 // scroll events: each arrow, PageUp/PageDown, Home, and End sequence yields
 // one scroll keyEvent, a plain byte yields a byte event, an unrecognised CSI
@@ -318,8 +204,10 @@ func TestNextEventCSI(t *testing.T) {
 		{"page down", "\x1b[6~", ScrollPageDown, 0, true},
 		{"home", "\x1b[H", ScrollHome, 0, true},
 		{"home vt", "\x1b[1~", ScrollHome, 0, true},
+		{"home rxvt", "\x1b[7~", ScrollHome, 0, true},
 		{"end", "\x1b[F", ScrollEnd, 0, true},
 		{"end vt", "\x1b[4~", ScrollEnd, 0, true},
+		{"end rxvt", "\x1b[8~", ScrollEnd, 0, true},
 		{"plain byte", "q", ScrollNone, 'q', true},
 		{"tab byte", "\t", ScrollNone, keyTab, true},
 		{"enter byte", "\r", ScrollNone, keyEnter, true},
@@ -505,27 +393,6 @@ func TestNextEventUTF8Runes(t *testing.T) {
 			t.Fatalf("byte after cut sequence = %q, %v; want 'x'", rest, err)
 		}
 	})
-}
-
-// TestNextEventLoneEsc checks that a lone Esc emits an ESC byte event
-// at EOF and that an ESC followed by a chord letter stays an Alt chord.
-func TestNextEventLoneEsc(t *testing.T) {
-	br := newKeyDecoder(strings.NewReader("\x1b"), nil)
-	first, err := br.ReadByte()
-	if err != nil {
-		t.Fatalf("read first byte: %v", err)
-	}
-	ev, emit := br.nextEvent(first)
-	if !emit || ev.b != keyEsc || ev.act != actionNone {
-		t.Fatalf("lone Esc = (%+v, %v), want an ESC byte event", ev, emit)
-	}
-
-	br = newKeyDecoder(strings.NewReader("\x1br"), nil)
-	first, _ = br.ReadByte()
-	ev, emit = br.nextEvent(first)
-	if !emit || ev.act != actionCycleBackend {
-		t.Fatalf("buffered chord = (%+v, %v), want the Alt+R action", ev, emit)
-	}
 }
 
 // TestNextEventBracketedPaste asserts a bracketed paste (CSI 200~ to
@@ -748,43 +615,6 @@ func TestKittyKeyReportsDriveBarModes(t *testing.T) {
 			t.Fatalf("chrome Escape report forwarded %v, want [Escape]", sent)
 		}
 	})
-}
-
-// TestNextEventLegacyKeepsEscapeAndAltChords asserts the legacy path is
-// untouched by the protocol decode: a bare Esc still emits an ESC byte through
-// the buffered-byte check, an Alt chord still resolves from ESC then the letter
-// with Shift carried by its case, and the legacy Ctrl and page keys still
-// arrive as bytes. Terminals without the protocol depend on all of this.
-func TestNextEventLegacyKeepsEscapeAndAltChords(t *testing.T) {
-	bare := collectEvents(t, "\x1b")
-	if len(bare) != 1 || bare[0].b != keyEsc || bare[0].act != actionNone {
-		t.Fatalf("bare Esc = %+v, want one ESC byte event", bare)
-	}
-
-	chords := collectEvents(t, "\x1br"+"\x1bR"+"\x1bf"+"\x1bp")
-	if len(chords) != 4 {
-		t.Fatalf("Alt chords = %d events (%+v), want 4", len(chords), chords)
-	}
-	wantChords := []keyAction{actionCycleBackend, actionCycleBackendReverse, actionOpenMenu, actionTogglePalette}
-	for i, want := range wantChords {
-		if chords[i].act != want || chords[i].mod != 0 {
-			t.Fatalf("legacy chord %d = %+v, want action %d with no modifier bits", i, chords[i], want)
-		}
-	}
-
-	bytes := collectEvents(t, "\x11"+"\x7f"+"a"+" ")
-	if len(bytes) != 4 {
-		t.Fatalf("legacy bytes = %d events (%+v), want 4", len(bytes), bytes)
-	}
-	if byteKeyAction(bytes[0].b) != actionQuit {
-		t.Errorf("legacy Ctrl+Q = %+v, want the quit action", bytes[0])
-	}
-	if byteKeyAction(bytes[1].b) != actionBackspace {
-		t.Errorf("legacy Backspace = %+v, want the backspace action", bytes[1])
-	}
-	if !printableByte(bytes[2].b) || !printableByte(bytes[3].b) {
-		t.Errorf("legacy printables = %+v, want page text", bytes[2:])
-	}
 }
 
 // TestNextEventOSCAndDCSReplies asserts the reader drains terminal OSC replies

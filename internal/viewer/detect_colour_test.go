@@ -1,10 +1,6 @@
 package viewer
 
-import (
-	"testing"
-
-	"github.com/charmbracelet/colorprofile"
-)
+import "testing"
 
 // TestDetectColour asserts the COLORTERM matrix and the no-env path. environ is
 // injected so the function stays pure. No case sets a tmux env var, so
@@ -27,6 +23,7 @@ func TestDetectColour(t *testing.T) {
 		{"colorterm truecolor tty", []string{"TERM=xterm-256color", "COLORTERM=truecolor"}, true, ColourTrue},
 		{"colorterm 24bit tty", []string{"TERM=xterm-256color", "COLORTERM=24bit"}, true, ColourTrue},
 		{"colorterm absent without tty", []string{"TERM=xterm-256color"}, false, ColourXTerm256},
+		{"nil env without tty", nil, false, ColourXTerm256},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -34,34 +31,6 @@ func TestDetectColour(t *testing.T) {
 				t.Fatalf("detectColour(%v, %v) = %v, want %v", c.environ, c.isTTY, got, c.want)
 			}
 		})
-	}
-}
-
-// TestDetectColourNilNoTTY asserts detectColour(nil, false) returns
-// ColourXTerm256 without panicking. isTTY=false routes Detect to io.Discard,
-// so there is no live terminal and no exec.
-func TestDetectColourNilNoTTY(t *testing.T) {
-	if got := detectColour(nil, false); got != ColourXTerm256 {
-		t.Fatalf("detectColour(nil, false) = %v, want %v", got, ColourXTerm256)
-	}
-}
-
-func TestColourProfileMode(t *testing.T) {
-	cases := []struct {
-		profile colorprofile.Profile
-		want    ColourMode
-	}{
-		{colorprofile.TrueColor, ColourTrue},
-		{colorprofile.ANSI256, ColourXTerm256},
-		{colorprofile.ANSI, ColourXTerm256},
-		{colorprofile.ASCII, ColourXTerm256},
-		{colorprofile.NoTTY, ColourXTerm256},
-		{colorprofile.Unknown, ColourXTerm256},
-	}
-	for _, c := range cases {
-		if got := colourProfileMode(c.profile); got != c.want {
-			t.Errorf("colourProfileMode(%v) = %v, want %v", c.profile, got, c.want)
-		}
 	}
 }
 
