@@ -523,8 +523,6 @@ type keyEvent struct {
 	mod          int         // CDP modifier bits a kitty key report carried; 0 on the legacy path
 	focusIn      bool        // DEC mode 1004 focus-in report (CSI I)
 	apc          string      // Kitty graphics response body after ESC _ G, e.g. "i=1;OK"; "" otherwise
-	osc          string      // consumed OSC reply body, carried for a future handler; "" means unset
-	dcs          string      // consumed DCS reply body, carried for a future handler; "" means unset
 	colourScheme string      // DEC 2031 colour-scheme report ("dark" or "light"); "" otherwise
 	paste        string      // bracketed-paste payload delivered as one unit; "" otherwise
 	mouse        *MouseEvent // decoded SGR mouse report; nil otherwise
@@ -625,21 +623,10 @@ func (d *keyDecoder) nextEvent(b byte) (keyEvent, bool) {
 		}
 		return keyEvent{apc: string(body[1:])}, true
 	}
-	if next == ']' {
-		// Consume the confirmed OSC reply so its bytes do not leak as keys.
-		body, ok := readOSCBody(br)
-		if !ok || len(body) == 0 {
-			return keyEvent{}, false
-		}
-		return keyEvent{osc: string(body)}, true
-	}
-	if next == 'P' {
-		// DCS and APC both end on the String Terminator.
-		body, ok := readAPCBody(br)
-		if !ok || len(body) == 0 {
-			return keyEvent{}, false
-		}
-		return keyEvent{dcs: string(body)}, true
+	if next == ']' || next == 'P' {
+		// Drain the confirmed OSC or DCS reply so its bytes do not leak as keys.
+		drainToTerminator(br, next == ']')
+		return keyEvent{}, false
 	}
 	if next != '[' {
 		if act, ok := altKeyAction(next); ok {
@@ -830,10 +817,9 @@ func readPasteBody(br *bufio.Reader) (string, bool) {
 // a few dozen bytes.
 const maxCSIBody = 256
 
-// maxAPCBody bounds the APC, OSC, and DCS body reads, so garbage input that
-// opens one of these sequences but never terminates it cannot grow the buffer
-// without limit. 4096 is ample: the largest expected reply, a Kitty graphics
-// response, fits, and colour and title replies are under 100 bytes.
+// maxAPCBody bounds the APC body read, so garbage input that opens an APC
+// sequence but never terminates it cannot grow the buffer without limit.
+// 4096 is ample for any Kitty graphics response.
 const maxAPCBody = 4096
 
 const (
@@ -1037,8 +1023,8 @@ func readAPCBody(br *bufio.Reader) ([]byte, bool) {
 // drainToTerminator consumes bytes without buffering until the sequence's
 // terminator: the String Terminator (ESC backslash, plus its tmux extended-keys
 // rewrite when allowBEL is false), and BEL when allowBEL is set (an OSC accepts
-// BEL or standard ST). The caller drops the event whole, so an over-long
-// sequence costs bounded memory.
+// BEL or standard ST). The caller drops the event whole, so the sequence costs
+// bounded memory.
 func drainToTerminator(br *bufio.Reader, allowBEL bool) {
 	esc := false
 	for {
@@ -1062,37 +1048,4 @@ func drainToTerminator(br *bufio.Reader, allowBEL bool) {
 		}
 		esc = c == keyEsc
 	}
-}
-
-// readOSCBody reads an OSC body up to its BEL or String Terminator
-// (ESC backslash) and returns the bytes between the introducer and the
-// terminator. ok is false on a read error or an over-long body, and the
-// event is dropped.
-func readOSCBody(br *bufio.Reader) ([]byte, bool) {
-	var body []byte
-	for len(body) <= maxAPCBody {
-		c, err := br.ReadByte()
-		if err != nil {
-			return nil, false
-		}
-		if c == '\x07' {
-			return body, true
-		}
-		if c != keyEsc {
-			body = append(body, c)
-			continue
-		}
-		n, err := br.ReadByte()
-		if err != nil {
-			return nil, false
-		}
-		if n == '\\' {
-			return body, true
-		}
-		body = append(body, c, n)
-	}
-	// Over-long body: drain to the terminator without buffering, so the
-	// sequence's remaining bytes never leak as key events, then drop it.
-	drainToTerminator(br, true)
-	return nil, false
 }
