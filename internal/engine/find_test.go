@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/chromedp/cdproto/target"
 )
 
 // decodeFindScriptConfig extracts the JSON configuration buildFindScript
@@ -232,5 +234,38 @@ func TestFindOnStalledBrowserSettlesFailed(t *testing.T) {
 	}
 	if scrollY != 320 || scrollYTarget != 320 {
 		t.Fatalf("held scroll offset = (%d, target %d), want it untouched", scrollY, scrollYTarget)
+	}
+}
+
+// TestResetFindDropsStateOnCommit asserts a main-frame commit drops the search
+// state for the navigated tab, so a navigated page never shows a count for
+// highlights it does not carry and a background tab commit leaves the active
+// tab's search untouched.
+func TestResetFindDropsStateOnCommit(t *testing.T) {
+	e := findEngine(backendBlock)
+	active := newTabEntry(nil, "active", "", nil, false, "")
+	active.find = FindState{Query: "needle", Total: 4, Current: 2}
+	bg := newTabEntry(nil, "bg", "", nil, false, "")
+	bg.find = FindState{Query: "other", Total: 1, Current: 1}
+	e.mu.Lock()
+	e.tabs = []*tabEntry{active, bg}
+	e.tabByID = map[target.ID]*tabEntry{active.id: active, bg.id: bg}
+	e.loadActiveTabLocked(active)
+	e.mu.Unlock()
+
+	e.resetFindForTab(bg)
+	if bg.find != (FindState{}) {
+		t.Fatalf("background tab find state = %+v after commit, want no search", bg.find)
+	}
+	if got := e.FindState(); got != active.find {
+		t.Fatalf("active find state = %+v after background commit, want %+v", got, active.find)
+	}
+
+	e.resetFindForTab(active)
+	if got := e.FindState(); got != (FindState{}) {
+		t.Fatalf("find state = %+v after a commit, want no search", got)
+	}
+	if active.find != (FindState{}) {
+		t.Fatalf("active tab find state = %+v after a commit, want no search", active.find)
 	}
 }
