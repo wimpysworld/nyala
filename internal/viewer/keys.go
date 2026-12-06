@@ -393,11 +393,14 @@ func kittyParam(p string) (int, bool) {
 	if p == "" {
 		return 1, true
 	}
-	v, err := strconv.ParseUint(p, 10, strconv.IntSize-1)
+	if p[0] < '0' || p[0] > '9' {
+		return 0, false
+	}
+	v, err := strconv.Atoi(p)
 	if err != nil {
 		return 0, false
 	}
-	return int(v), true
+	return v, true
 }
 
 // kittyLetter returns the ASCII letter a text-key report names, lower-cased, so

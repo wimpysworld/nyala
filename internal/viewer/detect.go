@@ -847,9 +847,12 @@ func parseCSIt(buf []byte, id int) (a, b int, found bool) {
 // atoiBytes parses a non-negative decimal integer from b. ok is false on an empty
 // or non-digit field, so a malformed report does not yield a bogus zero.
 func atoiBytes(b []byte) (n int, ok bool) {
-	v, err := strconv.ParseUint(string(b), 10, strconv.IntSize-1)
+	if len(b) == 0 || b[0] < '0' || b[0] > '9' {
+		return 0, false
+	}
+	v, err := strconv.Atoi(string(b))
 	if err != nil {
 		return 0, false
 	}
-	return int(v), true
+	return v, true
 }
