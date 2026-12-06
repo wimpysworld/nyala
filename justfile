@@ -133,7 +133,7 @@ debug-run url="https://wimpys.world" *flags:
 # Interactive tty only: the meter measures the on-screen render, so a headless run
 # has nothing to draw. Quit nyala to end the run and print the summary.
 [positional-arguments]
-fps url="https://wimpys.world" *flags: build
+fps url="https://wimpys.world" *flags:
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -247,7 +247,7 @@ update-golden:
 
 # Regenerate overlay artefacts for visual inspection
 overlay:
-    @go test -count=1 -tags diagnostics ./internal/harness/ -run '^TestOverlayArtefacts$'
+    @OVERLAY_ARTEFACTS=1 go test -count=1 -tags diagnostics ./internal/harness/ -run '^TestOverlayMatcherRoundTrip$'
 
 # Print the KMSCON quadrant test card to the TTY (owner-verified, off CI)
 kmscon-testcard:
