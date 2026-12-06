@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
@@ -15,10 +16,10 @@ func TestAckFrameEnqueuesInsteadOfRunningInline(t *testing.T) {
 	t.Parallel()
 	acks := newAckQueue()
 	e := &ChromiumEngine{acks: acks}
-	e.ackFrame(42)
+	e.receiveScreencastFrame(&page.EventScreencastFrame{SessionID: 42})
 	got, ok := acks.pop()
 	if !ok {
-		t.Fatal("ackFrame did not enqueue the SessionID")
+		t.Fatal("receiveScreencastFrame did not enqueue the SessionID")
 	}
 	if got != 42 {
 		t.Fatalf("pump queue carried %d, want 42", got)
@@ -118,11 +119,14 @@ func TestAckFrameNilQueueDoesNotBlock(t *testing.T) {
 	t.Parallel()
 	e := &ChromiumEngine{}
 	done := make(chan struct{})
-	go func() { e.ackFrame(1); close(done) }()
+	go func() {
+		e.receiveScreencastFrame(&page.EventScreencastFrame{SessionID: 1})
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("ackFrame blocked on a nil queue")
+		t.Fatal("receiveScreencastFrame blocked on a nil queue")
 	}
 }
 
@@ -153,7 +157,7 @@ func TestAckPumpRetainsOrderBeyondFormerBufferDepth(t *testing.T) {
 		e.ackPump(ctx, acks)
 	}()
 
-	e.ackFrame(1)
+	acks.push(1)
 	select {
 	case <-firstStarted:
 	case <-time.After(time.Second):
@@ -162,7 +166,7 @@ func TestAckPumpRetainsOrderBeyondFormerBufferDepth(t *testing.T) {
 	enqueued := make(chan struct{})
 	go func() {
 		for ack := int64(2); ack <= ackCount; ack++ {
-			e.ackFrame(ack)
+			acks.push(ack)
 		}
 		close(enqueued)
 	}()
@@ -242,7 +246,7 @@ func TestTeardownSessionStopsAndJoinsAckPump(t *testing.T) {
 		defer close(ackPumpDone)
 		e.ackPump(ctx, acks)
 	}()
-	e.ackFrame(7)
+	acks.push(7)
 	select {
 	case got := <-observed:
 		if got != 7 {

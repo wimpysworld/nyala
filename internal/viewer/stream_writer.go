@@ -7,11 +7,7 @@ import (
 )
 
 func msSince(start time.Time) float64 {
-	d := time.Since(start)
-	if d < 0 {
-		return 0
-	}
-	return float64(d) / float64(time.Millisecond)
+	return float64(max(time.Since(start), 0)) / float64(time.Millisecond)
 }
 
 // writeItem is one unit the writer goroutine emits to the terminal in order. A

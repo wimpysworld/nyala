@@ -390,20 +390,6 @@ func (q *ackQueue) stop() {
 	q.mu.Unlock()
 }
 
-// ackFrame enqueues one frame's SessionID onto the pump queue for ackPump to run
-// as page.ScreencastFrameAck off the ListenTarget event goroutine. The listener calls
-// it once per delivered frame.
-// It never runs the ack inline because chromedp.Run on the event goroutine causes
-// the chromedp #920 self-deadlock.
-// The unbounded FIFO has no full state, so every live-session enqueue is retained in
-// arrival order. A nil or stopped queue means the session is already torn down.
-func (e *ChromiumEngine) ackFrame(ack int64) {
-	e.mu.Lock()
-	acks := e.acks
-	e.mu.Unlock()
-	acks.push(ack)
-}
-
 // runScreencastFrameAck runs the production CDP acknowledgement or its test hook.
 func (e *ChromiumEngine) runScreencastFrameAck(ctx context.Context, ack int64) error {
 	if e.ackScreencastOp != nil {
@@ -700,7 +686,9 @@ func (e *ChromiumEngine) waitForFirstSnapshot(ctx context.Context, ts *textSync)
 			e.syncFontForcing(ctx)
 		}
 		ts.store(nil, nil, 0)
-		if sleepCtx(ctx, noSnapshotBackoff) {
+		select {
+		case <-time.After(noSnapshotBackoff):
+		case <-ctx.Done():
 			return false
 		}
 	}
@@ -769,18 +757,11 @@ func pokeReEmit(reEmit chan<- struct{}) {
 	}
 }
 
-// armDebounce starts or resets a trailing timer to fire after d, draining a stale
-// fire so a reset never leaves a spurious tick on the channel. It returns the live
-// timer so the caller threads it across iterations.
+// armDebounce starts or resets a trailing timer to fire after d. It returns the
+// live timer so the caller threads it across iterations.
 func armDebounce(t *time.Timer, d time.Duration) *time.Timer {
 	if t == nil {
 		return time.NewTimer(d)
-	}
-	if !t.Stop() {
-		select {
-		case <-t.C:
-		default:
-		}
 	}
 	t.Reset(d)
 	return t
@@ -809,19 +790,6 @@ func (e *ChromiumEngine) publishSnapshot(ctx context.Context, snapshot func(cont
 	// snapshotRuns pairs them to the emitted runs there.
 	ts.store(runs, next.lastFixed, scroll.Y)
 	return next
-}
-
-// sleepCtx sleeps for d or returns true early when ctx is cancelled, so the
-// snapshot goroutine's idle back-off never outlives the session.
-func sleepCtx(ctx context.Context, d time.Duration) (cancelled bool) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return false
-	case <-ctx.Done():
-		return true
-	}
 }
 
 // frameScrollOffset reads the page scroll offset from a consumed frame's

@@ -6,25 +6,8 @@ import (
 	"testing"
 
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/target"
 )
-
-// TestPointerCursorRecordAndRead verifies the record and read pair: the getter
-// is empty before any read, reports the last recorded value, and a recorded
-// empty string clears the stored value.
-func TestPointerCursorRecordAndRead(t *testing.T) {
-	e := New("")
-	if got := e.PointerCursor(); got != "" {
-		t.Errorf("PointerCursor before any read = %q, want empty", got)
-	}
-	e.recordPointerCursor("pointer")
-	if got := e.PointerCursor(); got != "pointer" {
-		t.Errorf("PointerCursor = %q, want %q", got, "pointer")
-	}
-	e.recordPointerCursor("")
-	if got := e.PointerCursor(); got != "" {
-		t.Errorf("PointerCursor after empty record = %q, want empty", got)
-	}
-}
 
 // TestHoverReadsCursor pins the pure decision of which mouse dispatches read
 // the computed cursor: only a hover move, a move carrying MouseButtonNone.
@@ -40,9 +23,8 @@ func TestHoverReadsCursor(t *testing.T) {
 		{"left drag", MouseActionMove, MouseButtonLeft, false},
 		{"middle drag", MouseActionMove, MouseButtonMiddle, false},
 		{"right drag", MouseActionMove, MouseButtonRight, false},
-		{"left press", MouseActionPress, MouseButtonLeft, false},
-		{"right press", MouseActionPress, MouseButtonRight, false},
-		{"left release", MouseActionRelease, MouseButtonLeft, false},
+		{"press", MouseActionPress, MouseButtonLeft, false},
+		{"release", MouseActionRelease, MouseButtonLeft, false},
 		{"wheel", MouseActionWheel, MouseButtonNone, false},
 	}
 	for _, tt := range tests {
@@ -90,15 +72,16 @@ func TestIsContextLostErr(t *testing.T) {
 	}
 }
 
-// TestClearCursorCtx verifies the cached cursor context invalidation: a
-// context-lost clear drops a matching id so the next hover recreates the
-// world, and never clobbers a newer id cached after the failed read.
+// TestClearCursorCtx verifies cached cursor context invalidation for nil,
+// active, and background tabs: a matching clear drops the context so the next
+// hover recreates the world, a stale clear never clobbers a newer id, and a
+// background tab clear leaves the active tab's context untouched.
 func TestClearCursorCtx(t *testing.T) {
 	e := New("")
 	e.mu.Lock()
 	e.cursorCtxID = 5
 	e.mu.Unlock()
-	e.clearCursorCtx(5)
+	e.clearCursorCtxForTab(nil, 5)
 	e.mu.Lock()
 	got := e.cursorCtxID
 	e.mu.Unlock()
@@ -108,12 +91,46 @@ func TestClearCursorCtx(t *testing.T) {
 	e.mu.Lock()
 	e.cursorCtxID = 9
 	e.mu.Unlock()
-	e.clearCursorCtx(5)
+	e.clearCursorCtxForTab(nil, 5)
 	e.mu.Lock()
 	got = e.cursorCtxID
 	e.mu.Unlock()
 	if got != 9 {
 		t.Errorf("cursorCtxID after stale clear = %d, want 9", got)
+	}
+
+	tabA := newTabEntry(t.Context(), "A", "", nil, false, "")
+	tabA.cursorCtxID = 5
+	tabB := newTabEntry(t.Context(), "B", "", nil, false, "")
+	tabB.cursorCtxID = 5
+	e.mu.Lock()
+	e.tabs = []*tabEntry{tabA, tabB}
+	e.tabByID = map[target.ID]*tabEntry{"A": tabA, "B": tabB}
+	e.loadActiveTabLocked(tabA)
+	e.mu.Unlock()
+
+	e.clearCursorCtxForTab(tabB, 5)
+	e.mu.Lock()
+	gotActive, gotTabA, gotTabB := e.cursorCtxID, tabA.cursorCtxID, tabB.cursorCtxID
+	e.mu.Unlock()
+	if gotTabB != 0 || gotActive != 5 || gotTabA != 5 {
+		t.Errorf("after background tab clear = (active=%d, tabA=%d, tabB=%d), want (5, 5, 0)", gotActive, gotTabA, gotTabB)
+	}
+
+	e.clearCursorCtxForTab(tabA, 3)
+	e.mu.Lock()
+	gotActive, gotTabA = e.cursorCtxID, tabA.cursorCtxID
+	e.mu.Unlock()
+	if gotActive != 5 || gotTabA != 5 {
+		t.Errorf("after stale active tab clear = (active=%d, tabA=%d), want (5, 5)", gotActive, gotTabA)
+	}
+
+	e.clearCursorCtxForTab(tabA, 5)
+	e.mu.Lock()
+	gotActive, gotTabA = e.cursorCtxID, tabA.cursorCtxID
+	e.mu.Unlock()
+	if gotActive != 0 || gotTabA != 0 {
+		t.Errorf("after matching active tab clear = (active=%d, tabA=%d), want (0, 0)", gotActive, gotTabA)
 	}
 }
 

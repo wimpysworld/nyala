@@ -27,52 +27,46 @@ const (
 
 // loadTimer traces the launch to first-frame to first-text load path when
 // NYALA_DEBUG_TIMING is set. Armed, every milestone reports the milliseconds
-// elapsed since launch. Disabled methods perform no clock read. A nil *loadTimer
-// is also a valid disabled timer, so unit tests may call its methods safely.
+// elapsed since launch. A nil *loadTimer is a disabled timer whose methods
+// perform no clock read.
 type loadTimer struct {
-	on    bool      // armed: reads the clock
-	print bool      // prints the stderr trace (debug switch only)
 	start time.Time // launch instant elapsed spans measure from
 	frame sync.Once // guards the one-shot first-frame milestone
 	text  sync.Once // guards the one-shot first-text milestone
 }
 
 // newLoadTimer returns a loadTimer armed at now when NYALA_DEBUG_TIMING is set,
-// or a disabled timer whose methods are no-ops otherwise.
+// or nil otherwise.
 func newLoadTimer() *loadTimer {
-	debug := os.Getenv(debugTimingEnv) != ""
-	if !debug {
-		return &loadTimer{}
+	if os.Getenv(debugTimingEnv) == "" {
+		return nil
 	}
-	return &loadTimer{on: true, print: true, start: time.Now()}
+	return &loadTimer{start: time.Now()}
 }
 
 // mark prints the milestone's elapsed milliseconds when debug timing is enabled.
-// It does nothing on a nil or disabled timer.
+// It does nothing on a nil timer.
 func (t *loadTimer) mark(label string) {
-	if t == nil || !t.on {
+	if t == nil {
 		return
 	}
-	ms := msSince(t.start)
-	if t.print {
-		fmt.Fprintf(os.Stderr, "nyala timing: %s +%.1fms\n", label, ms)
-	}
+	fmt.Fprintf(os.Stderr, "nyala timing: %s +%.1fms\n", label, msSince(t.start))
 }
 
 // markFrame marks the first-frame-emitted milestone once, then does nothing on
-// later frames or a disabled timer, so the frame loop can call it every frame.
+// later frames or a nil timer, so the frame loop can call it every frame.
 func (t *loadTimer) markFrame() {
-	if t == nil || !t.on {
+	if t == nil {
 		return
 	}
 	t.frame.Do(func() { t.mark(labelFirstFrame) })
 }
 
 // markText marks the first-text-published milestone once, then does nothing on
-// later publishes or a disabled timer, so the snapshot goroutine can call it on
+// later publishes or a nil timer, so the snapshot goroutine can call it on
 // every publish.
 func (t *loadTimer) markText() {
-	if t == nil || !t.on {
+	if t == nil {
 		return
 	}
 	t.text.Do(func() { t.mark(labelFirstText) })

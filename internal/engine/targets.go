@@ -153,11 +153,8 @@ func profileLockBusy(profileDir string) (bool, error) {
 }
 
 type cdpListTarget struct {
-	ID                   string `json:"id"`
-	Type                 string `json:"type"`
-	Title                string `json:"title"`
-	URL                  string `json:"url"`
-	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	Target
+	Type string `json:"type"`
 }
 
 func fetchPageTargets(ctx context.Context, port int) ([]Target, error) {
@@ -205,12 +202,7 @@ func fetchPageTargets(ctx context.Context, port int) ([]Target, error) {
 		if item.Type != "page" {
 			continue
 		}
-		targets = append(targets, Target{
-			ID:                   item.ID,
-			Title:                item.Title,
-			URL:                  item.URL,
-			WebSocketDebuggerURL: item.WebSocketDebuggerURL,
-		})
+		targets = append(targets, item.Target)
 	}
 	return targets, nil
 }

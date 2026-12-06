@@ -226,9 +226,7 @@ func Run(cli CLI, version string, tty *os.File) error {
 	}
 	var muxHandoff *viewer.MuxHandoff
 	if cli.MuxTabs && sharedProfile {
-		h := viewer.NewMuxHandoff(viewer.MuxHandoffConfig{
-			PropagatedFlags: propagatedMuxFlags(cli),
-		})
+		h := viewer.NewMuxHandoff(propagatedMuxFlags(cli))
 		if h.Available() {
 			muxHandoff = h
 			chromium.SetNewTargetHandler(func(targetID string, canAccessOpener bool) bool {
@@ -262,7 +260,7 @@ func Run(cli CLI, version string, tty *os.File) error {
 	}
 	chromium.SetDisableFrameRateLimit(cli.DisableFrameRateLimit)
 	eng := engineAdapter{ChromiumEngine: chromium, onClose: onClose, muxHandoff: muxHandoff}
-	return viewer.StreamWithFatalSignals(eng, targetURL, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, cli.ITerm2Format, version, fatal)
+	return viewer.Stream(eng, targetURL, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, cli.ITerm2Format, version, fatal)
 }
 
 // propagatedMuxFlags builds the explicit, non-default CLI flags forwarded to
@@ -299,7 +297,7 @@ func propagatedMuxFlags(cli CLI) []string {
 // watchStartupSignal bridges fatal signals into a context for pre-viewer
 // startup without unregistering fatal. A received signal is re-queued so a
 // caller whose startup raced signal delivery still observes it on finish,
-// while a clean startup leaves fatal armed for viewer.StreamWithFatalSignals.
+// while a clean startup leaves fatal armed for viewer.Stream.
 func watchStartupSignal(fatal chan os.Signal) (context.Context, func() (os.Signal, bool)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopWatch := make(chan struct{})

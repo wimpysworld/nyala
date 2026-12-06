@@ -164,7 +164,7 @@ func TestBrowserDiscoverySkipsUnsetOrRelativeRoots(t *testing.T) {
 			for _, root := range []string{"", "relative-root"} {
 				d := browserDiscovery{goos: goos, home: root, getenv: func(string) string { return root }}
 				for _, candidate := range d.candidates() {
-					path := filepath.ToSlash(candidate.path)
+					path := filepath.ToSlash(candidate)
 					absolute := filepath.IsAbs(path)
 					if goos != "windows" {
 						absolute = strings.HasPrefix(path, "/")

@@ -781,10 +781,10 @@ func TestDegradedColourModesUseTheirWriters(t *testing.T) {
 		{ColourXTermGrey, "\x1b[38;5;255m", "\x1b[48;5;255m"},
 	}
 	for _, tc := range cases {
-		if got := string(fgSGRFunc(tc.mode, nil, false)(nil, c)); got != tc.wantFG {
+		if got := string(sgrFunc(tc.mode, nil, false, fg256Prefix, block.AppendTrueColorFG)(nil, c)); got != tc.wantFG {
 			t.Errorf("mode %d foreground = %q, want %q", tc.mode, got, tc.wantFG)
 		}
-		if got := string(bgSGRFunc(tc.mode, nil, false)(nil, c)); got != tc.wantBG {
+		if got := string(sgrFunc(tc.mode, nil, false, bg256Prefix, block.AppendTrueColorBG)(nil, c)); got != tc.wantBG {
 			t.Errorf("mode %d background = %q, want %q", tc.mode, got, tc.wantBG)
 		}
 	}
@@ -810,17 +810,17 @@ func TestXTerm256WritersFollowThePaletteVerdict(t *testing.T) {
 			differ++
 		}
 		for _, tc := range []struct {
-			paletteOK bool
-			prefix    string
-			fn        func(ColourMode, []uint8, bool) block.SGRFunc
-			want      uint8
+			paletteOK  bool
+			prefix     string
+			trueColour block.SGRFunc
+			want       uint8
 		}{
-			{false, fg256Prefix, fgSGRFunc, static},
-			{false, bg256Prefix, bgSGRFunc, static},
-			{true, fg256Prefix, fgSGRFunc, adaptive},
-			{true, bg256Prefix, bgSGRFunc, adaptive},
+			{false, fg256Prefix, block.AppendTrueColorFG, static},
+			{false, bg256Prefix, block.AppendTrueColorBG, static},
+			{true, fg256Prefix, block.AppendTrueColorFG, adaptive},
+			{true, bg256Prefix, block.AppendTrueColorBG, adaptive},
 		} {
-			got := string(tc.fn(ColourXTerm256, lut, tc.paletteOK)(nil, sample))
+			got := string(sgrFunc(ColourXTerm256, lut, tc.paletteOK, tc.prefix, tc.trueColour)(nil, sample))
 			if want := string(appendSGR256(nil, tc.prefix, tc.want)); got != want {
 				t.Errorf("paletteOK %t %q writer for %v = %q, want %q", tc.paletteOK, tc.prefix, sample, got, want)
 			}

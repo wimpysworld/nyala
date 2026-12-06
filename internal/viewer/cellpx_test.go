@@ -153,7 +153,7 @@ func TestParseCellPxOverride(t *testing.T) {
 // winsizeCellPixels returns ok=false before the pure core runs.
 func TestWinsizeCellPixelsNonTTY(t *testing.T) {
 	tty := newTempTTY(t)
-	if _, ok := winsizeCellPixels(tty.Fd(), 80, 24); ok {
+	if _, ok := winsizeCellPixels(tty.Fd()); ok {
 		t.Fatalf("winsizeCellPixels on a non-tty returned ok=true, want false")
 	}
 }

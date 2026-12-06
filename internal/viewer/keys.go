@@ -3,6 +3,8 @@ package viewer
 import (
 	"bufio"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -388,30 +390,32 @@ func legacyKeyByte(act keyAction) (byte, bool) {
 // any ':' sub-parameters. An empty parameter is the protocol's default of 1, and
 // a non-numeric one is malformed.
 func kittyParam(p string) (int, bool) {
-	if v, _, found := strings.Cut(p, ":"); found {
-		p = v
-	}
+	p, _, _ = strings.Cut(p, ":")
 	if p == "" {
 		return 1, true
 	}
-	n := 0
-	for i := range len(p) {
-		if p[i] < '0' || p[i] > '9' {
-			return 0, false
-		}
-		n = n*10 + int(p[i]-'0')
+	if p[0] < '0' || p[0] > '9' {
+		return 0, false
 	}
-	return n, true
+	v, err := strconv.Atoi(p)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // kittyLetter returns the ASCII letter a text-key report names, lower-cased, so
 // the legacy chord tables can key on it. ok is false for any other codepoint.
 func kittyLetter(code int) (letter byte, ok bool) {
+	if code < 0 || code > math.MaxUint8 {
+		return 0, false
+	}
+	b := byte(code)
 	switch {
-	case code >= 'a' && code <= 'z':
-		return byte(code), true
-	case code >= 'A' && code <= 'Z':
-		return byte(code) + ('a' - 'A'), true
+	case b >= 'a' && b <= 'z':
+		return b, true
+	case b >= 'A' && b <= 'Z':
+		return b + ('a' - 'A'), true
 	default:
 		return 0, false
 	}

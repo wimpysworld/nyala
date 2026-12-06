@@ -36,7 +36,7 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 		return err
 	}
 
-	winPx, winOK := winsizeCellPixels(tty.Fd(), cols, rows)
+	winPx, winOK := winsizeCellPixels(tty.Fd())
 	switch {
 	case overrideOK:
 		st.cellPx = overridePx

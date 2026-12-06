@@ -4,8 +4,8 @@ import "testing"
 
 // allShapes returns a supported set that contains every kitty pointer shape.
 func allShapes() map[string]bool {
-	supported := make(map[string]bool, len(kittyPointerShapes))
-	for name := range kittyPointerShapes {
+	supported := make(map[string]bool, len(pointerShapeNames))
+	for _, name := range pointerShapeNames {
 		supported[name] = true
 	}
 	return supported

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -336,11 +337,10 @@ func (e *ChromiumEngine) TabSummary() (activeID string, activeIndex, count int) 
 		return "", -1, 0
 	}
 	activeIndex = -1
-	for i, tab := range e.tabs {
-		if tab.id == e.activeTabID {
-			activeIndex = i
-			activeID = string(tab.id)
-			break
+	if active := e.activeTabLocked(); active != nil {
+		if idx := slices.Index(e.tabs, active); idx >= 0 {
+			activeIndex = idx
+			activeID = string(active.id)
 		}
 	}
 	return activeID, activeIndex, count
@@ -457,6 +457,24 @@ func (e *ChromiumEngine) activeTabLocked() *tabEntry {
 
 func (e *ChromiumEngine) isActiveTabLocked(tab *tabEntry) bool {
 	return tab != nil && e.activeTabID == tab.id && e.tabByID[tab.id] == tab
+}
+
+func (e *ChromiumEngine) removeTabLocked(tab *tabEntry) int {
+	idx := slices.Index(e.tabs, tab)
+	if idx >= 0 {
+		e.tabs = slices.Delete(e.tabs, idx, idx+1)
+	}
+	delete(e.tabByID, tab.id)
+	return idx
+}
+
+func cancelTabContexts(tab *tabEntry) {
+	if tab.listenerCancel != nil {
+		tab.listenerCancel()
+	}
+	if !tab.isPrivateRoot && tab.cancel != nil {
+		tab.cancel()
+	}
 }
 
 func (e *ChromiumEngine) loadActiveTabLocked(tab *tabEntry) {
@@ -678,52 +696,22 @@ func (e *ChromiumEngine) activateTabOnWorker(next *tabEntry, navigateURL string)
 
 	e.syncFontForcing(next.ctx)
 
-	workers := decodeWorkerCount()
-	rawQ := newRawFrameQueue(workers + 1)
-	acks := newAckQueue()
-	ackPumpDone := make(chan struct{})
-	ts := &textSync{}
-	reSnap := make(chan struct{}, 1)
-	reflow := make(chan struct{}, 1)
-	scroll := make(chan struct{}, 1)
-	reEmit := make(chan struct{}, 1)
-	decoded := make(chan decodedFrame, workers)
-	publisherDone := make(chan struct{})
-	textSyncDone := make(chan struct{})
-	streamCtx, streamCancel := context.WithCancel(next.ctx)
+	plumb := newStreamPlumbing(next.ctx)
 
 	e.mu.Lock()
 	if !e.sessionActive || channelClosed(e.closing) || e.activeTabID != next.id {
 		e.mu.Unlock()
-		streamCancel()
+		plumb.streamCancel()
 		return context.Canceled
 	}
-	e.streamCtx = streamCtx
-	e.streamCancel = streamCancel
-	e.rawQ = rawQ
-	e.acks = acks
-	e.ackPumpDone = ackPumpDone
-	e.text = ts
-	e.reSnap = reSnap
-	e.reflow = reflow
-	e.scroll = scroll
-	e.reEmit = reEmit
-	e.framePublisherDone = publisherDone
-	e.textSyncDone = textSyncDone
-	e.screencastFmt = screencastFmt{}
-	e.screencastStarted = false
-	e.streamSeq = 0
+	plumb.installLocked(e)
 	e.mu.Unlock()
 
-	go func() {
-		defer close(ackPumpDone)
-		e.ackPump(streamCtx, acks)
-	}()
-	go e.runDecodePipeline(streamCtx, rawQ, decoded, frames, ts, scroll, reEmit, workers, publisherDone)
+	plumb.startDecode(e, frames)
 
 	var startErr error
 	if navigateURL != "" && navigateURL != "about:blank" {
-		navCtx, stopGuard := navGuard(streamCtx, crashed, closing)
+		navCtx, stopGuard := navGuard(plumb.streamCtx, crashed, closing)
 		if err := e.navigateToCommit(navCtx, next.lifecycle, navigateURL); err != nil {
 			startErr = err
 		} else {
@@ -734,15 +722,12 @@ func (e *ChromiumEngine) activateTabOnWorker(next *tabEntry, navigateURL string)
 			e.applyLoadEventForTab(next, loadEventNavError)
 		}
 	} else {
-		navCtx, stopGuard := navGuard(streamCtx, crashed, closing)
+		navCtx, stopGuard := navGuard(plumb.streamCtx, crashed, closing)
 		startErr = e.startTabCapture(next.ctx, navCtx, next.lifecycle)
 		stopGuard()
 	}
 
-	go func() {
-		defer close(textSyncDone)
-		e.runTextSync(streamCtx, ts, reSnap, reflow, scroll, reEmit)
-	}()
+	plumb.startTextSync(e)
 
 	e.notifyTabEvents()
 	return startErr
@@ -921,15 +906,7 @@ func (e *ChromiumEngine) handleTargetDestroyed(id target.ID) {
 		e.mu.Unlock()
 		return
 	}
-	closedIdx := -1
-	for i, candidate := range e.tabs {
-		if candidate == tab {
-			closedIdx = i
-			e.tabs = append(e.tabs[:i], e.tabs[i+1:]...)
-			break
-		}
-	}
-	delete(e.tabByID, id)
+	closedIdx := e.removeTabLocked(tab)
 	wasActive := e.activeTabID == id
 	var next *tabEntry
 	if wasActive && len(e.tabs) > 0 {
@@ -939,35 +916,20 @@ func (e *ChromiumEngine) handleTargetDestroyed(id target.ID) {
 	e.mu.Unlock()
 
 	if !wasActive {
-		if tab.listenerCancel != nil {
-			tab.listenerCancel()
-		}
-		if !tab.isPrivateRoot && tab.cancel != nil {
-			tab.cancel()
-		}
+		cancelTabContexts(tab)
 		e.notifyTabEvents()
 		return
 	}
 
 	if remaining == 0 {
 		e.signalNormalShutdown()
-		if tab.listenerCancel != nil {
-			tab.listenerCancel()
-		}
-		if !tab.isPrivateRoot && tab.cancel != nil {
-			tab.cancel()
-		}
+		cancelTabContexts(tab)
 		e.notifyTabEvents()
 		return
 	}
 
 	e.stopActiveStream(false)
-	if tab.listenerCancel != nil {
-		tab.listenerCancel()
-	}
-	if !tab.isPrivateRoot && tab.cancel != nil {
-		tab.cancel()
-	}
+	cancelTabContexts(tab)
 	_ = e.activateTabOnWorker(next, "")
 }
 
@@ -1062,21 +1024,12 @@ func (e *ChromiumEngine) handleCloseTab(browserCtx context.Context) (bool, error
 		e.mu.Unlock()
 		return true, nil
 	}
-	closedIdx := -1
-	var closed *tabEntry
-	for i, tab := range e.tabs {
-		if tab.id == e.activeTabID {
-			closedIdx = i
-			closed = tab
-			e.tabs = append(e.tabs[:i], e.tabs[i+1:]...)
-			break
-		}
-	}
+	closed := e.activeTabLocked()
 	if closed == nil {
 		e.mu.Unlock()
 		return false, nil
 	}
-	delete(e.tabByID, closed.id)
+	closedIdx := e.removeTabLocked(closed)
 	next := e.tabs[nextFocusTabIndex(e.tabs, closedIdx, closed.openerID)]
 	e.mu.Unlock()
 
@@ -1091,13 +1044,7 @@ func (e *ChromiumEngine) handleSwitchTab(delta int) error {
 		e.mu.Unlock()
 		return nil
 	}
-	activeIdx := -1
-	for i, tab := range e.tabs {
-		if tab.id == e.activeTabID {
-			activeIdx = i
-			break
-		}
-	}
+	activeIdx := slices.Index(e.tabs, e.activeTabLocked())
 	targetIdx := wrappedTabIndex(activeIdx, delta, len(e.tabs))
 	if targetIdx < 0 || targetIdx == activeIdx {
 		e.mu.Unlock()
@@ -1119,13 +1066,7 @@ func (e *ChromiumEngine) handleDetachTab(browserCtx context.Context, handoff fun
 		e.mu.Unlock()
 		return errDetachRefused
 	}
-	var tab *tabEntry
-	for _, candidate := range e.tabs {
-		if candidate.id == e.activeTabID {
-			tab = candidate
-			break
-		}
-	}
+	tab := e.activeTabLocked()
 	if tab == nil || tab.id == "" {
 		e.mu.Unlock()
 		return errDetachRefused
@@ -1144,15 +1085,7 @@ func (e *ChromiumEngine) handleDetachTab(browserCtx context.Context, handoff fun
 		e.mu.Unlock()
 		return nil
 	}
-	detachedIdx := -1
-	for i, candidate := range e.tabs {
-		if candidate == tab {
-			detachedIdx = i
-			e.tabs = append(e.tabs[:i], e.tabs[i+1:]...)
-			break
-		}
-	}
-	delete(e.tabByID, tab.id)
+	detachedIdx := e.removeTabLocked(tab)
 	var next *tabEntry
 	if len(e.tabs) > 0 {
 		next = e.tabs[nextFocusTabIndex(e.tabs, detachedIdx, tab.openerID)]

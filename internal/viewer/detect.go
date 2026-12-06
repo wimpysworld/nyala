@@ -139,17 +139,7 @@ const osc1337ReportCellSizePrefix = "\x1b]1337;ReportCellSize="
 // comma-separated pointer-shape names, ended by ST. The terminal answers with
 // one flag per queried name, paired by position.
 func pointerShapeQuery() string {
-	var b bytes.Buffer
-	b.WriteString(osc22Prefix)
-	b.WriteByte('?')
-	for i, name := range pointerShapeNames {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(name)
-	}
-	b.WriteString("\x1b\\")
-	return b.String()
+	return osc22Prefix + "?" + strings.Join(pointerShapeNames, ",") + "\x1b\\"
 }
 
 // probeTimeout caps the whole handshake. A bare TTY never answers DA1, so the
@@ -189,7 +179,7 @@ func queryBytes(shmName string) []byte {
 	b.WriteString(ansi.RequestBackgroundColor)
 	// The OSC 22 pointer-shape capability query rides ahead of the DA1 fence
 	// for the same reason as OSC 11: the handshake runs before the key reader
-	// goroutine exists, so the reply drains in readUntilDA1 rather than
+	// goroutine exists, so the reply drains in readUntil rather than
 	// reaching the page as typed text.
 	b.WriteString(pointerShapeQuery())
 	// The OSC 4 palette query rides ahead of the DA1 fence for the same reason
@@ -249,7 +239,7 @@ func probeTerminalReduced(tty *os.File, cols, rows int, probeKitty bool) probeRe
 	if _, err := tty.Write(query); err != nil {
 		return res
 	}
-	buf := readUntilDA1(int(tty.Fd()))
+	buf := readUntil(int(tty.Fd()), hasDA1Terminator)
 	res.Sixel = parseDA1Sixel(buf)
 	res.Kitty = probeKitty && parseKittySupport(buf, kittyDirectID)
 	res.TermID = parseXTVersion(buf)
@@ -298,7 +288,7 @@ func probeTerminal(tty *os.File, cols, rows int) probeResult {
 	}
 
 	fd := int(tty.Fd())
-	buf := readUntilDA1(fd)
+	buf := readUntil(fd, hasDA1Terminator)
 
 	res.Kitty = parseKittySupport(buf, kittyDirectID)
 	res.KittySHM = shmName != "" && parseKittySupport(buf, kittySHMID)
@@ -431,6 +421,25 @@ func nextKittyAPCReply(buf []byte) (body, rest []byte, terminated, ok bool) {
 	return after, nil, false, true
 }
 
+// matchKittyReply reports whether buf holds a Kitty graphics reply matching id.
+// requireTerminated skips unterminated replies, and requireOK requires ";OK".
+func matchKittyReply(buf []byte, id string, requireTerminated, requireOK bool) bool {
+	for search := buf; len(search) > 0; {
+		body, rest, terminated, ok := nextKittyAPCReply(search)
+		if !ok {
+			return false
+		}
+		if !requireTerminated || terminated {
+			control, _, _ := bytes.Cut(body, []byte(";"))
+			if kittyControlHasID(control, id) && (!requireOK || bytes.Contains(body, []byte(";OK"))) {
+				return true
+			}
+		}
+		search = rest
+	}
+	return false
+}
+
 // parseKittySupport reports whether the buffer holds a kitty graphics reply
 // carrying ";OK" for the probe with the given image id. The terminal answers
 // each a=q query with an APC introduced by "\x1b_G" (or its tmux extended-keys
@@ -438,43 +447,13 @@ func nextKittyAPCReply(buf []byte) (body, rest []byte, terminated, ok bool) {
 // a whole comma-separated element, so id "32" never matches "320". An error
 // reply or no reply for the id yields false.
 func parseKittySupport(buf []byte, id string) bool {
-	for search := buf; len(search) > 0; {
-		body, rest, _, ok := nextKittyAPCReply(search)
-		if !ok {
-			return false
-		}
-		control := body
-		if sep := bytes.IndexByte(body, ';'); sep >= 0 {
-			control = body[:sep]
-		}
-		if kittyControlHasID(control, id) && bytes.Contains(body, []byte(";OK")) {
-			return true
-		}
-		search = rest
-	}
-	return false
+	return matchKittyReply(buf, id, false, true)
 }
 
 // hasKittyReply reports whether buf holds a complete, terminated Kitty
 // graphics reply matching id, regardless of whether its status is OK or error.
 func hasKittyReply(buf []byte, id string) bool {
-	for search := buf; len(search) > 0; {
-		body, rest, terminated, ok := nextKittyAPCReply(search)
-		if !ok {
-			return false
-		}
-		if terminated {
-			control := body
-			if sep := bytes.IndexByte(body, ';'); sep >= 0 {
-				control = body[:sep]
-			}
-			if kittyControlHasID(control, id) {
-				return true
-			}
-		}
-		search = rest
-	}
-	return false
+	return matchKittyReply(buf, id, true, false)
 }
 
 // kittyControlHasID reports whether the comma-separated APC control data holds
@@ -536,6 +515,24 @@ func parseXTVersion(buf []byte) string {
 	return string(rest)
 }
 
+// oscReplyBody extracts the payload of an OSC reply introduced by prefix and
+// terminated by BEL (\x07) or ST (\x1b\\). ok is false when prefix is absent,
+// no terminator follows, or a bare ESC starts another sequence instead of ST.
+func oscReplyBody(buf []byte, prefix string) ([]byte, bool) {
+	_, body, found := bytes.Cut(buf, []byte(prefix))
+	if !found {
+		return nil, false
+	}
+	end := bytes.IndexAny(body, "\x07\x1b")
+	if end < 0 {
+		return nil, false
+	}
+	if body[end] == '\x1b' && (end+1 >= len(body) || body[end+1] != '\\') {
+		return nil, false
+	}
+	return body[:end], true
+}
+
 // parseBackgroundDark reports whether the OSC 11 reply names a dark terminal
 // background. The reply is "OSC 11 ; <spec>" ended by BEL or ST, where spec is
 // an XParseColor string. dark is the HSL lightness below one half, the same
@@ -546,29 +543,17 @@ func parseXTVersion(buf []byte) string {
 // unterminated reply is unreadable rather than short, because the first escape
 // byte after a truncated body belongs to the next reply, not to this one.
 func parseBackgroundDark(buf []byte) (dark, ok bool) {
-	i := bytes.Index(buf, []byte(osc11Prefix))
-	if i < 0 {
+	spec, found := oscReplyBody(buf, osc11Prefix)
+	if !found {
 		return false, false
 	}
-	spec := buf[i+len(osc11Prefix):]
-	end := bytes.IndexAny(spec, "\x07\x1b")
-	if end < 0 {
-		return false, false
-	}
-	if spec[end] == '\x1b' && (end+1 >= len(spec) || spec[end+1] != '\\') {
-		return false, false
-	}
-	spec = spec[:end]
 	r, g, b, specOK := parseXColour(spec)
 	if !specOK {
 		return false, false
 	}
 	// HSL lightness is the midpoint of the brightest and dimmest channels.
-	lo, hi := r, r
-	for _, c := range [2]float64{g, b} {
-		lo = min(lo, c)
-		hi = max(hi, c)
-	}
+	lo := min(r, g, b)
+	hi := max(r, g, b)
 	return (lo+hi)/2 < 0.5, true
 }
 
@@ -584,25 +569,13 @@ func parseBackgroundDark(buf []byte) (dark, ok bool) {
 // stayed silent or answered without a terminator, matching the
 // parseBackgroundDark polarity, and the caller then treats pointer shapes as
 // unsupported. The probe runs before the key reader goroutine exists, so the
-// reply drains in readUntilDA1; the WW-86 osc arm is the safety net for a
-// reply arriving after the fence.
+// reply drains in readUntil.
 func parsePointerShapes(buf []byte) (map[string]bool, bool) {
-	i := bytes.Index(buf, []byte(osc22Prefix))
-	if i < 0 {
+	body, ok := oscReplyBody(buf, osc22Prefix)
+	if !ok || len(body) == 0 {
 		return nil, false
 	}
-	body := buf[i+len(osc22Prefix):]
-	end := bytes.IndexAny(body, "\x07\x1b")
-	if end < 0 {
-		return nil, false
-	}
-	if body[end] == '\x1b' && (end+1 >= len(body) || body[end+1] != '\\') {
-		return nil, false
-	}
-	if end == 0 {
-		return nil, false
-	}
-	flags := bytes.Split(body[:end], []byte(","))
+	flags := bytes.Split(body, []byte(","))
 	for _, f := range flags {
 		if !bytes.Equal(f, []byte("0")) && !bytes.Equal(f, []byte("1")) {
 			return nil, false
@@ -629,26 +602,17 @@ func parsePointerShapes(buf []byte) (map[string]bool, bool) {
 // echoed another index, answered without a terminator, or answered with a spec
 // this package cannot read, matching the parseBackgroundDark polarity. The
 // probe runs before the key reader goroutine exists, so the reply drains in
-// readUntilDA1.
+// readUntil.
 func parsePaletteQuery(buf []byte) bool {
-	i := bytes.Index(buf, []byte(osc4Prefix))
-	if i < 0 {
+	body, ok := oscReplyBody(buf, osc4Prefix)
+	if !ok {
 		return false
 	}
-	body := buf[i+len(osc4Prefix):]
-	echo := []byte(osc4ProbeIndex + ";")
-	if !bytes.HasPrefix(body, echo) {
+	spec, ok := bytes.CutPrefix(body, []byte(osc4ProbeIndex+";"))
+	if !ok {
 		return false
 	}
-	spec := body[len(echo):]
-	end := bytes.IndexAny(spec, "\x07\x1b")
-	if end < 0 {
-		return false
-	}
-	if spec[end] == '\x1b' && (end+1 >= len(spec) || spec[end+1] != '\\') {
-		return false
-	}
-	_, _, _, ok := parseXColour(spec[:end])
+	_, _, _, ok = parseXColour(spec)
 	return ok
 }
 
@@ -658,19 +622,11 @@ func parsePaletteQuery(buf []byte) bool {
 // third field is the display backing scale. Unterminated replies, wrong field
 // counts, and non-positive, NaN, or infinite numbers return ok=false.
 func parseITerm2ReportCellSize(buf []byte) (reportCellSize, bool) {
-	i := bytes.Index(buf, []byte(osc1337ReportCellSizePrefix))
-	if i < 0 {
+	body, ok := oscReplyBody(buf, osc1337ReportCellSizePrefix)
+	if !ok {
 		return reportCellSize{}, false
 	}
-	body := buf[i+len(osc1337ReportCellSizePrefix):]
-	end := bytes.IndexAny(body, "\x07\x1b")
-	if end < 0 {
-		return reportCellSize{}, false
-	}
-	if body[end] == '\x1b' && (end+1 >= len(body) || body[end+1] != '\\') {
-		return reportCellSize{}, false
-	}
-	fields := bytes.Split(body[:end], []byte(";"))
+	fields := bytes.Split(body, []byte(";"))
 	if len(fields) != 2 && len(fields) != 3 {
 		return reportCellSize{}, false
 	}
@@ -812,30 +768,12 @@ func hexComponent(p []byte) (float64, bool) {
 	if len(p) == 0 || len(p) > 4 {
 		return 0, false
 	}
-	n := 0
-	for _, c := range p {
-		d, ok := hexDigit(c)
-		if !ok {
-			return 0, false
-		}
-		n = n<<4 | d
+	n, err := strconv.ParseUint(string(p), 16, 16)
+	if err != nil {
+		return 0, false
 	}
 	full := 1<<(4*len(p)) - 1
 	return float64(n) / float64(full), true
-}
-
-// hexDigit returns the value of one hex digit in either case. ok is false on
-// any other byte.
-func hexDigit(c byte) (n int, ok bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return int(c - '0'), true
-	case c >= 'a' && c <= 'f':
-		return int(c-'a') + 10, true
-	case c >= 'A' && c <= 'F':
-		return int(c-'A') + 10, true
-	}
-	return 0, false
 }
 
 // parseDA1Sixel reports whether the DA1 reply lists the sixel attribute. It
@@ -909,14 +847,12 @@ func parseCSIt(buf []byte, id int) (a, b int, found bool) {
 // atoiBytes parses a non-negative decimal integer from b. ok is false on an empty
 // or non-digit field, so a malformed report does not yield a bogus zero.
 func atoiBytes(b []byte) (n int, ok bool) {
-	if len(b) == 0 {
+	if len(b) == 0 || b[0] < '0' || b[0] > '9' {
 		return 0, false
 	}
-	for _, c := range b {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		n = n*10 + int(c-'0')
+	v, err := strconv.Atoi(string(b))
+	if err != nil {
+		return 0, false
 	}
-	return n, true
+	return v, true
 }

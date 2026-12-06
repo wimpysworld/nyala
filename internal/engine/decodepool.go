@@ -185,19 +185,6 @@ func staleScreencastPNG(data string) bool {
 	return bytes.HasPrefix(head[:n], pngSignature)
 }
 
-// SetKittyDecode selects the kitty-shm decode mode. When on, frames that would
-// travel as direct Kitty PNG payloads instead decode into RGBA planes
-// (render.Frame.Img plus a Release hook) so the viewer can copy raw pixels
-// into a shared-memory object at write time. The next stream start selects JPEG
-// q90 for shm or PNG for direct transport. The viewer sets the mode through
-// ConfigureCapture. The viewer must call Frame.Release once when it drops or
-// paints a plane frame. Release is nil-safe, and a JPEG plane carries none.
-func (e *ChromiumEngine) SetKittyDecode(on bool) {
-	e.mu.Lock()
-	e.kittyDecode = on
-	e.mu.Unlock()
-}
-
 // kittyPlaneMode reports whether the worker decodes payloads into RGBA planes
 // for the kitty-shm transport: the active backend is Kitty and the viewer
 // selected shm decode. It reads both values under one lock.
@@ -410,12 +397,10 @@ func (e *ChromiumEngine) runDecodeWorker(ctx context.Context, q *rawFrameQueue, 
 // visible before teardown returns and its caller reads the session summary.
 func (e *ChromiumEngine) runDecodePipeline(ctx context.Context, q *rawFrameQueue, decoded chan decodedFrame, frames chan render.Frame, ts *textSync, scroll chan<- struct{}, reEmit <-chan struct{}, workerCount int, done chan<- struct{}) {
 	var workers sync.WaitGroup
-	workers.Add(workerCount)
 	for range workerCount {
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			e.runDecodeWorker(ctx, q, decoded)
-		}()
+		})
 	}
 	e.runDecodeCollector(ctx, decoded, frames, ts, scroll, reEmit)
 	workers.Wait()

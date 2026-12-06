@@ -8,7 +8,7 @@ import (
 // NotifyFatalSignals registers a buffered channel for the viewer's terminating
 // signals (SIGHUP, SIGINT, SIGQUIT, and SIGTERM). Callers that start resources
 // such as an SSH tunnel before entering the viewer can register once before
-// startup and pass the channel to StreamWithFatalSignals so no gap reverts the
+// startup and pass the channel to Stream so no gap reverts the
 // signal disposition to default.
 func NotifyFatalSignals() chan os.Signal {
 	fatal := make(chan os.Signal, 1)

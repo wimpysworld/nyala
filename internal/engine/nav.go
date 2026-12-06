@@ -145,14 +145,10 @@ func (e *ChromiumEngine) CurrentURL() string {
 	return e.url
 }
 
-// recordCurrentURL stores the committed main-frame URL CurrentURL reports.
-// watchLifecycle calls it for main-frame Page.frameNavigated and
+// recordTabURL stores the committed main-frame URL CurrentURL reports.
+// watchLifecycleForTab calls it for main-frame Page.frameNavigated and
 // Page.navigatedWithinDocument events; an empty URL is dropped so a sparse
 // event never blanks the display back to the launch URL.
-func (e *ChromiumEngine) recordCurrentURL(url string) {
-	e.recordTabURL(nil, url)
-}
-
 func (e *ChromiumEngine) recordTabURL(tab *tabEntry, url string) {
 	if url == "" {
 		return
@@ -185,23 +181,6 @@ func (e *ChromiumEngine) CurrentTitle() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.currentTitle
-}
-
-// recordCurrentTitle stores the page title CurrentTitle reports. An empty
-// title is recorded as empty, because a page with no title must not keep a
-// stale one on screen; the viewer supplies the host fallback.
-func (e *ChromiumEngine) recordCurrentTitle(title string) {
-	changed := false
-	e.mu.Lock()
-	e.currentTitle = title
-	if cur := e.activeTabLocked(); cur != nil {
-		changed = cur.currentTitle != title
-		cur.currentTitle = title
-	}
-	e.mu.Unlock()
-	if changed {
-		e.notifyTabEvents()
-	}
 }
 
 // navDispatchAction builds the chromedp action one non-home NavAction runs: a

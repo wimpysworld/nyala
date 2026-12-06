@@ -280,7 +280,7 @@ func TestStreamForwardsITerm2Format(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			eng := &iterm2FormatEngine{got: tc.initial, configureErr: stopErr}
-			err := Stream(eng, "https://example.com", newSetupViewerTTY(t), "auto", "block", "auto", "auto", tc.flag, "dev")
+			err := Stream(eng, "https://example.com", newSetupViewerTTY(t), "auto", "block", "auto", "auto", tc.flag, "dev", nil)
 			if !errors.Is(err, stopErr) {
 				t.Fatalf("Stream error = %v, want %v", err, stopErr)
 			}

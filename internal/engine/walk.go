@@ -9,12 +9,34 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
 	"github.com/wimpysworld/nyala/internal/render"
 )
+
+// snapshotReadTimeout bounds one in-page text-walk read. Document layout can
+// wedge, and the snapshot goroutine is the only one that decodes text, so a hung
+// read must not block session teardown. It matches fontCalibrationTimeout,
+// the other bounded layout read on this goroutine.
+const snapshotReadTimeout = 2 * time.Second
+
+// hiddenOpacityEps is the effective-opacity floor below which a text run is treated
+// as invisible and dropped. A visibility:hidden or opacity:0 element still lays out
+// a box, so its text would compose phantom runs over the page without this drop. The
+// in-page walk folds the effective-opacity check into the tree walk against this
+// floor, so a hidden node emits no run.
+const hiddenOpacityEps = 0.05
+
+// opaqueCoverAlpha is the composited background alpha floor (0..255) at which a
+// covering element is treated as opaque by the in-page occlusion cull and fixed-box
+// coverage flag. At 224 (about 88% opacity) it sits below 0.9 * 255 = 230, so
+// near-opaque banners and modals (such as rgba(0, 0, 0, 0.9)) cull underlying text,
+// while staying above 0.85 * 255 = 217 and translucent scrims (0.3 * 255 = 77), so
+// reader-visible text behind semi-transparent overlays survives.
+const opaqueCoverAlpha = 224
 
 const textWalkConfigPlaceholder = "__NYALA_TEXT_WALK_CONFIG__"
 
@@ -198,22 +220,21 @@ func walkEvaluateParams(expr string, ctxID runtime.ExecutionContextID) *runtime.
 	return runtime.Evaluate(expr).WithReturnByValue(true).WithContextID(ctxID)
 }
 
-// evaluateWalkJSON runs the in-page text-walk expression against ctx and returns
-// the page's JSON verbatim, so a caller reading a field that walkResult does not
-// model decodes the string itself rather than widening the shared type. ctxID is
-// the execution context of the layoutShiftWorld isolated world, where the layout
-// generation lives, and the walk must run there because it reads that generation
-// in the same evaluate as the runs. A zero ctxID is an error rather than a
-// page-world evaluate: the page world holds no generation, so the walk would pair
-// runs to an undefined generation and break the generation pairing rule. A stale
-// id fails the same way, because Chromium answers "Cannot find context" and that
-// evaluate error comes straight back. Both degrade through the snapshot error
-// hold. A non-nil ExceptionDetails is an error even when the transport call
-// succeeds, so a thrown walk surfaces as an error the caller holds against rather
-// than a false empty result.
-func evaluateWalkJSON(ctx context.Context, expr string, ctxID runtime.ExecutionContextID) (string, error) {
+// evaluateWalk runs the in-page text-walk expression against ctx and decodes
+// the JSON result to a walkResult. ctxID is the execution context of the
+// layoutShiftWorld isolated world, where the layout generation lives, and the
+// walk must run there because it reads that generation in the same evaluate as
+// the runs. A zero ctxID is an error rather than a page-world evaluate: the
+// page world holds no generation, so the walk would pair runs to an undefined
+// generation and break the generation pairing rule. A stale id fails the same
+// way, because Chromium answers "Cannot find context" and that evaluate error
+// comes straight back. Both degrade through the snapshot error hold. A non-nil
+// ExceptionDetails is an error even when the transport call succeeds, so a
+// thrown walk surfaces as an error the caller holds against rather than a false
+// empty result.
+func evaluateWalk(ctx context.Context, expr string, ctxID runtime.ExecutionContextID) (walkResult, error) {
 	if ctxID == 0 {
-		return "", fmt.Errorf("engine: text walk has no layout-shift execution context")
+		return walkResult{}, fmt.Errorf("engine: text walk has no layout-shift execution context")
 	}
 	var raw string
 	err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
@@ -234,18 +255,6 @@ func evaluateWalkJSON(ctx context.Context, expr string, ctxID runtime.ExecutionC
 		}
 		return nil
 	}))
-	if err != nil {
-		return "", err
-	}
-	return raw, nil
-}
-
-// evaluateWalk runs the in-page text-walk expression against ctx and decodes the
-// JSON result to a walkResult. The script returns a JSON string, so the evaluate
-// returns it by value and this unmarshals it. ctxID names the layoutShiftWorld
-// execution context the walk must run in, under the rules evaluateWalkJSON states.
-func evaluateWalk(ctx context.Context, expr string, ctxID runtime.ExecutionContextID) (walkResult, error) {
-	raw, err := evaluateWalkJSON(ctx, expr, ctxID)
 	if err != nil {
 		return walkResult{}, err
 	}

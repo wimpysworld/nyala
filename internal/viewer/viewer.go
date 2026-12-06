@@ -17,6 +17,7 @@ import (
 	"image/color"
 	"io"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -142,11 +143,6 @@ type State struct {
 	// the first iTerm2 frame and driven from the single draw goroutine, so it
 	// never aliases.
 	itermEnc *iterm2.LiveEncoder
-
-	// iterm2Format selects the browser screencast format requested when
-	// BackendITerm2 is active. The zero value is render.CaptureJPEG (quality 90);
-	// render.CapturePNG selects lossless PNG passthrough.
-	iterm2Format render.CaptureFormat
 
 	// kittySHM creates the shared-memory objects the Kitty t=s fast path
 	// transmits. It is lazily built on the first shm frame and driven from the
@@ -280,43 +276,17 @@ type State struct {
 	colourScheme string
 }
 
-// KittyTransport returns the effective Kitty transmission medium resolved by
-// configureBackends: direct or shm, never auto.
-func (s *State) KittyTransport() KittyTransport {
-	return s.kittyTransport
-}
-
-// ITerm2CaptureFormat returns the browser screencast format configured for the
-// iTerm2 backend (render.CaptureJPEG by default, or render.CapturePNG).
-func (s *State) ITerm2CaptureFormat() render.CaptureFormat {
-	if s.iterm2Format == render.CapturePNG {
-		return render.CapturePNG
-	}
-	return render.CaptureJPEG
-}
-
-// SetITerm2CaptureFormat sets the browser screencast format requested for the
-// iTerm2 backend. Non-PNG values normalise to render.CaptureJPEG.
-func (s *State) SetITerm2CaptureFormat(format render.CaptureFormat) {
-	if format != render.CapturePNG {
-		format = render.CaptureJPEG
-	}
-	s.iterm2Format = format
-}
-
 // frameScratch is the Block path's reusable per-frame buffers. Each draw
 // fully overwrites the downscale pixels and recomposes the grid, so reuse carries
-// no stale content. dstW and dstH record the downscale size so the destination
-// reallocates only when the grid or scheme changes the pixel extent. bw buffers
-// the tty writer so each frame Resets and Flushes one held writer rather than
-// allocating a new bufio.Writer. The zero value is unset; renderBlock lazily fills
-// it on the first diff draw.
+// no stale content. dst reallocates only when the grid or scheme changes the
+// pixel extent. bw buffers the tty writer so each frame Resets and Flushes one
+// held writer rather than allocating a new bufio.Writer. The zero value is unset;
+// renderBlock lazily fills it on the first diff draw.
 type frameScratch struct {
-	dst        *image.RGBA   // reused downscale destination
-	dstW, dstH int           // current downscale pixel extent
-	out        block.Grid    // reused compose output grid
-	bw         *bufio.Writer // reused buffered tty writer
-	bwSize     int           // current tty buffer capacity in bytes
+	dst    *image.RGBA   // reused downscale destination
+	out    block.Grid    // reused compose output grid
+	bw     *bufio.Writer // reused buffered tty writer
+	bwSize int           // current tty buffer capacity in bytes
 
 	// pool fans both the block downscale and the compose binarise across one
 	// persistent worker set. It is built once, lazily on the first Block compose, and
@@ -338,10 +308,7 @@ type frameScratch struct {
 // downscale fully overwrites every pixel, so a reused destination carries no
 // stale content.
 func (f *frameScratch) downscaleDst(width, height int) *image.RGBA {
-	if f.dst == nil || f.dstW != width || f.dstH != height {
-		f.dst = image.NewRGBA(image.Rect(0, 0, width, height))
-		f.dstW, f.dstH = width, height
-	}
+	f.dst = reuseRGBA(f.dst, width, height)
 	return f.dst
 }
 
@@ -442,13 +409,7 @@ func (s *State) cycleBackendStep(dir int) Backend {
 	if len(s.Enabled) == 0 {
 		return s.Backend
 	}
-	idx := 0
-	for i, b := range s.Enabled {
-		if b == s.Backend {
-			idx = i
-			break
-		}
-	}
+	idx := max(slices.Index(s.Enabled, s.Backend), 0)
 	n := len(s.Enabled)
 	next := s.Enabled[(idx+dir+n)%n]
 	if s.Backend != next {
@@ -531,13 +492,7 @@ func (s *State) togglePalettePolicy() (changed bool, control string) {
 // other value is disallowed, so a fully capped cycle is a no-op rather than a
 // spin.
 func cycleValue[T comparable](cycle []T, current T, reverse bool, allowed func(T) bool) T {
-	idx := 0
-	for i, v := range cycle {
-		if v == current {
-			idx = i
-			break
-		}
-	}
+	idx := max(slices.Index(cycle, current), 0)
 	dir := 1
 	if reverse {
 		dir = -1
@@ -802,64 +757,50 @@ func (s *State) updatePalette(grid *block.Grid) *block.Grid {
 	if grid == nil || !s.adaptivePaletteActive() {
 		return grid
 	}
-	switch s.Colour {
-	case ColourXTerm256:
-		var checkStart time.Time
-		if s.paletteTiming {
-			checkStart = s.paletteTimeNow()
-		}
-		src := s.paletteFrame(grid)
-		eng := s.adaptivePalette()
-		sample := eng.Sample(src)
-		reuse := eng.Reuse(src.Bounds(), sample)
-		if s.paletteTiming {
-			s.paletteObservation.paletteChecks = 1
-			s.paletteObservation.paletteCheckMS = paletteMSSince(checkStart, s.paletteTimeNow())
-		}
-		if reuse {
-			return grid
-		}
-		var fitStart time.Time
-		if s.paletteTiming {
-			s.paletteObservation.paletteReuseFailures = 1
-			fitStart = s.paletteTimeNow()
-		}
-		result := eng.Requantise(src.Bounds(), sample, palette.BudgetColours)
-		if s.paletteTiming {
-			s.paletteObservation.paletteFitMS = paletteMSSince(fitStart, s.paletteTimeNow())
-			s.observePaletteRefit(result)
-		}
-		s.publishPaletteRefit(result, eng.LUT, eng.Palette, eng.Base())
-	case ColourXTermGrey:
-		var checkStart time.Time
-		if s.paletteTiming {
-			checkStart = s.paletteTimeNow()
-		}
-		src := s.paletteFrame(grid)
-		eng := &s.greyEngine
-		sample := eng.Sample(src)
-		reuse := eng.Reuse(src.Bounds(), sample)
-		if s.paletteTiming {
-			s.paletteObservation.paletteChecks = 1
-			s.paletteObservation.paletteCheckMS = paletteMSSince(checkStart, s.paletteTimeNow())
-		}
-		if reuse {
-			return grid
-		}
-		var fitStart time.Time
-		if s.paletteTiming {
-			s.paletteObservation.paletteReuseFailures = 1
-			fitStart = s.paletteTimeNow()
-		}
-		result := eng.Requantise(src.Bounds(), sample)
-		if s.paletteTiming {
-			s.paletteObservation.paletteFitMS = paletteMSSince(fitStart, s.paletteTimeNow())
-			s.observePaletteRefit(result)
-		}
-		s.publishPaletteRefit(result, eng.LUT, eng.Palette, eng.Base())
-	default:
+	var checkStart time.Time
+	if s.paletteTiming {
+		checkStart = s.paletteTimeNow()
+	}
+	src := s.paletteFrame(grid)
+	var sample *image.RGBA
+	var reuse bool
+	var colorEng *palette.Engine
+	if s.Colour == ColourXTerm256 {
+		colorEng = s.adaptivePalette()
+		sample = colorEng.Sample(src)
+		reuse = colorEng.Reuse(src.Bounds(), sample)
+	} else {
+		sample = s.greyEngine.Sample(src)
+		reuse = s.greyEngine.Reuse(src.Bounds(), sample)
+	}
+	if s.paletteTiming {
+		s.paletteObservation.paletteChecks = 1
+		s.paletteObservation.paletteCheckMS = paletteMSSince(checkStart, s.paletteTimeNow())
+	}
+	if reuse {
 		return grid
 	}
+	var fitStart time.Time
+	if s.paletteTiming {
+		s.paletteObservation.paletteReuseFailures = 1
+		fitStart = s.paletteTimeNow()
+	}
+	var result palette.RefitResult
+	var lut []uint8
+	var colours color.Palette
+	var base int
+	if colorEng != nil {
+		result = colorEng.Requantise(src.Bounds(), sample, palette.BudgetColours)
+		lut, colours, base = colorEng.LUT, colorEng.Palette, colorEng.Base()
+	} else {
+		result = s.greyEngine.Requantise(src.Bounds(), sample)
+		lut, colours, base = s.greyEngine.LUT, s.greyEngine.Palette, s.greyEngine.Base()
+	}
+	if s.paletteTiming {
+		s.paletteObservation.paletteFitMS = paletteMSSince(fitStart, s.paletteTimeNow())
+		s.observePaletteRefit(result)
+	}
+	s.publishPaletteRefit(result, lut, colours, base)
 	return grid
 }
 
@@ -928,10 +869,7 @@ func paletteMSSince(start, end time.Time) float64 {
 // the RGBA entry. The sample is 2*Cols wide and Rows tall, so a resize changes
 // its bounds and the engine drops the palette built for the old geometry.
 func (s *State) paletteFrame(grid *block.Grid) *image.RGBA {
-	bounds := image.Rect(0, 0, grid.Cols*2, grid.Rows)
-	if s.paletteSrc == nil || s.paletteSrc.Bounds() != bounds {
-		s.paletteSrc = image.NewRGBA(bounds)
-	}
+	s.paletteSrc = reuseRGBA(s.paletteSrc, grid.Cols*2, grid.Rows)
 	pix := s.paletteSrc.Pix
 	for row := range grid.Rows {
 		offset := s.paletteSrc.PixOffset(0, row)
@@ -1008,13 +946,6 @@ func (s *State) releasePalette() string {
 	return palette.OSC104
 }
 
-// paletteLoading reports whether the current Block mode writes OSC 4
-// registers. recomposeBlock reads it to decide whether a cycle keeps the
-// registers.
-func (s *State) paletteLoading() bool {
-	return s.adaptivePaletteActive()
-}
-
 // adaptivePalette returns the adaptive palette engine in the 240-entry budget
 // mode, which is what a terminal needs: registers 0..15 keep the user's theme
 // and the engine writes 16..255 only. SetBudget is idempotent, so the repeat
@@ -1047,9 +978,8 @@ func (s *State) adaptiveLUT() []uint8 {
 
 // blockSGR returns the foreground and background SGR writers the cell differ
 // uses for the current colour mode, rebuilding the pair only when the mode or
-// the attached palette table changes. The adaptive writers close over the
-// palette table, so a per-frame rebuild would allocate on the frame path; every
-// other mode returns a capture-free literal. It reads the table off
+// the attached palette table changes. Rebuilding only on mode or table changes
+// keeps the frame hot path allocation-free. It reads the table off
 // blockRenderer, which ComposeBlockFrame attaches before the writers run, so a
 // frame's cells and its registers describe one palette.
 func (s *State) blockSGR() (fg, bg block.SGRFunc) {
@@ -1068,8 +998,8 @@ func (s *State) refreshBlockSGR(lut []uint8) {
 	s.sgrColour = s.Colour
 	s.sgrLUT = lut
 	adaptive := s.adaptivePaletteActive()
-	s.fgSGR = fgSGRFunc(s.Colour, lut, adaptive)
-	s.bgSGR = bgSGRFunc(s.Colour, lut, adaptive)
+	s.fgSGR = sgrFunc(s.Colour, lut, adaptive, fg256Prefix, block.AppendTrueColorFG)
+	s.bgSGR = sgrFunc(s.Colour, lut, adaptive, bg256Prefix, block.AppendTrueColorBG)
 }
 
 // sameTable reports whether two palette tables are the same slice: equal length
@@ -1112,9 +1042,9 @@ func appendSGR256(dst []byte, prefix string, idx uint8) []byte {
 	return append(dst, 'm')
 }
 
-// fgSGRFunc binds a colour mode, an adaptive palette table, and the OSC 4
-// probe verdict into a block.SGRFunc for the cell differ, so the differ stays
-// colour-mode neutral while reusing the viewer's fg SGR rules. Each mode
+// sgrFunc binds a colour mode, an adaptive palette table, and the OSC 4
+// probe verdict into a block.SGRFunc for the cell differ, using prefix for
+// xterm-256/grey indexed escapes and trueColour for truecolour mode. Each mode
 // appends into the differ's reused buffer, so no per-cell string allocates.
 // ColourXTerm256 with paletteOK maps through lut, which holds absolute
 // terminal registers; a nil lut falls back to the static xterm-256 table.
@@ -1124,65 +1054,28 @@ func appendSGR256(dst []byte, prefix string, idx uint8) []byte {
 // table, it maps through the fixed xterm greyscale ramp, because a nil lut
 // would fall back to colour inside block.PaletteIndex. Every other mode ignores
 // lut and paletteOK.
-func fgSGRFunc(mode ColourMode, lut []uint8, paletteOK bool) block.SGRFunc {
+func sgrFunc(mode ColourMode, lut []uint8, paletteOK bool, prefix string, trueColour block.SGRFunc) block.SGRFunc {
 	switch mode {
 	case ColourXTerm256:
 		if paletteOK {
 			return func(dst []byte, c color.RGBA) []byte {
-				return appendSGR256(dst, fg256Prefix, block.PaletteIndex(lut, c))
+				return appendSGR256(dst, prefix, block.PaletteIndex(lut, c))
 			}
 		}
 		return func(dst []byte, c color.RGBA) []byte {
-			return appendSGR256(dst, fg256Prefix, block.XTerm256(c))
+			return appendSGR256(dst, prefix, block.XTerm256(c))
 		}
 	case ColourXTermGrey:
 		if paletteOK && lut != nil {
 			return func(dst []byte, c color.RGBA) []byte {
-				return appendSGR256(dst, fg256Prefix, block.PaletteIndex(lut, c))
+				return appendSGR256(dst, prefix, block.PaletteIndex(lut, c))
 			}
 		}
 		return func(dst []byte, c color.RGBA) []byte {
-			return appendSGR256(dst, fg256Prefix, block.XTermGrey(c))
+			return appendSGR256(dst, prefix, block.XTermGrey(c))
 		}
 	default:
-		return block.AppendTrueColorFG
-	}
-}
-
-// bgSGRFunc binds a colour mode, an adaptive palette table, and the OSC 4
-// probe verdict into a block.SGRFunc for the cell differ, so the differ stays
-// colour-mode neutral while reusing the viewer's bg SGR rules. Each mode
-// appends into the differ's reused buffer, so no per-cell string allocates.
-// ColourXTerm256 with paletteOK maps through lut, which holds absolute
-// terminal registers; a nil lut falls back to the static xterm-256 table.
-// ColourXTerm256 without paletteOK maps through the static table directly.
-// ColourXTermGrey with paletteOK and a non-nil lut maps through lut, the luma
-// ramp registers; without paletteOK, or before the ramp engine has fitted a
-// table, it maps through the fixed xterm greyscale ramp, because a nil lut
-// would fall back to colour inside block.PaletteIndex. Every other mode ignores
-// lut and paletteOK.
-func bgSGRFunc(mode ColourMode, lut []uint8, paletteOK bool) block.SGRFunc {
-	switch mode {
-	case ColourXTerm256:
-		if paletteOK {
-			return func(dst []byte, c color.RGBA) []byte {
-				return appendSGR256(dst, bg256Prefix, block.PaletteIndex(lut, c))
-			}
-		}
-		return func(dst []byte, c color.RGBA) []byte {
-			return appendSGR256(dst, bg256Prefix, block.XTerm256(c))
-		}
-	case ColourXTermGrey:
-		if paletteOK && lut != nil {
-			return func(dst []byte, c color.RGBA) []byte {
-				return appendSGR256(dst, bg256Prefix, block.PaletteIndex(lut, c))
-			}
-		}
-		return func(dst []byte, c color.RGBA) []byte {
-			return appendSGR256(dst, bg256Prefix, block.XTermGrey(c))
-		}
-	default:
-		return block.AppendTrueColorBG
+		return trueColour
 	}
 }
 

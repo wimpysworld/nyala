@@ -110,33 +110,19 @@ func TestLiveSelectionFromTripleClick(t *testing.T) {
 	}
 }
 
-// TestLiveSelectionEmptyWithNoSelection proves a copy on a page with nothing
-// selected has nothing to write: the read reports an empty result, which is the
-// signal the viewer treats as no clipboard write at all.
-func TestLiveSelectionEmptyWithNoSelection(t *testing.T) {
-	e, _ := liveEngineOn(t, liveDragPage)
+// TestLiveSingleClickLeavesSelectionCollapsed proves a page with nothing
+// selected and a plain single click both report an empty selection: the click
+// chain reports count 1, so Chromium runs no word select. A press that reported
+// a chained count would select the word under the pointer on a single click,
+// and the word would stay highlighted as the reader worked. It clicks a second
+// time well after the chain window to prove a lone click never chains onto an
+// earlier one.
+func TestLiveSingleClickLeavesSelectionCollapsed(t *testing.T) {
+	e, ctx := liveEngineOn(t, liveDragPage)
 
 	if res := e.Selection(); res != (SelectionResult{}) {
 		t.Fatalf("selection read = %+v on a page with no selection, want empty result", res)
 	}
-
-	// A plain click places a caret and selects nothing, so it still has nothing to
-	// copy: a collapsed selection must not read as text.
-	clickCells(e, 1, 8, 6)
-
-	if res := e.Selection(); res != (SelectionResult{}) {
-		t.Fatalf("selection read = %+v after a plain click, want empty result", res)
-	}
-}
-
-// TestLiveSingleClickLeavesSelectionCollapsed proves one click places a caret
-// and selects nothing: the click chain reports count 1, so Chromium runs no word
-// select. A press that reported a chained count would select the word under the
-// pointer on a single click, and the word would stay highlighted as the reader
-// worked. It clicks a second time well after the chain window to prove a lone
-// click never chains onto an earlier one.
-func TestLiveSingleClickLeavesSelectionCollapsed(t *testing.T) {
-	e, ctx := liveEngineOn(t, liveDragPage)
 
 	for _, cell := range [][2]int{{8, 6}, {20, 6}} {
 		clickCells(e, 1, cell[0], cell[1])
@@ -331,11 +317,31 @@ window.__selectShadow = function() {
 		}
 	})
 
-	t.Run("stopPropagation without preventDefault leaves host clipboard untouched", func(t *testing.T) {
+	seedSentinelClipboard := func(t *testing.T) {
+		t.Helper()
 		evalVoid(t, ctx, "(() => { const s=document.getElementById('sentinel'); s.focus(); s.select(); })()")
 		if err := chromedp.Run(ctx, chromedp.ActionFunc(dispatchCopyCommand)); err != nil {
 			t.Fatalf("seed sentinel clipboard: %v", err)
 		}
+	}
+	assertSentinelClipboard := func(t *testing.T, label string) {
+		t.Helper()
+		evalVoid(t, ctx, "(() => { const p=document.getElementById('paste-probe'); p.value=''; p.focus(); })()")
+		if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+			if err := input.DispatchKeyEvent(input.KeyRawDown).WithCommands([]string{"Paste"}).Do(c); err != nil {
+				return err
+			}
+			return input.DispatchKeyEvent(input.KeyUp).Do(c)
+		})); err != nil {
+			t.Fatalf("paste sentinel clipboard: %v", err)
+		}
+		if got := evalString(t, ctx, "document.getElementById('paste-probe').value"); got != "SENTINEL" {
+			t.Fatalf("host clipboard after %s = %q, want %q", label, got, "SENTINEL")
+		}
+	}
+
+	t.Run("stopPropagation without preventDefault leaves host clipboard untouched", func(t *testing.T) {
+		seedSentinelClipboard(t)
 		evalVoid(t, ctx, "(() => { const el=document.getElementById('stop-prop'); el.focus(); window.getSelection().selectAllChildren(el); })()")
 		if res := e.Selection(); res != (SelectionResult{Text: "stop-prop-payload"}) {
 			t.Fatalf("Selection() = %+v, want Text=%q", res, "stop-prop-payload")
@@ -343,41 +349,16 @@ window.__selectShadow = function() {
 		if got := evalString(t, ctx, "String(window.stopPropDefaultPrevented)"); got != "false" {
 			t.Fatalf("copy listener observed e.defaultPrevented = %s, want false", got)
 		}
-		evalVoid(t, ctx, "(() => { const p=document.getElementById('paste-probe'); p.value=''; p.focus(); })()")
-		if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
-			if err := input.DispatchKeyEvent(input.KeyRawDown).WithCommands([]string{"Paste"}).Do(c); err != nil {
-				return err
-			}
-			return input.DispatchKeyEvent(input.KeyUp).Do(c)
-		})); err != nil {
-			t.Fatalf("paste sentinel clipboard: %v", err)
-		}
-		if got := evalString(t, ctx, "document.getElementById('paste-probe').value"); got != "SENTINEL" {
-			t.Fatalf("host clipboard after stopPropagation copy = %q, want %q", got, "SENTINEL")
-		}
+		assertSentinelClipboard(t, "stopPropagation copy")
 	})
 
 	t.Run("earlier window capture listener setData", func(t *testing.T) {
-		evalVoid(t, ctx, "(() => { const s=document.getElementById('sentinel'); s.focus(); s.select(); })()")
-		if err := chromedp.Run(ctx, chromedp.ActionFunc(dispatchCopyCommand)); err != nil {
-			t.Fatalf("seed sentinel clipboard: %v", err)
-		}
+		seedSentinelClipboard(t)
 		evalVoid(t, ctx, "window.getSelection().removeAllRanges(); document.getElementById('early-capture').focus()")
 		if res := e.Selection(); res != (SelectionResult{Text: "early-capture-payload"}) {
 			t.Fatalf("Selection() = %+v, want Text=%q", res, "early-capture-payload")
 		}
-		evalVoid(t, ctx, "(() => { const p=document.getElementById('paste-probe'); p.value=''; p.focus(); })()")
-		if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
-			if err := input.DispatchKeyEvent(input.KeyRawDown).WithCommands([]string{"Paste"}).Do(c); err != nil {
-				return err
-			}
-			return input.DispatchKeyEvent(input.KeyUp).Do(c)
-		})); err != nil {
-			t.Fatalf("paste sentinel clipboard: %v", err)
-		}
-		if got := evalString(t, ctx, "document.getElementById('paste-probe').value"); got != "SENTINEL" {
-			t.Fatalf("host clipboard after earlier window capture copy = %q, want %q", got, "SENTINEL")
-		}
+		assertSentinelClipboard(t, "earlier window capture copy")
 	})
 
 	t.Run("zero globals and host clipboard untouched", func(t *testing.T) {
