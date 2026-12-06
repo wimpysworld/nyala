@@ -128,7 +128,7 @@ type ChromiumEngine struct {
 
 	// find is the page-search state FindState reports: the active query, the
 	// match counts, and whether the last dispatch is in flight or failed. It
-	// sits beside the scroll state under mu, and resetFind drops it on every
+	// sits beside the scroll state under mu, and resetFindForTab drops it on every
 	// main-frame commit because the new document carries no highlights.
 	find FindState
 
