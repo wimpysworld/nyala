@@ -29,7 +29,6 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -534,83 +533,4 @@ func writeAdaptiveEvidence(t *testing.T, records map[string][]adaptiveScore) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 	t.Logf("adaptive palette evidence: wrote %s", path)
-}
-
-// benchFrame builds the wide-gradient frame the adaptive benchmarks drive. The
-// gradient is the widest colour spread the quantiser meets, so the first
-// compose builds the hardest palette. Every iteration then feeds that same
-// frame, whose sample never drifts, so the loop measures the steady-state
-// reuse path: the sample, the drift test, and the compose, without a
-// re-quantisation. That is what a live stint spends nearly every frame on.
-func benchFrame() render.Frame {
-	return render.Frame{Img: wideGradient(CalibCols*2, CalibRows*4)}
-}
-
-// benchState builds a Block viewer State at the pinned grid in ColourXTerm256
-// with the given palette-query verdict.
-func benchState(paletteOK bool) viewer.State {
-	st := viewer.NewState(CalibCols, CalibRows+1)
-	st.Backend = viewer.BackendBlock
-	st.Colour = viewer.ColourXTerm256
-	st.SetPaletteQueryOK(paletteOK)
-	st.SetDiff(&block.GridDiff{})
-	return st
-}
-
-// BenchmarkAdaptiveCompose measures one ComposeBlockFrame in the adaptive mode,
-// which includes the palette sample, the drift test, and any re-quantisation.
-func BenchmarkAdaptiveCompose(b *testing.B) {
-	frame := benchFrame()
-	st := benchState(true)
-	b.ReportAllocs()
-	for b.Loop() {
-		if st.ComposeBlockFrame(frame) == nil {
-			b.Fatal("ComposeBlockFrame returned nil")
-		}
-	}
-}
-
-// BenchmarkStatic256Compose is the control for BenchmarkAdaptiveCompose: the
-// same compose with no palette engine, so the difference is the adaptive cost.
-func BenchmarkStatic256Compose(b *testing.B) {
-	frame := benchFrame()
-	st := benchState(false)
-	b.ReportAllocs()
-	for b.Loop() {
-		if st.ComposeBlockFrame(frame) == nil {
-			b.Fatal("ComposeBlockFrame returned nil")
-		}
-	}
-}
-
-// BenchmarkAdaptivePayload measures one full stream frame in the adaptive mode
-// and reports the payload size, so a palette-write regression shows as bytes
-// per frame rather than only as time.
-func BenchmarkAdaptivePayload(b *testing.B) {
-	benchmarkPayload(b, true)
-}
-
-// BenchmarkStatic256Payload is the control for BenchmarkAdaptivePayload.
-func BenchmarkStatic256Payload(b *testing.B) {
-	benchmarkPayload(b, false)
-}
-
-// benchmarkPayload drives RenderStreamFrame in ColourXTerm256 with the given
-// palette-query verdict, reporting time, allocations, and the bytes the first
-// frame wrote.
-func benchmarkPayload(b *testing.B, paletteOK bool) {
-	b.Helper()
-	frame := benchFrame()
-	st := benchState(paletteOK)
-	var first bytes.Buffer
-	if err := st.RenderStreamFrame(frame, &first); err != nil {
-		b.Fatalf("RenderStreamFrame: %v", err)
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		if err := st.RenderStreamFrame(frame, io.Discard); err != nil {
-			b.Fatalf("RenderStreamFrame: %v", err)
-		}
-	}
-	b.ReportMetric(float64(first.Len()), "first_frame_bytes")
 }

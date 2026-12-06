@@ -103,14 +103,9 @@ func TestHandleKeyForwardsPageText(t *testing.T) {
 	}
 }
 
-// TestHandleKeyDropsTerminalReplies pins the terminal-reply consumption at
-// both ends of the seam. The Run loop in stream.go consumes an osc or dcs
-// event before handleKey and is not reachable from this harness, so the test
-// asserts the two halves the loop composes: the parser turns the raw reply
-// bytes into one typed event that is not a key, and the dispatcher lets a
-// reply event reach neither the text seam nor the key seam. On the reverted
-// tree the raw bytes become an Escape event plus text, so the parse
-// assertion fails there.
+// TestHandleKeyDropsTerminalReplies pins terminal-reply draining through the
+// decoder and key dispatcher: OSC and DCS replies emit no event, leak nothing
+// to the page text or key seams, and leave following keys intact.
 func TestHandleKeyDropsTerminalReplies(t *testing.T) {
 	cases := []struct {
 		name string
@@ -122,16 +117,9 @@ func TestHandleKeyDropsTerminalReplies(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			events := collectEvents(t, c.in)
-			if len(events) != 1 {
-				t.Fatalf("events = %d (%+v), want one consumed reply", len(events), events)
-			}
-			ev := events[0]
-			if ev.osc == "" && ev.dcs == "" {
-				t.Fatalf("reply = %+v, want the body in osc or dcs", ev)
-			}
-			if ev.b != 0 || ev.r != 0 {
-				t.Fatalf("reply parsed as a key: %+v", ev)
+			events := collectEvents(t, c.in+"a")
+			if len(events) != 1 || events[0] != (keyEvent{b: 'a'}) {
+				t.Fatalf("events = %+v, want only the trailing key 'a'", events)
 			}
 
 			st := NewState(80, 24)
@@ -140,13 +128,13 @@ func TestHandleKeyDropsTerminalReplies(t *testing.T) {
 				sendText: func(t string) { text = append(text, t) },
 				sendKey:  func(code string) { sent = append(sent, code) },
 			}, &st)
-			for _, forward := range []keyEvent{ev, {osc: "11;test"}, {dcs: "1$r0m"}} {
-				if quit := s.handleKey(forward); quit {
-					t.Fatalf("%+v requested quit", forward)
+			for _, ev := range events {
+				if quit := s.handleKey(ev); quit {
+					t.Fatalf("%+v requested quit", ev)
 				}
 			}
-			if len(text) != 0 || len(sent) != 0 {
-				t.Fatalf("a terminal reply reached the engine: text %q, keys %v", text, sent)
+			if len(text) != 1 || text[0] != "a" || len(sent) != 0 {
+				t.Fatalf("dispatched reply + 'a': text %q, keys %v; want text [\"a\"] and no keys", text, sent)
 			}
 		})
 	}

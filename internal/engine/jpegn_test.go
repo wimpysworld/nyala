@@ -2,17 +2,14 @@ package engine
 
 // jpegn wiring guard: non-PNG live frames decode once through
 // github.com/gen2brain/jpegn (SIMD, native image.YCbCr). These tests guard the
-// signature route, the near-identical decode guarantee, authoritative failures,
-// and the jpegn-vs-stdlib benchmark that keeps the win measurable.
+// signature route, the near-identical decode guarantee, and authoritative failures.
 //
 // Run:
 //   go test -run 'TestJpegn|TestDecodeFrameImage' ./internal/engine/
-//   go test -bench BenchmarkJPEGDecode -benchmem ./internal/engine/
 
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -279,44 +276,5 @@ func TestDecodeFrameImageKeepsJpegnFailuresAuthoritative(t *testing.T) {
 				t.Fatalf("decodeFrameImage error = %v, want direct jpegn cause %v", err, directErr)
 			}
 		})
-	}
-}
-
-func benchDecodeStdlib(b *testing.B, jbytes []byte) {
-	b.SetBytes(int64(len(jbytes)))
-	b.ReportAllocs()
-	r := bytes.NewReader(jbytes)
-	for range b.N {
-		r.Reset(jbytes)
-		img, err := jpeg.Decode(r)
-		if err != nil {
-			b.Fatal(err)
-		}
-		_ = img
-	}
-}
-
-func benchDecodeJpegn(b *testing.B, jbytes []byte) {
-	b.SetBytes(int64(len(jbytes)))
-	b.ReportAllocs()
-	r := bytes.NewReader(jbytes)
-	for range b.N {
-		r.Reset(jbytes)
-		img, err := jpegn.Decode(r)
-		if err != nil {
-			b.Fatal(err)
-		}
-		_ = img
-	}
-}
-
-// BenchmarkJPEGDecode benchmarks jpegn vs stdlib per corpus size. Compare the two
-// sub-benchmarks at each size for the speedup ratio.
-func BenchmarkJPEGDecode(b *testing.B) {
-	src := loadSourceRGBA(b)
-	for _, s := range jpegnSizes {
-		jbytes := corpusJPEG(b, src, s)
-		b.Run(fmt.Sprintf("%s/stdlib", s.name), func(b *testing.B) { benchDecodeStdlib(b, jbytes) })
-		b.Run(fmt.Sprintf("%s/jpegn", s.name), func(b *testing.B) { benchDecodeJpegn(b, jbytes) })
 	}
 }

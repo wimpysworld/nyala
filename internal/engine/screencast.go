@@ -78,21 +78,6 @@ func (e *ChromiumEngine) receiveScreencastFrameTo(acks *ackQueue, f *page.EventS
 	acks.push(f.SessionID)
 }
 
-// registerScreencastListener registers the session listener that acknowledges each
-// frame on receipt and feeds the live decode queue with an arrival sequence.
-func (e *ChromiumEngine) registerScreencastListener(ctx context.Context, rawQ *rawFrameQueue) {
-	if ctx == nil || rawQ == nil {
-		return
-	}
-	var seq uint64
-	chromedp.ListenTarget(ctx, func(ev any) {
-		if f, ok := ev.(*page.EventScreencastFrame); ok {
-			seq++
-			e.handleScreencastFrameLive(rawQ, seq, f)
-		}
-	})
-}
-
 // screencastFmt is the current screencast wire format and its JPEG quality. quality
 // applies only to the JPEG format; the PNG format is lossless and ignores it. The
 // engine holds it under e.mu and updates it only after StartScreencast succeeds.
@@ -103,7 +88,7 @@ type screencastFmt struct {
 
 // startScreencast starts or restarts the screencast at the active frame dimensions
 // in fmtSel. The frame listener is
-// registered once per session by registerScreencastListener, so this issues only the
+// registered once per tab by registerTabScreencastListener, so this issues only the
 // CDP StartScreencast command; restartStream re-issues it without leaking a second
 // listener. It sets the JPEG quality only for Block's JPEG format. The stream
 // couples to the consume rate because Chrome withholds frames until acked.
@@ -490,7 +475,6 @@ type overlayState struct {
 	lastText       []render.GlyphRun // last text matched to a bitmap
 	lastFixed      []walkFixedBox    // viewport-anchored boxes lastText was walked against, for the error-hold tag
 	lastScroll     scrollOffset      // DOM scroll offset lastText was decoded at, for the error-hold tag
-	lastGen        int64             // layout generation lastText was decoded at, for the error-hold tag
 	failingSince   time.Time         // start of the current snapshot-failure run, zero when not failing
 	lastReSnap     time.Time         // wall-clock time of the last networkAlmostIdle re-snapshot, zero before the first
 	lastScrollSnap time.Time         // wall-clock time of the last mid-scroll re-snapshot, zero before the first
@@ -513,38 +497,32 @@ type textSync struct {
 	// they are only meaningful against the set they were walked with.
 	fixed []walkFixedBox
 	// scrollY tags the runs with the DOM vertical scroll offset (CSS pixels) they were
-	// decoded at, so composeFrame pairs a bitmap to this set only when the bitmap's own
-	// scroll matches. Vertical scroll is the only axis that reflows rows, so the pair
-	// gates on Y alone.
+	// decoded at, so composeFrame pairs a bitmap to this set on scroll equality and
+	// shifts the runs when the bitmap has scrolled past the snapshot. Vertical scroll
+	// is the only axis that reflows rows, so the pair gates on Y alone.
 	scrollY float64
-	// gen is the layout generation the runs were decoded at, read in the same
-	// sequence as the snapshot. composeFrame pairs a bitmap to this set only when the
-	// bitmap's inferred generation matches gen, so a run set never composes over a
-	// reflowed bitmap of a different generation.
-	gen int64
 }
 
 // store publishes the latest decoded runs, the viewport-anchored boxes they were
-// walked against, the DOM vertical scroll offset the runs were decoded at, and the
-// layout generation they were decoded at. The caller must not write to either
-// slice afterwards: both are read-only once published.
-func (t *textSync) store(runs []render.GlyphRun, fixed []walkFixedBox, scrollY float64, gen int64) {
+// walked against, and the DOM vertical scroll offset the runs were decoded at.
+// The caller must not write to either slice afterwards: both are read-only once
+// published.
+func (t *textSync) store(runs []render.GlyphRun, fixed []walkFixedBox, scrollY float64) {
 	t.mu.Lock()
 	t.runs = runs
 	t.fixed = fixed
 	t.scrollY = scrollY
-	t.gen = gen
 	t.mu.Unlock()
 }
 
 // latest returns the most recently published runs, the viewport-anchored boxes
-// they were walked against, the DOM vertical scroll offset, and the layout
-// generation the runs were decoded at, or nil and zeroes before the first snapshot
-// lands. The returned slices are shared, not copied, so the caller only reads them.
-func (t *textSync) latest() ([]render.GlyphRun, []walkFixedBox, float64, int64) {
+// they were walked against, and the DOM vertical scroll offset the runs were
+// decoded at, or nil and zero before the first snapshot lands. The returned
+// slices are shared, not copied, so the caller only reads them.
+func (t *textSync) latest() ([]render.GlyphRun, []walkFixedBox, float64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.runs, t.fixed, t.scrollY, t.gen
+	return t.runs, t.fixed, t.scrollY
 }
 
 // noSnapshotBackoff is the idle pause the snapshot goroutine takes between
@@ -721,7 +699,7 @@ func (e *ChromiumEngine) waitForFirstSnapshot(ctx context.Context, ts *textSync)
 		if ctx.Err() == nil && e.fontForcingActive() {
 			e.syncFontForcing(ctx)
 		}
-		ts.store(nil, nil, 0, 0)
+		ts.store(nil, nil, 0)
 		if sleepCtx(ctx, noSnapshotBackoff) {
 			return false
 		}
@@ -738,7 +716,7 @@ func (e *ChromiumEngine) waitForFirstSnapshot(ctx context.Context, ts *textSync)
 // paint would leave a stale font-size and drift the origins the walk snaps. The
 // recalibrate rides the same rate cap, so a chatty page cannot re-measure per reflow.
 // It returns the updated hold state.
-func (e *ChromiumEngine) reSnapshotCapped(ctx context.Context, snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState), ts *textSync, state overlayState) overlayState {
+func (e *ChromiumEngine) reSnapshotCapped(ctx context.Context, snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState), ts *textSync, state overlayState) overlayState {
 	now := time.Now()
 	if !state.lastReSnap.IsZero() && now.Sub(state.lastReSnap) < reSnapshotMinInterval {
 		return state
@@ -766,7 +744,7 @@ func scrollSnapDue(last, now time.Time, cadence time.Duration) bool {
 // reEmit on a fire so the held frame repaints with the new scroll's text. Each
 // snapshot decodes runs at its own whole-cell scroll, so the overlay tracks the page
 // as it scrolls.
-func (e *ChromiumEngine) scrollSnap(ctx context.Context, snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState), ts *textSync, state overlayState, reEmit chan<- struct{}) overlayState {
+func (e *ChromiumEngine) scrollSnap(ctx context.Context, snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState), ts *textSync, state overlayState, reEmit chan<- struct{}) overlayState {
 	now := time.Now()
 	if !scrollSnapDue(state.lastScrollSnap, now, scrollCadence) {
 		return state
@@ -809,27 +787,27 @@ func armDebounce(t *time.Timer, d time.Duration) *time.Timer {
 }
 
 // publishSnapshot runs one snapshot and publishes its runs, viewport-anchored
-// boxes, scroll, and layout generation to ts. It returns the updated hold state. It
-// is the single snapshot-and-publish step the first-after-paint and re-snapshot
-// triggers share, so the publish stays in one place. A graphics backend takes no
-// overlay, so it publishes nil and skips the layout read rather than snapshot the
-// full viewport it ignores.
-func (e *ChromiumEngine) publishSnapshot(ctx context.Context, snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState), ts *textSync, state overlayState) overlayState {
+// boxes, and scroll to ts. It returns the updated hold state. It is the single
+// snapshot-and-publish step the first-after-paint and re-snapshot triggers
+// share, so the publish stays in one place. A graphics backend takes no overlay,
+// so it publishes nil and skips the layout read rather than snapshot the full
+// viewport it ignores.
+func (e *ChromiumEngine) publishSnapshot(ctx context.Context, snapshot func(context.Context, overlayState) ([]render.GlyphRun, scrollOffset, overlayState), ts *textSync, state overlayState) overlayState {
 	if !e.textOverlayBackend() {
-		ts.store(nil, nil, 0, 0)
+		ts.store(nil, nil, 0)
 		return state
 	}
-	runs, scroll, gen, next := snapshot(ctx, state)
+	runs, scroll, next := snapshot(ctx, state)
 	// snapshotRuns rebuilds the hold fields and drops the cadence timestamps, so carry
 	// them forward here: the re-snapshot caps live in runTextSync, not the snapshot.
 	next.lastReSnap = state.lastReSnap
 	next.lastScrollSnap = state.lastScrollSnap
-	// Tag the published runs with the DOM scroll and the layout generation they were
-	// decoded at, so composeFrame can pair them to a same-generation bitmap at the same
-	// scroll. The boxes ride the returned state rather than the return values, since
-	// the snapshot function type is a test hook that must not change, and snapshotRuns
-	// pairs them to the emitted runs there.
-	ts.store(runs, next.lastFixed, scroll.Y, gen)
+	// Tag the published runs with the DOM scroll they were decoded at, so
+	// composeFrame can pair them to a bitmap at the same scroll or shift them when
+	// the bitmap has scrolled past. The boxes ride the returned state rather than
+	// the return values, since the snapshot function type is a test hook and
+	// snapshotRuns pairs them to the emitted runs there.
+	ts.store(runs, next.lastFixed, scroll.Y)
 	return next
 }
 
@@ -844,33 +822,6 @@ func sleepCtx(ctx context.Context, d time.Duration) (cancelled bool) {
 	case <-ctx.Done():
 		return true
 	}
-}
-
-// inferFrameGen infers the layout generation of a consumed screencast bitmap. The
-// screencast metadata carries no generation token, so it is inferred from the latest
-// published snapshot. Scroll never bumps the layout-generation counter (only a reflow
-// does), so a bitmap shares the latest published snapshot's generation whether or not
-// its scroll matches; composeFrame gates on scroll separately, so a scroll-only
-// difference shifts the runs onto the bitmap's scroll rather than holding the overlay.
-// A reflow bumps the counter and the snapshot goroutine re-snapshots
-// on the same layout-shift signal, so the latest published generation tracks the
-// current layout. It returns the latest published generation, and whether a snapshot
-// has published (haveTS): before the first publish there is no generation to pair, so
-// ok is false and the compose draws the bitmap alone. tsGen is the latest published
-// set's generation.
-//
-// Bound: the inference lags a reflow by at most one re-snapshot. In the window between
-// a reflow bumping the page counter and the snapshot goroutine publishing the
-// re-decoded runs at the new generation, a bitmap already painted at the new layout is
-// inferred at the old published generation. The runs published at the old generation
-// then compose over it for that window. It closes on the next publish, which the
-// layout-shift trigger fires promptly, so the drift is bounded to the re-snapshot
-// latency rather than persisting.
-func inferFrameGen(tsGen int64, haveTS bool) (gen int64, ok bool) {
-	if !haveTS {
-		return 0, false
-	}
-	return tsGen, true
 }
 
 // frameScrollOffset reads the page scroll offset from a consumed frame's
@@ -902,8 +853,8 @@ func pokeScroll(scroll chan<- struct{}) {
 // it on the frames channel, selecting on ctx so the send cannot leak when the
 // consumer stops. It returns false when ctx is cancelled mid-send, so the caller
 // exits the loop.
-func (e *ChromiumEngine) emitFrame(ctx context.Context, frames chan render.Frame, ts *textSync, pending pendingFrame, lastComposed *[]render.GlyphRun) bool {
-	frame := e.composeFrame(pending, ts, lastComposed)
+func (e *ChromiumEngine) emitFrame(ctx context.Context, frames chan render.Frame, ts *textSync, pending pendingFrame) bool {
+	frame := e.composeFrame(pending, ts)
 	select {
 	case frames <- frame:
 		return true
@@ -921,29 +872,23 @@ func (e *ChromiumEngine) emitFrame(ctx context.Context, frames chan render.Frame
 // the frame loop. The graphics backends draw the bitmap alone and ignore
 // Frame.Text; runTextSync publishes nil for them, so this folds nil.
 //
-// It pairs the run set to the bitmap by layout generation and scroll. It infers the
-// bitmap's generation from the latest published snapshot (inferFrameGen). When the
-// bitmap's inferred generation matches the run set's generation and the bitmap's own
-// scroll equals the scroll the runs were decoded at, it composes the set as-is: the
-// walk placed each run on-screen at that scroll, so no shift is needed. When the
-// generation matches but the bitmap has scrolled past the snapshot, it shifts the runs
-// onto the bitmap's whole-cell scroll (shiftRunsToBitmapScroll) so the overlay tracks
-// the moving page. It hands that shift the viewport-anchored boxes the run set was
-// walked against, so a run anchored inside a box is held in place rather than shifted,
-// and a shifted run is re-tested against the opaque boxes it has moved under. Only a
-// genuinely different generation (a reflow) or an uninferable generation holds the
-// previous frame's composed overlay for one frame
-// rather than compose a stale set onto a freshly reflowed bitmap. lastComposed carries
-// the held set across frames; the frame loop owns it. Before the first publish (nil
-// run set) it composes nil, the bitmap alone.
-func (e *ChromiumEngine) composeFrame(pending pendingFrame, ts *textSync, lastComposed *[]render.GlyphRun) render.Frame {
+// It pairs the run set to the bitmap by scroll. When the bitmap's own scroll
+// equals the scroll the runs were decoded at, it composes the set as-is: the
+// walk placed each run on-screen at that scroll, so no shift is needed. When
+// the bitmap has scrolled past the snapshot, it shifts the runs onto the
+// bitmap's whole-cell scroll (shiftRunsToBitmapScroll) so the overlay tracks
+// the moving page. It hands that shift the viewport-anchored boxes the run set
+// was walked against, so a run anchored inside a box is held in place rather
+// than shifted, and a shifted run is re-tested against the opaque boxes it has
+// moved under. Before the first publish (nil run set) it composes nil, the
+// bitmap alone.
+func (e *ChromiumEngine) composeFrame(pending pendingFrame, ts *textSync) render.Frame {
 	var runs []render.GlyphRun
 	var fixed []walkFixedBox
 	var snapScrollY float64
-	var tsGen int64
 	var haveTS bool
 	if ts != nil {
-		runs, fixed, snapScrollY, tsGen = ts.latest()
+		runs, fixed, snapScrollY = ts.latest()
 		haveTS = runs != nil
 	}
 	e.mu.Lock()
@@ -954,7 +899,6 @@ func (e *ChromiumEngine) composeFrame(pending pendingFrame, ts *textSync, lastCo
 	if pending.meta != nil {
 		bitmapScrollY = pending.meta.ScrollOffsetY
 	}
-	frameGen, frameGenOK := inferFrameGen(tsGen, haveTS)
 	var composed []render.GlyphRun
 	switch {
 	case !haveTS:
@@ -963,32 +907,20 @@ func (e *ChromiumEngine) composeFrame(pending pendingFrame, ts *textSync, lastCo
 		// bound). Draw the bitmap alone, so the staleness bound keeps its authority and
 		// the overlay never shows text the page no longer matches.
 		composed = nil
-	case frameGenOK && frameGen == tsGen && bitmapScrollY == snapScrollY:
-		// The bitmap and the run set share a generation and scroll: compose the runs
-		// as-is, since the walk placed each on-screen at that scroll. The generation and
-		// scroll guards pair the two so a run set never composes onto a bitmap of a
-		// different generation or scroll.
+	case bitmapScrollY == snapScrollY:
+		// The bitmap and the run set share a scroll: compose the runs as-is, since
+		// the walk placed each on-screen at that scroll.
 		composed = runs
-	case frameGenOK && frameGen == tsGen:
-		// Same generation, but the bitmap scrolled past the snapshot: shift the runs onto
-		// the bitmap's scroll so the overlay stays glued to the moving page rather than
-		// freezing at the snapshot's scroll until the settle re-snapshot lands. Scroll is
-		// whole-cell (dispatchWheel snaps the DOM scroll to a multiple of cellH), so the
-		// row shift is an exact integer and the copy never aliases fractional rows. The
-		// boxes the set was walked against ride along, so an anchored run holds its
-		// screen position and a shifted run is re-tested against the opaque boxes.
-		composed = shiftRunsToBitmapScroll(runs, fixed, bitmapScrollY, snapScrollY, cellCSSH, rows)
 	default:
-		// A genuinely different generation (a reflow bumped the counter): hold the
-		// previous composed overlay one frame rather than compose a stale set onto a
-		// freshly reflowed bitmap. The re-snapshot on the layout-shift signal converges
-		// the two so the pairing lands on the next frame.
-		if lastComposed != nil {
-			composed = *lastComposed
-		}
-	}
-	if lastComposed != nil {
-		*lastComposed = composed
+		// The bitmap scrolled past the snapshot: shift the runs onto the bitmap's
+		// scroll so the overlay stays glued to the moving page rather than freezing
+		// at the snapshot's scroll until the settle re-snapshot lands. Scroll is
+		// whole-cell (dispatchWheel snaps the DOM scroll to a multiple of cellH), so
+		// the row shift is an exact integer and the copy never aliases fractional
+		// rows. The boxes the set was walked against ride along, so an anchored run
+		// holds its screen position and a shifted run is re-tested against the opaque
+		// boxes.
+		composed = shiftRunsToBitmapScroll(runs, fixed, bitmapScrollY, snapScrollY, cellCSSH, rows)
 	}
 	// A held bitmap re-emitted after the lifecycle event is also an after-FCP
 	// emission. This matters on static pages where the paint frame reaches the
@@ -1117,27 +1049,27 @@ func runCoveredByOpaqueFixedBox(run render.GlyphRun, fixed []walkFixedBox) bool 
 }
 
 // snapshotRuns runs one in-page text walk, which returns per-line runs already
-// snapped to integer cells against the forced cell, the viewport-anchored boxes the
-// runs were walked against, the DOM scroll offset the walk read at, and the layout
-// generation, all in one Runtime.evaluate. It decodes the walk result to glyph runs
-// (trusting the page's integer origins, keeping only the grid right-edge clip), then
-// routes the result through the bounded holdDecision: a successful read emits the
-// fresh runs, a failing read holds the last-matched runs for at most
-// holdStalenessLimit before dropping to nil. It returns the emitted runs, the scroll
-// offset, the layout generation, and the updated state, whose lastFixed field
-// carries the boxes the emitted runs were walked against: the walk's own boxes on a
-// success, the held set's boxes on an error hold, and nil once the hold expires. The
-// boxes travel on the state rather than the return values so the snapshot function
-// type stays the one the test hook implements. It runs on the snapshot goroutine;
-// the walk chromedp.Run stays outside any lock.
-func (e *ChromiumEngine) snapshotRuns(ctx context.Context, state overlayState) ([]render.GlyphRun, scrollOffset, int64, overlayState) {
+// snapped to integer cells against the forced cell, the viewport-anchored boxes
+// the runs were walked against, and the DOM scroll offset the walk read at, all
+// in one Runtime.evaluate. It decodes the walk result to glyph runs (trusting
+// the page's integer origins, keeping only the grid right-edge clip), then
+// routes the result through the bounded holdDecision: a successful read emits
+// the fresh runs, a failing read holds the last-matched runs for at most
+// holdStalenessLimit before dropping to nil. It returns the emitted runs, the
+// scroll offset, and the updated state, whose lastFixed field carries the boxes
+// the emitted runs were walked against: the walk's own boxes on a success, the
+// held set's boxes on an error hold, and nil once the hold expires. The boxes
+// travel on the state rather than the return values so the snapshot function
+// type stays the one the test hook implements. It runs on the snapshot
+// goroutine; the walk chromedp.Run stays outside any lock.
+func (e *ChromiumEngine) snapshotRuns(ctx context.Context, state overlayState) ([]render.GlyphRun, scrollOffset, overlayState) {
 	if ctx == nil {
 		emit, last, failing := holdDecision(context.Canceled, nil, state.lastText, state.failingSince, time.Now())
 		fixed := state.lastFixed
 		if last == nil {
 			fixed = nil
 		}
-		return emit, state.lastScroll, state.lastGen, overlayState{lastText: last, lastFixed: fixed, lastScroll: state.lastScroll, lastGen: state.lastGen, failingSince: failing}
+		return emit, state.lastScroll, overlayState{lastText: last, lastFixed: fixed, lastScroll: state.lastScroll, failingSince: failing}
 	}
 	e.mu.Lock()
 	cellW, cellH := e.snapshotCellPx()
@@ -1145,41 +1077,36 @@ func (e *ChromiumEngine) snapshotRuns(ctx context.Context, state overlayState) (
 	e.mu.Unlock()
 	result, err := e.textWalk(ctx, cellW, cellH)
 	var decoded []render.GlyphRun
-	gen := state.lastGen
 	var scroll scrollOffset
 	var fixed []walkFixedBox
 	if err == nil {
 		// The walk returns runs already placed on-screen (getClientRects subtracts the
 		// scroll) and snapped to integer cells against the forced cell in the page, so
 		// the origin snap and the layout advance share one unit and a long run cannot
-		// drift across x. The tagged scroll, generation, and viewport-anchored boxes come
-		// from the same evaluate, so they are internally consistent with the runs.
-		gen = result.Gen
+		// drift across x. The tagged scroll and viewport-anchored boxes come from the
+		// same evaluate, so they are internally consistent with the runs.
 		scroll = scrollOffset{X: result.ScrollX, Y: result.ScrollY}
 		fixed = result.Fixed
 		decoded = decodeWalkRuns(result, cellW, cols)
 	}
 	emit, last, failing := holdDecision(err, decoded, state.lastText, state.failingSince, time.Now())
-	// Tag the emitted runs with the scroll, generation, and viewport-anchored boxes
-	// they were decoded at: a fresh success carries the new snapshot scroll,
-	// generation, and boxes, an error hold re-emits the last-matched runs so it
-	// carries the scroll, generation, and boxes those were decoded at
-	// (state.lastScroll, state.lastGen, state.lastFixed). The runs and their scroll,
-	// generation, and boxes travel together so composeFrame shifts and pairs the right
-	// way. A hold that expires past its staleness bound drops the runs, so it drops
-	// the boxes with them rather than leave boxes with no set to test.
+	// Tag the emitted runs with the scroll and viewport-anchored boxes they were
+	// decoded at: a fresh success carries the new snapshot scroll and boxes, an
+	// error hold re-emits the last-matched runs so it carries the scroll and boxes
+	// those were decoded at (state.lastScroll, state.lastFixed). The runs and their
+	// scroll and boxes travel together so composeFrame shifts the right way. A hold
+	// that expires past its staleness bound drops the runs, so it drops the boxes
+	// with them rather than leave boxes with no set to test.
 	emitScroll := scroll
-	emitGen := gen
 	emitFixed := fixed
 	if err != nil {
 		emitScroll = state.lastScroll
-		emitGen = state.lastGen
 		emitFixed = state.lastFixed
 	}
 	if last == nil {
 		emitFixed = nil
 	}
-	return emit, emitScroll, emitGen, overlayState{lastText: last, lastFixed: emitFixed, lastScroll: emitScroll, lastGen: emitGen, failingSince: failing}
+	return emit, emitScroll, overlayState{lastText: last, lastFixed: emitFixed, lastScroll: emitScroll, failingSince: failing}
 }
 
 // screencastMeta copies the CDP screencast frame metadata into a neutral

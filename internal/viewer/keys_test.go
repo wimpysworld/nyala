@@ -28,10 +28,10 @@ func TestReadKeysAcrossReadBoundaries(t *testing.T) {
 		{"keyboard CSI", "\x1b[B", []keyEvent{{scroll: ScrollDown}}},
 		{"Kitty keyboard", "\x1b[27u", []keyEvent{{b: keyEsc}}},
 		{"paste", "\x1b[200~é\nhello\x1b[201~", []keyEvent{{paste: "é\nhello"}}},
-		{"OSC with BEL", "\x1b]11;rgb:ff/ff/ff\x07", []keyEvent{{osc: "11;rgb:ff/ff/ff"}}},
-		{"OSC with ST", "\x1b]11;rgb:ff/ff/ff\x1b\\", []keyEvent{{osc: "11;rgb:ff/ff/ff"}}},
-		{"DCS", "\x1bP>|terminal\x1b\\", []keyEvent{{dcs: ">|terminal"}}},
-		{"DCS DECRPSS", "\x1bP1$r2026;1$y\x1b\\", []keyEvent{{dcs: "1$r2026;1$y"}}},
+		{"OSC with BEL", "\x1b]11;rgb:ff/ff/ff\x07", nil},
+		{"OSC with ST", "\x1b]11;rgb:ff/ff/ff\x1b\\", nil},
+		{"DCS", "\x1bP>|terminal\x1b\\", nil},
+		{"DCS DECRPSS", "\x1bP1$r2026;1$y\x1b\\", nil},
 		{"Kitty APC", "\x1b_Gi=1;OK\x1b\\", []keyEvent{{apc: "i=1;OK"}}},
 		{"malformed mouse", "\x1b[<0;12M", nil},
 	}
@@ -787,46 +787,48 @@ func TestNextEventLegacyKeepsEscapeAndAltChords(t *testing.T) {
 	}
 }
 
-// TestNextEventOSCAndDCSReplies asserts the reader consumes a terminal OSC
-// reply (both its BEL and ST terminators) and a DCS reply (ST only) as one
-// typed event each, carrying the body in the osc or dcs field, so the reply
-// bytes never leak as rune or byte key events. A trailing key after each
-// reply pins that the parse consumes exactly the sequence.
+// TestNextEventOSCAndDCSReplies asserts the reader drains terminal OSC replies
+// (BEL or ST terminated) and DCS replies (ST terminated) without emitting an
+// event, so reply bytes never leak as keys while a trailing key still arrives.
+// Truncated replies at EOF also emit no event.
 func TestNextEventOSCAndDCSReplies(t *testing.T) {
-	cases := []struct {
-		name    string
-		in      string
-		wantOSC string
-		wantDCS string
+	terminated := []struct {
+		name string
+		in   string
 	}{
-		{"osc bel", "\x1b]11;rgb:1c1c/1c1c/1c1c\x07", "11;rgb:1c1c/1c1c/1c1c", ""},
-		{"osc st", "\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\", "11;rgb:1c1c/1c1c/1c1c", ""},
-		{"dcs st", "\x1bP1$r0m\x1b\\", "", "1$r0m"},
+		{"osc bel", "\x1b]11;rgb:1c1c/1c1c/1c1c\x07"},
+		{"osc st", "\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\"},
+		{"dcs st", "\x1bP1$r0m\x1b\\"},
+		{"consecutive osc and dcs", "\x1b]11;rgb:1c1c/1c1c/1c1c\x07\x1bP>|terminal\x1b\\"},
 	}
-	for _, c := range cases {
+	for _, c := range terminated {
 		t.Run(c.name, func(t *testing.T) {
 			events := collectEvents(t, c.in+"q")
-			if len(events) != 2 {
-				t.Fatalf("events = %d (%+v), want 2: the reply and the key", len(events), events)
+			if len(events) != 1 || events[0] != (keyEvent{b: 'q'}) {
+				t.Fatalf("events = %+v, want only the trailing key 'q'", events)
 			}
-			ev := events[0]
-			if ev.osc != c.wantOSC || ev.dcs != c.wantDCS {
-				t.Fatalf("reply = %+v, want osc %q dcs %q", ev, c.wantOSC, c.wantDCS)
-			}
-			if ev.b != 0 || ev.r != 0 || ev.act != actionNone || ev.scroll != ScrollNone {
-				t.Fatalf("reply leaked as a key: %+v", ev)
-			}
-			if events[1].b != 'q' || events[1].osc != "" || events[1].dcs != "" {
-				t.Fatalf("trailing key = %+v, want the plain key 'q'", events[1])
+		})
+	}
+	truncated := []struct {
+		name string
+		in   string
+	}{
+		{"osc truncated", "\x1b]11;rgb:1c1c/1c1c"},
+		{"dcs truncated", "\x1bP1$r0m"},
+	}
+	for _, c := range truncated {
+		t.Run(c.name, func(t *testing.T) {
+			if events := collectEvents(t, c.in); len(events) != 0 {
+				t.Fatalf("truncated reply emitted %+v, want none", events)
 			}
 		})
 	}
 }
 
 // TestNextEventOSCBodyBounded asserts an OSC or DCS body longer than
-// maxAPCBody is consumed to its own terminator and dropped as one whole
-// event: no byte of the over-long reply arrives as a key event, the buffer
-// stays bounded, and the key after the terminator still arrives.
+// maxAPCBody is drained to its own terminator without emitting an event: no
+// byte of the over-long reply leaks as a key, and the key after the
+// terminator still arrives.
 func TestNextEventOSCBodyBounded(t *testing.T) {
 	long := strings.Repeat("a", maxAPCBody+1)
 	cases := []struct {
@@ -844,7 +846,7 @@ func TestNextEventOSCBodyBounded(t *testing.T) {
 			if len(events) != 1 {
 				t.Fatalf("events = %d, want 1: only the Up arrow after the drop", len(events))
 			}
-			if events[0].scroll != ScrollUp || events[0].osc != "" || events[0].dcs != "" {
+			if events[0].scroll != ScrollUp {
 				t.Fatalf("event after the drop = %+v, want ScrollUp", events[0])
 			}
 		})
@@ -856,7 +858,7 @@ func TestNextEventOSCBodyBounded(t *testing.T) {
 // stays an ESC byte event and ESC r stays the Alt+R chord.
 func TestNextEventOSCKeepsEscBehaviour(t *testing.T) {
 	bare := collectEvents(t, "\x1b")
-	if len(bare) != 1 || bare[0].b != keyEsc || bare[0].osc != "" || bare[0].dcs != "" {
+	if len(bare) != 1 || bare[0].b != keyEsc {
 		t.Fatalf("bare Esc = %+v, want one ESC byte event", bare)
 	}
 	chord := collectEvents(t, "\x1br")
@@ -875,7 +877,7 @@ func TestNextEventAltChordIntroducersStayLegacy(t *testing.T) {
 		if len(events) != 3 {
 			t.Fatalf("%q = %d events (%+v), want 3: Escape and two text bytes", in, len(events), events)
 		}
-		if events[0].b != keyEsc || events[0].osc != "" || events[0].dcs != "" {
+		if events[0].b != keyEsc {
 			t.Fatalf("%q first event = %+v, want the ESC byte", in, events[0])
 		}
 		if events[1].b != in[1] || events[2].b != 'x' {
@@ -891,10 +893,9 @@ func TestNextEventAltChordIntroducersStayLegacy(t *testing.T) {
 	}
 }
 
-// TestReadKeysOSCSplitWrite asserts a reply cut at a write boundary is still
-// one event with no loss: the terminal delivers the terminator in a second
-// write, the reader blocks on it, and the reply plus the following key arrive
-// as exactly two events.
+// TestReadKeysOSCSplitWrite asserts a reply cut at a write boundary is drained
+// cleanly without leaking bytes: the terminal delivers the terminator in a
+// second write, the reader blocks on it, and only the following key arrives.
 func TestReadKeysOSCSplitWrite(t *testing.T) {
 	pr, pw := io.Pipe()
 	done := make(chan struct{})
@@ -911,15 +912,11 @@ func TestReadKeysOSCSplitWrite(t *testing.T) {
 	}()
 
 	first, ok := <-keys
-	if !ok || first.osc != "11;rgb:1c1c/1c1c/1c1c" {
-		t.Fatalf("split reply = %+v (ok %v), want the whole OSC body", first, ok)
+	if !ok || first != (keyEvent{b: 'q'}) {
+		t.Fatalf("event after the split reply = %+v (ok %v), want 'q'", first, ok)
 	}
-	if first.b != 0 || first.r != 0 {
-		t.Fatalf("split reply leaked as a key: %+v", first)
-	}
-	second, ok := <-keys
-	if !ok || second.b != 'q' {
-		t.Fatalf("key after the split reply = %+v (ok %v), want 'q'", second, ok)
+	if extra, ok := <-keys; ok {
+		t.Fatalf("unexpected trailing event after 'q': %+v", extra)
 	}
 }
 

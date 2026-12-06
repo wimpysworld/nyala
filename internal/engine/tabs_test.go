@@ -141,7 +141,7 @@ func TestTabStopActiveStreamDrainsFramesAndResetsOverlay(t *testing.T) {
 	}
 
 	ts := &textSync{}
-	ts.store([]render.GlyphRun{{Text: "stale-tab-A"}}, nil, 0, 1)
+	ts.store([]render.GlyphRun{{Text: "stale-tab-A"}}, nil, 0)
 
 	var stops atomic.Int32
 	e := New("")

@@ -632,3 +632,65 @@ func TestGridDiffLinkFreeFrameByteFixture(t *testing.T) {
 		t.Fatalf("link-free frame = %q, want the pre-hyperlink bytes %q", got, want)
 	}
 }
+
+// linkGridCols and linkGridRows fix the geometry of every link-heavy grid,
+// and linkGridLinksPerRow and linkGridRunLen fix its link population.
+const (
+	linkGridCols        = 120
+	linkGridRows        = 40
+	linkGridLinksPerRow = 10
+	linkGridRunLen      = 6
+)
+
+// linkGrid builds the fixed-geometry full-motion grid, shifted by phase, where
+// every row carries linkGridLinksPerRow short hyperlink runs of linkGridRunLen
+// cells. Each run gets a distinct Hyperlink pointer, matching the compose
+// path, which rebuilds pointers every frame.
+func linkGrid(phase int) Grid {
+	cols, rows := linkGridCols, linkGridRows
+	linksPerRow, runLen := linkGridLinksPerRow, linkGridRunLen
+	g := motionGrid(cols, rows, phase)
+	stride := cols / linksPerRow
+	for row := range rows {
+		for l := range linksPerRow {
+			link := &Hyperlink{ID: "r", URI: "https://example.org/a"}
+			start := l * stride
+			for col := start; col < start+runLen && col < cols; col++ {
+				g.Cells[row*cols+col].Link = link
+			}
+		}
+	}
+	return g
+}
+
+// TestPartialRepaintEmitsOpensOnlyForRewrittenCells paints a link-heavy grid,
+// then re-emits a frame where only one row changed. The diff must open only
+// the links inside the rewritten row, not the full link population.
+func TestPartialRepaintEmitsOpensOnlyForRewrittenCells(t *testing.T) {
+	const cols, rows = linkGridCols, linkGridRows
+	const linksPerRow = linkGridLinksPerRow
+	fg, bg := SGRFunc(AppendTrueColorFG), SGRFunc(AppendTrueColorBG)
+
+	first := linkGrid(0)
+	second := linkGrid(0)
+	const changedRow = 17
+	for col := range cols {
+		second.Cells[changedRow*cols+col].FG = color.RGBA{R: 1, G: 2, B: 3, A: 0xff}
+	}
+
+	var d GridDiff
+	if err := d.Emit(io.Discard, first, fg, bg); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := d.Emit(&out, second, fg, bg); err != nil {
+		t.Fatal(err)
+	}
+
+	opens := bytes.Count(out.Bytes(), []byte("\x1b]8;id="))
+	total := rows * linksPerRow
+	if opens != linksPerRow {
+		t.Fatalf("second frame emitted %d opens, want %d (one per link in the rewritten row, of %d links on the page)",
+			opens, linksPerRow, total)
+	}
+}

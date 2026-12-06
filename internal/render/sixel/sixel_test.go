@@ -9,16 +9,13 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
-	"image/png"
 	"io"
-	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
 	gosixel "github.com/mattn/go-sixel"
-	xdraw "golang.org/x/image/draw"
 
 	"github.com/wimpysworld/nyala/internal/render"
 )
@@ -975,97 +972,6 @@ func bandTestPayload(img *image.Paletted, bands []byte) []byte {
 	}
 	payload = append(payload, bands...)
 	return append(payload, 0x1b, 0x5c)
-}
-
-func BenchmarkOpaqueEncoderComparison(b *testing.B) {
-	file, err := os.Open("../../../testdata/linuxmatters.png")
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer file.Close()
-	src, err := png.Decode(file)
-	if err != nil {
-		b.Fatal(err)
-	}
-	img := image.NewRGBA(image.Rect(0, 0, 2560, 1600))
-	xdraw.CatmullRom.Scale(img, img.Bounds(), src, src.Bounds(), draw.Src, nil)
-	assertOpaque(b, img)
-
-	var baseline, candidate bytes.Buffer
-	upstream := gosixel.NewEncoder(&baseline)
-	upstream.Colors = 256
-	if err := upstream.Encode(img); err != nil {
-		b.Fatal(err)
-	}
-	if err := newOpaqueEncoder(&candidate).encode(img); err != nil {
-		b.Fatal(err)
-	}
-	baselineBytes := baseline.Len()
-	candidateBytes := candidate.Len()
-
-	b.Run("upstream-alpha", func(b *testing.B) {
-		encoder := gosixel.NewEncoder(io.Discard)
-		encoder.Colors = 256
-		if err := encoder.Encode(img); err != nil {
-			b.Fatal(err)
-		}
-		b.ReportAllocs()
-		b.ReportMetric(float64(baselineBytes), "payload-B")
-		b.ResetTimer()
-		for range b.N {
-			if err := encoder.Encode(img); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
-	b.Run("nyala-opaque", func(b *testing.B) {
-		encoder := newOpaqueEncoder(io.Discard)
-		if err := encoder.encode(img); err != nil {
-			b.Fatal(err)
-		}
-		b.ReportAllocs()
-		b.ReportMetric(float64(candidateBytes), "payload-B")
-		b.ResetTimer()
-		for range b.N {
-			if err := encoder.encode(img); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
-}
-
-func BenchmarkOpaqueEncoderNRGBA(b *testing.B) {
-	for _, test := range []struct {
-		name string
-		high bool
-	}{
-		{name: "low-colour"},
-		{name: "high-colour", high: true},
-	} {
-		b.Run(test.name, func(b *testing.B) {
-			img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
-			for y := range 64 {
-				for x := range 64 {
-					colour := color.NRGBA{R: uint8((x % 2) * 255), G: uint8((y % 2) * 255), A: 0xff} //nolint:gosec // Modulo bounds both channels.
-					if test.high {
-						colour = color.NRGBA{R: uint8(x * 4), G: uint8(y * 4), B: uint8(x*17 + y*29), A: 0xff} //nolint:gosec // Wrapping creates more than 255 colours.
-					}
-					img.SetNRGBA(x, y, colour)
-				}
-			}
-			encoder := newOpaqueEncoder(io.Discard)
-			if err := encoder.encode(img); err != nil {
-				b.Fatal(err)
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
-				if err := encoder.encode(img); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
 }
 
 func assertOpaque(tb testing.TB, img image.Image) {

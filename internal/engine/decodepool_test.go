@@ -900,38 +900,3 @@ func TestHandleScreencastFrameLiveAcksAndEnqueues(t *testing.T) {
 		t.Fatal("live arm did not enqueue the raw frame")
 	}
 }
-
-// BenchmarkDecodePoolThroughput shows decode throughput scales with the worker count:
-// N frames whose decode each costs a fixed wall time complete in about one frame's
-// wall time on N workers, not N frames' worth. It is the design confirmation; the real
-// fps lift is verified by the owner on hardware (just fps backend=block, aquarium).
-// Run it with, for example: go test -run x -bench DecodePoolThroughput ./internal/engine/
-func BenchmarkDecodePoolThroughput(b *testing.B) {
-	const perDecode = 5 * time.Millisecond
-	for _, workers := range []int{1, 2, 3, 4} {
-		b.Run("workers="+itoa(workers), func(b *testing.B) {
-			e := &ChromiumEngine{backend: backendBlock, decode: seqDecode(func(int) time.Duration { return perDecode })}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			rawQ := newRawFrameQueue(b.N + workers + 1)
-			decoded := make(chan decodedFrame, b.N+workers)
-			for range workers {
-				go e.runDecodeWorker(ctx, rawQ, decoded)
-			}
-			var done int64
-			b.ResetTimer()
-			go func() {
-				for i := 1; i <= b.N; i++ {
-					rawQ.put(seqRawFrame{seq: uint64(i), data: itoa(i)})
-				}
-			}()
-			for range b.N {
-				<-decoded
-				atomic.AddInt64(&done, 1)
-			}
-			b.StopTimer()
-			// ns/op falls toward perDecode/workers as workers rise: the pool clears the
-			// backlog in parallel rather than serially.
-		})
-	}
-}
