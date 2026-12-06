@@ -99,9 +99,9 @@ func TestClearCursorCtx(t *testing.T) {
 		t.Errorf("cursorCtxID after stale clear = %d, want 9", got)
 	}
 
-	tabA := newTabEntry(nil, "A", "", nil, false, "")
+	tabA := newTabEntry(t.Context(), "A", "", nil, false, "")
 	tabA.cursorCtxID = 5
-	tabB := newTabEntry(nil, "B", "", nil, false, "")
+	tabB := newTabEntry(t.Context(), "B", "", nil, false, "")
 	tabB.cursorCtxID = 5
 	e.mu.Lock()
 	e.tabs = []*tabEntry{tabA, tabB}
