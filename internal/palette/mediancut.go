@@ -36,6 +36,14 @@ type medianCutScratch struct {
 	bins []histBin
 }
 
+// Quantise builds an adaptive palette of at most maxColours entries from
+// sample using RGB555 histogram median-cut quantisation, replacing any prior
+// elements in dst.
+func Quantise(dst color.Palette, sample *image.RGBA, maxColours int) color.Palette {
+	var s medianCutScratch
+	return s.quantise(dst, sample, maxColours)
+}
+
 // quantise builds an adaptive palette of at most maxColours entries from
 // sample by partitioning occupied RGB555 histogram bins along their widest
 // channel at the pixel-count median, prioritising the widest remaining box
