@@ -97,8 +97,9 @@ Never set `FENCE_SANDBOX` by hand.
   RGBA over POSIX shared memory (on Linux through persistent `mmap`
   double-buffer slots pre-allocated with `fallocate`, exposed via `link`, and
   reused only after a terminal `OK` reply calls `SHMWriter.Ack`). iTerm2 passes
-  CDP JPEG q90 (default) or lossless PNG (`--iterm2-format`) verbatim inside
-  `OSC 1337 File=`. Diagnostics capture stays lossless PNG.
+  CDP JPEG q90 verbatim inside `OSC 1337 File=` with a post-write settle gate
+  (`34 ms`) so iTerm2's Metal renderer clears each image before the next frame
+  overwrites it. Diagnostics capture stays lossless PNG.
 - Direct-terminal Sixel runs write-pressure motion adaptation (`1.0x` through
   `2.0x`, full 256 colours, zero byte caps, sharp `1.0x` settle on idle)
   through `internal/viewer/sixelbudget.go`. Keep the full 256-colour adaptive

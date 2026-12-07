@@ -58,9 +58,8 @@ func (b Backend) String() string {
 
 // CaptureFormat returns the default browser screencast encoding for the
 // backend. Block and Sixel decode every frame, so they capture JPEG; iTerm2
-// captures JPEG by default (its PNG fallback overrides to PNG at the engine
-// seam); Kitty captures PNG for its direct pass-through (its shm transport
-// overrides to JPEG at the engine seam).
+// streams JPEG q90 verbatim; Kitty captures PNG for its direct pass-through
+// (its shm transport overrides to JPEG at the engine seam).
 func (b Backend) CaptureFormat() CaptureFormat {
 	switch b {
 	case BackendKitty:

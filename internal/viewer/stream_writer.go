@@ -30,6 +30,7 @@ type writeItem struct {
 	timed          bool
 	tmuxSixel      bool
 	directSixel    bool
+	iterm2         bool
 	kittySHM       bool
 	tmuxKitty      tmuxKittyWrite
 	pressureSample bool
@@ -61,6 +62,7 @@ type freeItem struct {
 	timed          bool
 	tmuxSixel      bool
 	directSixel    bool
+	iterm2         bool
 	pressureSample bool
 	pressureGen    uint64
 }
@@ -143,7 +145,7 @@ func (w *streamWriter) run() {
 			}
 		}
 		if item.buf != nil {
-			w.free <- freeItem{buf: item.buf, encodeMS: item.encodeMS, writeMS: writeMS, writeDur: writeDur, timed: item.timed, tmuxSixel: item.tmuxSixel, directSixel: item.directSixel, pressureSample: item.pressureSample, pressureGen: item.pressureGen}
+			w.free <- freeItem{buf: item.buf, encodeMS: item.encodeMS, writeMS: writeMS, writeDur: writeDur, timed: item.timed, tmuxSixel: item.tmuxSixel, directSixel: item.directSixel, iterm2: item.iterm2, pressureSample: item.pressureSample, pressureGen: item.pressureGen}
 		}
 	}
 }

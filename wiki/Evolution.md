@@ -337,8 +337,9 @@ direct-terminal allow-list (`iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`,
 `vscode`, `LC_TERMINAL` containing `iTerm2`, or `KONSOLE_VERSION`), never under
 multiplexers. `LiveEncoder.EncodeDirect` validates strict standard base64 and
 container magic/trailer bytes in bounded chunks with `emmansun/base64`, then
-wraps Chromium's JPEG q90 (default) or lossless PNG (`--iterm2-format`)
-verbatim without decoding or re-encoding pixels. An independent `iterm2interop`
+wraps Chromium's JPEG q90 verbatim without decoding or re-encoding pixels,
+behind a 34 ms post-write settle gate so iTerm2's Metal renderer finishes each
+frame before the next overwrite frees it. An independent `iterm2interop`
 decoder gates the protocol in `just diagnostics`.
 
 ## Kitty

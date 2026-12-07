@@ -364,18 +364,17 @@ func TestBackendCycleLeavesSessionSummaryClean(t *testing.T) {
 }
 
 // TestITerm2DirectPassthroughAndDrops checks the live decode pool for
-// BackendITerm2: valid JPEG (default, unaffected by a stale kittyDecode flag)
-// or PNG (when SetITerm2CaptureFormat(CapturePNG) is active) passes straight into
-// Frame.EncodedPNG with Frame.Img == nil and zero pixel-decoder calls, a stale
-// opposite-format frame drops silently with DecodeDrops == 0, and a corrupt
-// payload counts a decode drop without invoking a pixel decoder or emitting a
-// frame.
+// BackendITerm2: valid JPEG (unaffected by a stale kittyDecode flag) passes
+// straight into Frame.EncodedPNG with Frame.Img == nil and zero pixel-decoder
+// calls, a stale PNG frame from a prior direct Kitty session drops silently
+// with DecodeDrops == 0, and a corrupt payload counts a decode drop without
+// invoking a pixel decoder or emitting a frame.
 func TestITerm2DirectPassthroughAndDrops(t *testing.T) {
 	t.Parallel()
 	jpegData := encodeBase64JPEG(t)
 	pngData := pngPayload(t)
 
-	t.Run("default jpeg passthrough and stale png drop", func(t *testing.T) {
+	t.Run("jpeg passthrough and stale png drop", func(t *testing.T) {
 		t.Parallel()
 		var decodeCalls atomic.Uint64
 		ingest := &ingestCounter{on: true, window: ingestWindow}
@@ -411,44 +410,6 @@ func TestITerm2DirectPassthroughAndDrops(t *testing.T) {
 		stats := ingest.summary()
 		if stats.DecodeDrops != 0 || stats.DecodeLatestError != "" {
 			t.Fatalf("stats after stale PNG = drops %d latest_error %q, want 0 and empty",
-				stats.DecodeDrops, stats.DecodeLatestError)
-		}
-	})
-
-	t.Run("png fallback passthrough and stale jpeg drop", func(t *testing.T) {
-		t.Parallel()
-		var decodeCalls atomic.Uint64
-		ingest := &ingestCounter{on: true, window: ingestWindow}
-		e := &ChromiumEngine{
-			backend:     backendITerm2,
-			kittyDecode: true,
-			ingest:      ingest,
-			decode: func(string) (*image.RGBA, error) {
-				decodeCalls.Add(1)
-				return seqImage(1), nil
-			},
-		}
-		e.SetITerm2CaptureFormat(render.CapturePNG)
-		rawQ, frames, stop := drivePool(t, e, 1)
-		defer stop()
-
-		// Stale JPEG from a prior JPEG backend drops silently.
-		rawQ.put(seqRawFrame{seq: 1, data: jpegData})
-		rawQ.put(seqRawFrame{seq: 2, data: pngData})
-
-		got := recvFrame(t, frames)
-		if got.EncodedPNG != pngData {
-			t.Fatal("iTerm2 direct PNG payload differs from input")
-		}
-		if got.Img != nil || got.Release != nil {
-			t.Fatalf("iTerm2 direct PNG frame decoded pixels (%T) or attached Release", got.Img)
-		}
-		if decodeCalls.Load() != 0 {
-			t.Fatalf("pixel decoder calls = %d, want 0", decodeCalls.Load())
-		}
-		stats := ingest.summary()
-		if stats.DecodeDrops != 0 || stats.DecodeLatestError != "" {
-			t.Fatalf("stats after stale JPEG = drops %d latest_error %q, want 0 and empty",
 				stats.DecodeDrops, stats.DecodeLatestError)
 		}
 	})

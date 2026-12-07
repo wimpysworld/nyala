@@ -25,7 +25,6 @@ Mouse input works on the page. The wheel scrolls at the pointer, clicks reach th
 | `--target <id>` | off | Attach to an existing live `page` target ID in the shared persistent profile instead of opening a URL. Accepts 1 to 128 ASCII letters, digits, hyphens, or underscores. Requires no `<url>` and excludes `<url>`, `--private`, `--ssh`, `--remote-debugging-url`, and `nyala targets`. |
 | `--mux-tabs` | off | Hand off non-popup new tabs and detached tabs (<kbd>Alt</kbd>+<kbd>D</kbd>) to the host terminal multiplexer (Herdr, tmux, or Zellij) on a shared persistent profile using bare CLI commands with no multiplexer plugins, falling back to in-Nyala tabs when unavailable. `NYALA_MUX_TABS` sets the same flag. Ignored by `nyala targets`. |
 | `--backend` | `auto` | Renderer backend: `auto`, `block`, `kitty`, `iterm2`, or `sixel`. `auto` picks the terminal's best supported backend. A named backend sets the starting renderer and fails fast if the terminal cannot run it. |
-| `--iterm2-format` | `jpeg` | iTerm2 image format: `jpeg` (quality 90) or `png` (lossless). |
 | `--blocks` | `auto` | Block glyph mode: `auto`, `sextant` (2x3), or `quadrant` (2x2). `auto` picks sextant on terminals known to self-draw it, read from a static allow-list of environment variables, and quadrant elsewhere. |
 | `--color` | `auto` | Block colour mode: `auto`, `truecolor`, `256`, or `grey`. See [Block and Colour Modes](Block-and-Colour-Modes). |
 | `--disable-frame-rate-limit` | off | Disable Chromium's browser frame-rate limit for benchmark testing. Does not control terminal or display synchronisation. |
@@ -148,7 +147,7 @@ Supported multiplexers and commands (each bounded by a 5-second timeout):
 | tmux | `TMUX` | `tmux new-window -- <nyala> --target <id> [flags...]` |
 | Zellij | `ZELLIJ` | `zellij action new-tab --close-on-exit -- <nyala> --target <id> [flags...]` |
 
-Nyala spawns the child process attached to the existing live Chromium target with `--target <id>`, forwarding any explicit non-default flags: `--profile`, `--browser`, `--backend`, `--blocks`, `--color`, `--kitty-transport`, `--iterm2-format`, and `--mux-tabs`.
+Nyala spawns the child process attached to the existing live Chromium target with `--target <id>`, forwarding any explicit non-default flags: `--profile`, `--browser`, `--backend`, `--blocks`, `--color`, `--kitty-transport`, and `--mux-tabs`.
 
 When more than one tab is open in Nyala, press <kbd>Alt</kbd>+<kbd>D</kbd> or choose `Detach Tab` in the `☰` menu to move the active tab into a new multiplexer tab or window without closing its Chromium page. The original Nyala instance switches to a surviving tab.
 

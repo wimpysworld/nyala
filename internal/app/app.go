@@ -94,11 +94,6 @@ type CLI struct {
 	// forces the in-band PNG path, and shm forces the shared-memory fast path.
 	KittyTransport string `help:"Kitty graphics transport: auto, direct, or shm." name:"kitty-transport" default:"auto" enum:"auto,direct,shm"`
 
-	// ITerm2Format selects the browser screencast format for the iTerm2
-	// backend: jpeg streams JPEG q90 passthrough, and png streams lossless PNG
-	// passthrough.
-	ITerm2Format string `help:"iTerm2 image format: jpeg or png." name:"iterm2-format" default:"jpeg" enum:"jpeg,png"`
-
 	// Targets lists live CDP endpoints for the resolved persistent profile.
 	Targets TargetsCmd `cmd:"" help:"List live CDP targets for the resolved profile."`
 
@@ -260,7 +255,7 @@ func Run(cli CLI, version string, tty *os.File) error {
 	}
 	chromium.SetDisableFrameRateLimit(cli.DisableFrameRateLimit)
 	eng := engineAdapter{ChromiumEngine: chromium, onClose: onClose, muxHandoff: muxHandoff}
-	return viewer.Stream(eng, targetURL, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, cli.ITerm2Format, version, fatal)
+	return viewer.Stream(eng, targetURL, tty, string(cli.Color), cli.Backend, cli.Blocks, cli.KittyTransport, version, fatal)
 }
 
 // propagatedMuxFlags builds the explicit, non-default CLI flags forwarded to
@@ -284,9 +279,6 @@ func propagatedMuxFlags(cli CLI) []string {
 	}
 	if cli.KittyTransport != "" && cli.KittyTransport != "auto" {
 		flags = append(flags, "--kitty-transport", cli.KittyTransport)
-	}
-	if cli.ITerm2Format != "" && cli.ITerm2Format != "jpeg" {
-		flags = append(flags, "--iterm2-format", cli.ITerm2Format)
 	}
 	if cli.MuxTabs {
 		flags = append(flags, "--mux-tabs")

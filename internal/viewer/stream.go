@@ -192,16 +192,6 @@ func handleFatalSignal(sig os.Signal, restore func(), closeEngine func() error, 
 	exit(signalExitStatus(sig))
 }
 
-// parseITerm2Format maps the --iterm2-format flag value to the browser
-// screencast capture format. "png" selects lossless PNG passthrough; any other
-// value defaults to JPEG q90.
-func parseITerm2Format(flag string) render.CaptureFormat {
-	if flag == "png" {
-		return render.CapturePNG
-	}
-	return render.CaptureJPEG
-}
-
 // Stream runs the interactive viewer on tty, drawing the live frames eng pushes,
 // until the user quits. It puts the terminal into raw mode, detects which
 // backends the terminal supports, hands the resolved backend and cell px to the
@@ -223,14 +213,12 @@ func parseITerm2Format(flag string) render.CaptureFormat {
 // and quadrant forces quadrant.
 // kittyTransport is the --kitty-transport intent (auto, direct, or shm).
 // configureBackends resolves it against the probe result and the allow and
-// deny lists. iterm2Format is the --iterm2-format intent (jpeg or png), which
-// sets the browser screencast format for BackendITerm2. version is the Nyala
-// build version (main.version, ldflags-set) the bar's About mode shows. fatal
-// is an optional signal channel registered by NotifyFatalSignals; passing nil
-// registers a fresh channel on entry. Callers that pass a non-nil channel
-// should still defer signal.Stop(fatal) so early errors before the watcher
-// starts do not leave the channel registered.
-func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, iterm2Format, version string, fatal chan os.Signal) error {
+// deny lists. version is the Nyala build version (main.version, ldflags-set)
+// the bar's About mode shows. fatal is an optional signal channel registered
+// by NotifyFatalSignals; passing nil registers a fresh channel on entry.
+// Callers that pass a non-nil channel should still defer signal.Stop(fatal) so
+// early errors before the watcher starts do not leave the channel registered.
+func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kittyTransport, version string, fatal chan os.Signal) error {
 	if fatal == nil {
 		fatal = NotifyFatalSignals()
 		defer signal.Stop(fatal)
@@ -328,9 +316,6 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	_, forced := forcedBackend(mode)
 	applyForcedBackend(st, mode)
 	defer st.closeKittySHM()
-	if setter, ok := eng.(iterm2FormatSetter); ok {
-		setter.SetITerm2CaptureFormat(parseITerm2Format(iterm2Format))
-	}
 	if err := captureConfigFor(st).apply(eng); err != nil {
 		return err
 	}
@@ -623,6 +608,15 @@ type streamSession struct {
 	// frame under 30 fps write-pressure adaptation, so the writer returns its
 	// write duration and handoff stamps the direct settle timer. Producer only.
 	assembledDirectSixel bool
+	// assembledITerm2 marks the assembled frame as an iTerm2 OSC 1337 frame so
+	// handoff arms the single-in-flight post-write settle gate. Producer only.
+	assembledITerm2 bool
+	// iterm2InFlight is true while one iTerm2 frame write is in flight on the
+	// writer goroutine. Producer only.
+	iterm2InFlight bool
+	// iterm2NextEmit is the earliest instant the next iTerm2 frame may start
+	// after the previous iTerm2 write completes. Producer only.
+	iterm2NextEmit time.Time
 	// assembledTmuxKitty records a Kitty paint for the writer to commit.
 	assembledTmuxKitty tmuxKittyWrite
 	// lastTmuxSixel is the instant of the last tmux Sixel frame handoff; the
@@ -1016,7 +1010,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 		// time bounds the in-flight buffers to two. The kitty-shm ack gate holds
 		// the encode back while one shm transmit is unacknowledged, so at most
 		// one shm frame is in flight and pty latency cannot build.
-		if s.assembled == nil && havePending && len(avail) > 0 && !s.kittySHMGated() && !s.tmuxSixelGated() {
+		if s.assembled == nil && havePending && len(avail) > 0 && !s.kittySHMGated() && !s.tmuxSixelGated() && !s.iterm2Gated() {
 			buf := avail[len(avail)-1]
 			avail = avail[:len(avail)-1]
 			// Transfer ownership before assembly. renderStreamFrame releases the
@@ -1050,6 +1044,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			item = writeItem{
 				buf: s.assembled, encodeMS: s.assembledEncodeMS, timed: s.assembledTimed,
 				tmuxSixel: s.assembledTmuxSixel, directSixel: s.assembledDirectSixel,
+				iterm2:         s.assembledITerm2,
 				kittySHM:       s.assembledSHM.id != 0,
 				tmuxKitty:      s.assembledTmuxKitty,
 				pressureSample: s.assembledPressureSample, pressureGen: s.assembledPressureGen,
@@ -1057,9 +1052,9 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 		}
 
 		// While a pacing gate alone holds back a pending frame, wake at the
-		// gate deadline so a lost acknowledgement (kitty shm) or an elapsed
-		// emit interval (tmux Sixel) releases the frame without needing
-		// another event. A nil channel never fires.
+		// gate deadline so a lost acknowledgement (kitty shm), an elapsed
+		// emit interval (tmux Sixel), or an iTerm2 post-write settle window
+		// releases the frame without needing another event. A nil channel never fires.
 		var gateC <-chan time.Time
 		if s.assembled == nil && havePending && len(avail) > 0 {
 			switch {
@@ -1067,6 +1062,8 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 				gateC = time.After(time.Until(s.kittyShmDeadline))
 			case s.tmuxSixelGated():
 				gateC = time.After(s.tmuxSixelInterval() - time.Since(s.lastTmuxSixel))
+			case s.iterm2Gated() && !s.iterm2InFlight:
+				gateC = time.After(time.Until(s.iterm2NextEmit))
 			}
 		}
 
@@ -1104,6 +1101,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			s.markKittySHMHandoff()
 			s.markTmuxSixelHandoff()
 			s.markDirectSixelHandoff()
+			s.markITerm2Handoff()
 		case <-gateC:
 			// The deadline passed; the next kittySHMGated call clears the gate.
 		case <-settleC:
@@ -1126,6 +1124,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			s.assembledTimed = false
 			s.assembledTmuxSixel = s.st.mux == muxTmux
 			s.assembledDirectSixel = false
+			s.assembledITerm2 = false
 			s.assembledTmuxKitty = 0
 		case <-winch:
 			if err := s.resize(); err != nil {
@@ -1209,6 +1208,9 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 				s.recordTmuxSixelWrite(fi.writeDur)
 			} else if fi.directSixel {
 				s.recordDirectSixelWrite(fi.writeDur)
+			}
+			if fi.iterm2 {
+				s.recordITerm2WriteDone()
 			}
 			s.observeWritePressure(fi)
 			avail = append(avail, fi.buf)
@@ -1548,6 +1550,43 @@ func (s *streamSession) markTmuxSixelHandoff() {
 	s.lastTmuxSixel = time.Now()
 }
 
+// iterm2SettleInterval is the minimum quiet window after an iTerm2 OSC 1337
+// frame write completes before the next frame is sent. Every inline image
+// allocates a fresh iTermImageMark whose dealloc calls ReleaseImage(code)
+// immediately when the next frame overwrites the viewport; two 60 Hz display
+// ticks (34 ms) let Metal finish reading the previous frame's iTermImageInfo
+// before it is freed, avoiding iTerm2's brown missing-image placeholder.
+const iterm2SettleInterval = 34 * time.Millisecond
+
+// iterm2Gated reports whether the iTerm2 post-write settle gate holds the next
+// frame back. Producer goroutine only.
+func (s *streamSession) iterm2Gated() bool {
+	if s.st.Backend != BackendITerm2 {
+		return false
+	}
+	if s.iterm2InFlight {
+		return true
+	}
+	return !s.iterm2NextEmit.IsZero() && time.Now().Before(s.iterm2NextEmit)
+}
+
+// markITerm2Handoff arms the in-flight guard when an iTerm2 frame is handed to
+// the writer so no second iTerm2 frame queues behind it. Producer goroutine only.
+func (s *streamSession) markITerm2Handoff() {
+	if !s.assembledITerm2 {
+		return
+	}
+	s.assembledITerm2 = false
+	s.iterm2InFlight = true
+}
+
+// recordITerm2WriteDone clears the in-flight guard when the writer finishes an
+// iTerm2 frame and opens the post-write settle window. Producer goroutine only.
+func (s *streamSession) recordITerm2WriteDone() {
+	s.iterm2InFlight = false
+	s.iterm2NextEmit = time.Now().Add(iterm2SettleInterval)
+}
+
 // tmuxSixelSettleIntervals is how many effective pacing intervals the tmux
 // Sixel stream must stay idle after the last handoff before the blurred last
 // frame is re-emitted at full quality: two, so the settle can never race the
@@ -1884,6 +1923,7 @@ func (s *streamSession) assemble(buf *bytes.Buffer, frame render.Frame) (encodeM
 	s.markKittySHMAssembled(s.st.takeKittySHMID())
 	s.assembledTmuxSixel = nonScrollingSixel && s.st.mux == muxTmux
 	s.assembledDirectSixel = nonScrollingSixel && s.st.mux == muxNone && s.st.sixelBudget.directAdaptive && s.st.sixelBudget.limit == 0
+	s.assembledITerm2 = s.st.Backend == BackendITerm2 && frame.EncodedPNG != ""
 	s.assembledTmuxKitty = 0
 	if s.st.kittyTmux && s.st.kittyID != previousKittyID {
 		s.assembledTmuxKitty = tmuxKittyPaint
@@ -1921,6 +1961,7 @@ func (s *streamSession) flushAssembled() {
 	s.writer.send(writeItem{
 		buf: s.assembled, encodeMS: s.assembledEncodeMS, timed: s.assembledTimed,
 		tmuxSixel: s.assembledTmuxSixel, directSixel: s.assembledDirectSixel,
+		iterm2:         s.assembledITerm2,
 		kittySHM:       s.assembledSHM.id != 0,
 		tmuxKitty:      s.assembledTmuxKitty,
 		pressureSample: s.assembledPressureSample, pressureGen: s.assembledPressureGen,
@@ -1930,6 +1971,7 @@ func (s *streamSession) flushAssembled() {
 	s.markKittySHMHandoff()
 	s.markTmuxSixelHandoff()
 	s.markDirectSixelHandoff()
+	s.markITerm2Handoff()
 }
 
 // emitControl routes a one-off terminal write (a resize clear, a kitty reset, or a
@@ -3025,15 +3067,6 @@ type ingestReporter interface {
 type webGLReporter interface {
 	// WebGL returns the cached WebGL probe snapshot for the session.
 	WebGL() render.WebGLState
-}
-
-// iterm2FormatSetter is the optional engine capability the viewer configures at
-// startup to select the iTerm2 screencast encoding (JPEG q90 default or PNG
-// fallback). ChromiumEngine implements it; fakes that do not leave the engine
-// default untouched. The viewer type-asserts the Engine against it, so the
-// Engine seam and all fakes stay unchanged.
-type iterm2FormatSetter interface {
-	SetITerm2CaptureFormat(format render.CaptureFormat)
 }
 
 // tabController is the optional engine capability the viewer reads and drives
