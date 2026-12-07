@@ -79,9 +79,18 @@ func openPersistentSHMSlot(size int) (*persistentSHMSlot, error) {
 		if err != nil {
 			return nil, fmt.Errorf("kitty: create persistent shm slot %s: %w", name, err)
 		}
-		if err := unix.Ftruncate(fd, int64(size)); err != nil {
-			err = fmt.Errorf("kitty: size persistent shm slot %s: %w", name, err)
-			return nil, errors.Join(err, closeFD(fd, name), unlinkSHM(name))
+		// Pre-allocate backing tmpfs blocks with fallocate so /dev/shm
+		// exhaustion surfaces as a recoverable ENOSPC error here rather than
+		// raising SIGBUS during a later copy into the mapping. Fall back to
+		// ftruncate only when the filesystem reports fallocate unsupported.
+		if err := unix.Fallocate(fd, 0, 0, int64(size)); err != nil {
+			if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOSYS) {
+				err = unix.Ftruncate(fd, int64(size))
+			}
+			if err != nil {
+				err = fmt.Errorf("kitty: size persistent shm slot %s: %w", name, err)
+				return nil, errors.Join(err, closeFD(fd, name), unlinkSHM(name))
+			}
 		}
 		data, err := unix.Mmap(fd, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 		if err != nil {
@@ -172,11 +181,24 @@ func (w *SHMWriter) writePersistent(id int, data []byte) (name string, ok bool, 
 			continue
 		}
 		if lerr != nil {
-			// Hard-linking in /dev/shm is unavailable (for example under a
-			// restrictive seccomp profile). Tear down persistent slots and let
-			// Write fall back to per-frame writeSHMObject.
-			w.linkDisabled = true
-			_ = w.closeSlots()
+			if isHardLinkUnsupported(lerr) {
+				// Hard-linking in /dev/shm is permanently unavailable (for
+				// example under a restrictive seccomp profile). Tear down
+				// persistent slots and let Write fall back to writeSHMObject.
+				w.linkDisabled = true
+				if cerr := w.closeSlots(); cerr != nil {
+					return "", true, cerr
+				}
+				return "", false, nil
+			}
+			// Transient link error (such as ENOSPC or an externally removed
+			// anchor): drop this slot and fall back for this frame without
+			// disabling persistent slots permanently.
+			cerr := slot.close()
+			delete(w.slots, id)
+			if cerr != nil {
+				return "", true, errors.Join(fmt.Errorf("kitty: link shm object %s: %w", path, lerr), cerr)
+			}
 			return "", false, nil
 		}
 		cand := path[len(shmDir)-1:]
@@ -185,6 +207,15 @@ func (w *SHMWriter) writePersistent(id int, data []byte) (name string, ok bool, 
 		return cand, true, nil
 	}
 	return "", true, errors.New("kitty: no free shm object link name after 100 attempts")
+}
+
+func isHardLinkUnsupported(err error) bool {
+	return errors.Is(err, unix.EPERM) ||
+		errors.Is(err, unix.EACCES) ||
+		errors.Is(err, unix.EOPNOTSUPP) ||
+		errors.Is(err, unix.EXDEV) ||
+		errors.Is(err, unix.ENOSYS) ||
+		errors.Is(err, unix.EROFS)
 }
 
 func (w *SHMWriter) ackSlot(id int) {
