@@ -128,12 +128,12 @@ fps url="https://wimpys.world" *flags:
     NYALA_FPS_TIMING=1 just run "$url" "$@"
 
 # Run a fixed-duration live host-terminal benchmark with no PTY proxy and save
-# JSON and Markdown reports to testdata/benchmarks/. On Linux, specifying
-# backend=kitty, backend=block, or backend=sixel launches the matching host
-# terminals (kitty, ghostty, alacritty) sequentially across 1280x720, 1920x1200,
+# JSON and Markdown reports to testdata/benchmarks/. On Linux, backend=all runs
+# the full 24-run suite (kitty uncapped on kitty+ghostty, block uncapped on
+# kitty+ghostty+alacritty, sixel capped on alacritty) across 1280x720, 1920x1200,
 # 2560x1440, and 3440x1440 using Wayland app_ids (nyala.bench.rWxH) so MangoWM
-# window rules can float and size them cleanly. Pass terminals=current to run
-# directly in the active terminal (default on macOS/iTerm2).
+# window rules can float and size them cleanly. On macOS, backend=all runs the
+# active terminal's graphics backend plus block uncapped in the current window.
 [positional-arguments]
 bench-live workload="aquarium" *flags: build
     #!/usr/bin/env bash

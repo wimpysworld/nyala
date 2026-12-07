@@ -142,19 +142,25 @@ func run(args []string) error {
 
 	backendFlag := detectFlagValue(extraFlags, "--backend", "auto")
 	if !*childMode {
-		terminals := resolveTerminalMatrix(*terminalsSpec, backendFlag, runtime.GOOS)
-		if len(terminals) > 1 || (len(terminals) == 1 && terminals[0] != "current") {
-			return runMatrix(ctx, matrixOptions{
-				binPath:       *binPath,
-				workload:      *workload,
-				duration:      *duration,
-				warmupTimeout: *warmupTimeout,
-				outDir:        *outDir,
-				label:         *label,
-				terminals:     terminals,
-				resolutions:   resolutions,
-				extraFlags:    extraFlags,
-			})
+		opts := matrixOptions{
+			binPath:       *binPath,
+			workload:      *workload,
+			duration:      *duration,
+			warmupTimeout: *warmupTimeout,
+			outDir:        *outDir,
+			label:         *label,
+			backendFlag:   backendFlag,
+			terminalsSpec: *terminalsSpec,
+			resolutions:   resolutions,
+			extraFlags:    extraFlags,
+		}
+		if strings.EqualFold(backendFlag, "all") {
+			plan := buildAllPlan(runtime.GOOS, *terminalsSpec, resolutions, extraFlags, os.Environ())
+			return runMatrix(ctx, opts, plan)
+		}
+		plan := buildSingleBackendPlan(opts)
+		if len(plan) > 1 || (len(plan) == 1 && plan[0].Terminal != "current") {
+			return runMatrix(ctx, opts, plan)
 		}
 	}
 
@@ -174,48 +180,84 @@ func run(args []string) error {
 		workloadName = strings.TrimSpace(*workloadNameFlag)
 	}
 
-	tty, info, err := openAndProbeTTY(*childMode, expect)
+	_, err = executeDirectRun(ctx, directRunOptions{
+		binPath:        *binPath,
+		target:         target,
+		workloadName:   workloadName,
+		duration:       *duration,
+		warmupTimeout:  *warmupTimeout,
+		outDir:         *outDir,
+		label:          *label,
+		extraFlags:     extraFlags,
+		waitSettle:     *childMode,
+		expect:         expect,
+		expectSizeText: strings.TrimSpace(*expectSize),
+		resultJSONPath: *resultJSONPath,
+		quiet:          *childMode,
+	})
+	return reportErr(err)
+}
+
+type directRunOptions struct {
+	binPath        string
+	target         string
+	workloadName   string
+	duration       time.Duration
+	warmupTimeout  time.Duration
+	outDir         string
+	label          string
+	extraFlags     []string
+	waitSettle     bool
+	expect         resolution
+	expectSizeText string
+	resultJSONPath string
+	quiet          bool
+}
+
+func executeDirectRun(ctx context.Context, opts directRunOptions) (benchReport, error) {
+	tty, info, err := openAndProbeTTY(opts.waitSettle, opts.expect)
 	if err != nil {
-		return reportErr(err)
+		return benchReport{}, err
 	}
 	defer func() { _ = tty.Close() }()
 
-	if err := os.MkdirAll(*outDir, 0o750); err != nil {
-		return reportErr(fmt.Errorf("create output directory %s: %w", *outDir, err))
+	if err := os.MkdirAll(opts.outDir, 0o750); err != nil {
+		return benchReport{}, fmt.Errorf("create output directory %s: %w", opts.outDir, err)
 	}
 
-	rawLog, err := os.CreateTemp(*outDir, "raw-*.log")
+	rawLog, err := os.CreateTemp(opts.outDir, "raw-*.log")
 	if err != nil {
-		return reportErr(fmt.Errorf("create temporary log: %w", err))
+		return benchReport{}, fmt.Errorf("create temporary log: %w", err)
 	}
 	rawPath := rawLog.Name()
 	_ = rawLog.Close()
 	defer func() { _ = os.Remove(rawPath) }()
 
-	nyalaArgs := make([]string, 0, len(extraFlags)+2)
+	nyalaArgs := make([]string, 0, len(opts.extraFlags)+2)
 	nyalaArgs = append(nyalaArgs, "--private")
-	nyalaArgs = append(nyalaArgs, extraFlags...)
-	nyalaArgs = append(nyalaArgs, target)
+	nyalaArgs = append(nyalaArgs, opts.extraFlags...)
+	nyalaArgs = append(nyalaArgs, opts.target)
 
-	if err := runNyalaTimed(ctx, tty, *binPath, nyalaArgs, rawPath, *warmupTimeout, *duration); err != nil {
-		return reportErr(err)
+	if err := runNyalaTimed(ctx, tty, opts.binPath, nyalaArgs, rawPath, opts.warmupTimeout, opts.duration); err != nil {
+		return benchReport{}, err
 	}
 
 	//nolint:gosec // rawPath is created by os.CreateTemp inside outDir
 	rawBytes, err := os.ReadFile(rawPath)
 	if err != nil {
-		return reportErr(fmt.Errorf("read raw benchmark log: %w", err))
+		return benchReport{}, fmt.Errorf("read raw benchmark log: %w", err)
 	}
 	rawText := string(rawBytes)
 	fps, err := parseFPSLog(rawText)
 	if err != nil {
-		return reportErr(fmt.Errorf("%w\nraw stderr log:\n%s", err, rawText))
+		return benchReport{}, fmt.Errorf("%w\nraw stderr log:\n%s", err, rawText)
 	}
 
 	maxFactor := parseMaxSixelFactor(rawText)
 	commit, dirty := gitHeadInfo(ctx)
+	backendFlag := detectFlagValue(opts.extraFlags, "--backend", "auto")
 	capMode := "default (60 fps)"
-	if hasFlag(extraFlags, "--disable-frame-rate-limit") {
+	if hasFlag(opts.extraFlags, "--disable-frame-rate-limit") {
 		capMode = "uncapped"
 	}
 
@@ -228,16 +270,16 @@ func run(args []string) error {
 		Arch:               runtime.GOARCH,
 		CPU:                hostCPUModel(ctx),
 		GoVersion:          runtime.Version(),
-		BrowserVersion:     detectBrowserVersion(ctx, extraFlags),
-		Workload:           workloadName,
-		Target:             target,
+		BrowserVersion:     detectBrowserVersion(ctx, opts.extraFlags),
+		Workload:           opts.workloadName,
+		Target:             opts.target,
 		BackendFlag:        backendFlag,
 		CapMode:            capMode,
-		ExtraFlags:         extraFlags,
-		Label:              *label,
-		DurationRequested:  duration.String(),
-		RequestedSurface:   strings.TrimSpace(*expectSize),
-		GeometryWarning:    checkExpectedGeometry(info, expect),
+		ExtraFlags:         opts.extraFlags,
+		Label:              opts.label,
+		DurationRequested:  opts.duration.String(),
+		RequestedSurface:   opts.expectSizeText,
+		GeometryWarning:    checkExpectedGeometry(info, opts.expect),
 		Terminal:           info,
 		SixelMaxDownscale:  maxFactor,
 		SixelMotionAdapted: maxFactor > 1.0,
@@ -245,34 +287,34 @@ func run(args []string) error {
 	}
 	report.MarkdownSummaryRow = formatMarkdownRow(report)
 
-	stem := buildReportStem(now, info.Label, backendFlag, info.SurfaceW, info.SurfaceH, *label)
-	jsonPath := filepath.Join(*outDir, stem+".json")
-	mdPath := filepath.Join(*outDir, stem+".md")
+	stem := buildReportStem(now, info.Label, backendFlag, info.SurfaceW, info.SurfaceH, opts.label)
+	jsonPath := filepath.Join(opts.outDir, stem+".json")
+	mdPath := filepath.Join(opts.outDir, stem+".md")
 
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal report: %w", err)
+		return benchReport{}, fmt.Errorf("marshal report: %w", err)
 	}
 	encoded = append(encoded, '\n')
 	//nolint:gosec // output path is constructed from sanitised report stem inside outDir
 	if err := os.WriteFile(jsonPath, encoded, 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", jsonPath, err)
+		return benchReport{}, fmt.Errorf("write %s: %w", jsonPath, err)
 	}
 	//nolint:gosec // output path is constructed from sanitised report stem inside outDir
 	if err := os.WriteFile(mdPath, []byte(formatMarkdownReport(report)), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", mdPath, err)
+		return benchReport{}, fmt.Errorf("write %s: %w", mdPath, err)
 	}
-	if *resultJSONPath != "" {
+	if opts.resultJSONPath != "" {
 		//nolint:gosec // resultJSONPath is provided by the parent orchestrator inside outDir
-		if err := os.WriteFile(*resultJSONPath, encoded, 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", *resultJSONPath, err)
+		if err := os.WriteFile(opts.resultJSONPath, encoded, 0o644); err != nil {
+			return benchReport{}, fmt.Errorf("write %s: %w", opts.resultJSONPath, err)
 		}
 	}
 
-	if !*childMode {
+	if !opts.quiet {
 		fmt.Printf("\nbench-live report written:\n  JSON: %s\n  MD:   %s\n\n%s\n", jsonPath, mdPath, formatMarkdownReport(report))
 	}
-	return nil
+	return report, nil
 }
 
 func resolveWorkload(arg string) (target, name string, err error) {

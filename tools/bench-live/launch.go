@@ -274,6 +274,13 @@ func formatMangoRules(resolutions []resolution) string {
 	return b.String()
 }
 
+type matrixRun struct {
+	Terminal   string
+	Backend    string
+	Resolution resolution
+	ExtraFlags []string
+}
+
 type matrixOptions struct {
 	binPath       string
 	workload      string
@@ -281,12 +288,158 @@ type matrixOptions struct {
 	warmupTimeout time.Duration
 	outDir        string
 	label         string
-	terminals     []string
+	backendFlag   string
+	terminalsSpec string
 	resolutions   []resolution
 	extraFlags    []string
 }
 
-func runMatrix(ctx context.Context, opts matrixOptions) error {
+func stripFlag(args []string, name string) []string {
+	prefix := name + "="
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == name {
+			if name == "--backend" && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, prefix) {
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func filterTerminals(defaults []string, spec string) []string {
+	spec = strings.TrimSpace(spec)
+	if spec == "" || strings.EqualFold(spec, "auto") {
+		return defaults
+	}
+	allowed := map[string]bool{}
+	for part := range strings.SplitSeq(spec, ",") {
+		if t := strings.ToLower(strings.TrimSpace(part)); t != "" {
+			allowed[t] = true
+		}
+	}
+	var out []string
+	for _, d := range defaults {
+		if allowed[d] {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func detectCurrentAllBackends(environ []string) []string {
+	var termProg, lcTerm, kittyID, ghosttyDir string
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "TERM_PROGRAM":
+			termProg = v
+		case "LC_TERMINAL":
+			lcTerm = v
+		case "KITTY_WINDOW_ID":
+			kittyID = v
+		case "GHOSTTY_RESOURCES_DIR":
+			ghosttyDir = v
+		}
+	}
+	switch {
+	case termProg == "iTerm.app" || termProg == "WarpTerminal" || strings.Contains(lcTerm, "iTerm2"):
+		return []string{"iterm2", "block"}
+	case kittyID != "" || termProg == "ghostty" || ghosttyDir != "":
+		return []string{"kitty", "block"}
+	default:
+		return []string{"block"}
+	}
+}
+
+func buildAllPlan(goos, terminalsSpec string, resolutions []resolution, baseExtra, environ []string) []matrixRun {
+	cleanBase := stripFlag(stripFlag(baseExtra, "--backend"), "--disable-frame-rate-limit")
+	makeFlags := func(backend string, uncapped bool) []string {
+		f := make([]string, 0, len(cleanBase)+2)
+		f = append(f, "--backend="+backend)
+		if uncapped {
+			f = append(f, "--disable-frame-rate-limit")
+		}
+		return append(f, cleanBase...)
+	}
+
+	if goos != "linux" || strings.EqualFold(strings.TrimSpace(terminalsSpec), "current") {
+		backends := detectCurrentAllBackends(environ)
+		plan := make([]matrixRun, 0, len(backends))
+		for _, b := range backends {
+			plan = append(plan, matrixRun{
+				Terminal:   "current",
+				Backend:    b,
+				ExtraFlags: makeFlags(b, b != "sixel"),
+			})
+		}
+		return plan
+	}
+
+	type leg struct {
+		backend   string
+		uncapped  bool
+		terminals []string
+	}
+	legs := []leg{
+		{backend: "kitty", uncapped: true, terminals: filterTerminals([]string{"kitty", "ghostty"}, terminalsSpec)},
+		{backend: "block", uncapped: true, terminals: filterTerminals([]string{"kitty", "ghostty", "alacritty"}, terminalsSpec)},
+		{backend: "sixel", uncapped: false, terminals: filterTerminals([]string{"alacritty"}, terminalsSpec)},
+	}
+	var plan []matrixRun
+	for _, l := range legs {
+		flags := makeFlags(l.backend, l.uncapped)
+		for _, termName := range l.terminals {
+			for _, res := range resolutions {
+				plan = append(plan, matrixRun{
+					Terminal:   termName,
+					Backend:    l.backend,
+					Resolution: res,
+					ExtraFlags: flags,
+				})
+			}
+		}
+	}
+	return plan
+}
+
+func buildSingleBackendPlan(opts matrixOptions) []matrixRun {
+	terminals := resolveTerminalMatrix(opts.terminalsSpec, opts.backendFlag, runtime.GOOS)
+	var plan []matrixRun
+	for _, termName := range terminals {
+		if termName == "current" {
+			plan = append(plan, matrixRun{
+				Terminal:   "current",
+				Backend:    opts.backendFlag,
+				ExtraFlags: opts.extraFlags,
+			})
+			continue
+		}
+		for _, res := range opts.resolutions {
+			plan = append(plan, matrixRun{
+				Terminal:   termName,
+				Backend:    opts.backendFlag,
+				Resolution: res,
+				ExtraFlags: opts.extraFlags,
+			})
+		}
+	}
+	return plan
+}
+
+func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error {
+	if len(plan) == 0 {
+		return fmt.Errorf("no benchmark runs matched backend=%q terminals=%q", opts.backendFlag, opts.terminalsSpec)
+	}
 	selfExe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve bench-live executable: %w", err)
@@ -314,10 +467,31 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 		return err
 	}
 
-	// Resolve all terminal binaries up front so a missing emulator fails fast.
-	termPaths := make(map[string]string, len(opts.terminals))
-	for _, termName := range opts.terminals {
-		bin, _, err := terminalCommand(termName, opts.resolutions[0], workDir, nil)
+	// Resolve all launched terminal binaries up front so a missing emulator fails fast.
+	termPaths := map[string]string{}
+	seenTerms := map[string]bool{}
+	var termList []string
+	seenRes := map[string]bool{}
+	var resStrings []string
+	for _, item := range plan {
+		if !seenTerms[item.Terminal] {
+			seenTerms[item.Terminal] = true
+			termList = append(termList, item.Terminal)
+		}
+		if item.Resolution.W > 0 {
+			rs := item.Resolution.String()
+			if !seenRes[rs] {
+				seenRes[rs] = true
+				resStrings = append(resStrings, rs)
+			}
+		}
+		if item.Terminal == "current" {
+			continue
+		}
+		if _, ok := termPaths[item.Terminal]; ok {
+			continue
+		}
+		bin, _, err := terminalCommand(item.Terminal, item.Resolution, workDir, nil)
 		if err != nil {
 			return err
 		}
@@ -325,19 +499,35 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 		if err != nil {
 			return fmt.Errorf("terminal %q not found in PATH: %w", bin, err)
 		}
-		termPaths[termName] = path
+		termPaths[item.Terminal] = path
 	}
 
-	total := len(opts.terminals) * len(opts.resolutions)
+	total := len(plan)
 	runs := make([]benchReport, 0, total)
-	step := 0
 	childEnv := cleanTerminalEnv(os.Environ())
 
-	for _, termName := range opts.terminals {
-		for _, res := range opts.resolutions {
-			step++
-			appID := benchAppID(res)
-			fmt.Printf("[%d/%d] launching %s at %s (appid=%s)...\n", step, total, termName, res, appID)
+	for i, item := range plan {
+		step := i + 1
+		var rep benchReport
+		if item.Terminal == "current" {
+			fmt.Printf("[%d/%d] running %s in current terminal...\n", step, total, item.Backend)
+			rep, err = executeDirectRun(ctx, directRunOptions{
+				binPath:       absBin,
+				target:        target,
+				workloadName:  workloadName,
+				duration:      opts.duration,
+				warmupTimeout: opts.warmupTimeout,
+				outDir:        absOutDir,
+				label:         opts.label,
+				extraFlags:    item.ExtraFlags,
+				quiet:         true,
+			})
+			if err != nil {
+				return fmt.Errorf("[%d/%d] %s in current terminal failed: %w", step, total, item.Backend, err)
+			}
+		} else {
+			appID := benchAppID(item.Resolution)
+			fmt.Printf("[%d/%d] launching %s (%s) at %s (appid=%s)...\n", step, total, item.Terminal, item.Backend, item.Resolution, appID)
 
 			resFile, err := os.CreateTemp(absOutDir, "child-result-*.json")
 			if err != nil {
@@ -363,27 +553,27 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 				"-duration", opts.duration.String(),
 				"-warmup-timeout", opts.warmupTimeout.String(),
 				"-out-dir", absOutDir,
-				"-expect-size", res.String(),
+				"-expect-size", item.Resolution.String(),
 				"-result-json", resPath,
 				"-error-log", errPath,
 			}
 			if opts.label != "" {
 				childArgs = append(childArgs, "-label", opts.label)
 			}
-			if len(opts.extraFlags) > 0 {
+			if len(item.ExtraFlags) > 0 {
 				childArgs = append(childArgs, "--")
-				childArgs = append(childArgs, opts.extraFlags...)
+				childArgs = append(childArgs, item.ExtraFlags...)
 			}
 
-			_, termArgs, err := terminalCommand(termName, res, workDir, childArgs)
+			_, termArgs, err := terminalCommand(item.Terminal, item.Resolution, workDir, childArgs)
 			if err != nil {
 				_ = os.Remove(resPath)
 				_ = os.Remove(errPath)
 				return err
 			}
 
-			//nolint:gosec // termPaths[termName] is resolved via exec.LookPath from an allow-listed terminal name
-			cmd := exec.CommandContext(ctx, termPaths[termName], termArgs...)
+			//nolint:gosec // termPaths[item.Terminal] is resolved via exec.LookPath from an allow-listed terminal name
+			cmd := exec.CommandContext(ctx, termPaths[item.Terminal], termArgs...)
 			cmd.Dir = workDir
 			cmd.Env = childEnv
 			cmd.Stdout = os.Stdout
@@ -399,44 +589,40 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 			childErrText := strings.TrimSpace(string(childErrBytes))
 			if runErr != nil {
 				if childErrText != "" {
-					return fmt.Errorf("[%d/%d] %s at %s failed: %w\nchild error: %s", step, total, termName, res, runErr, childErrText)
+					return fmt.Errorf("[%d/%d] %s (%s) at %s failed: %w\nchild error: %s", step, total, item.Terminal, item.Backend, item.Resolution, runErr, childErrText)
 				}
-				return fmt.Errorf("[%d/%d] %s at %s failed: %w", step, total, termName, res, runErr)
+				return fmt.Errorf("[%d/%d] %s (%s) at %s failed: %w", step, total, item.Terminal, item.Backend, item.Resolution, runErr)
 			}
 			if readErr != nil {
-				return fmt.Errorf("[%d/%d] %s at %s produced no result JSON: %w", step, total, termName, res, readErr)
+				return fmt.Errorf("[%d/%d] %s (%s) at %s produced no result JSON: %w", step, total, item.Terminal, item.Backend, item.Resolution, readErr)
 			}
 			if len(data) == 0 {
 				if childErrText != "" {
-					return fmt.Errorf("[%d/%d] %s at %s child failed: %s", step, total, termName, res, childErrText)
+					return fmt.Errorf("[%d/%d] %s (%s) at %s child failed: %s", step, total, item.Terminal, item.Backend, item.Resolution, childErrText)
 				}
-				return fmt.Errorf("[%d/%d] %s at %s produced empty result JSON", step, total, termName, res)
+				return fmt.Errorf("[%d/%d] %s (%s) at %s produced empty result JSON", step, total, item.Terminal, item.Backend, item.Resolution)
 			}
-
-			var rep benchReport
 			if err := json.Unmarshal(data, &rep); err != nil {
 				return fmt.Errorf("[%d/%d] decode child result: %w", step, total, err)
 			}
-			runs = append(runs, rep)
-			fmt.Printf("[%d/%d] %s @ %dx%d -> %.1f fps mean (%.1f median, decode %.1f ms, encode %.1f ms, write %.1f ms)\n",
-				step, total, rep.Terminal.Label, rep.Terminal.SurfaceW, rep.Terminal.SurfaceH,
-				rep.FPS.OutMeanFPS, rep.FPS.OutMedianFPS,
-				rep.FPS.InDecodeMeanMS, rep.FPS.OutEncodeMeanMS, rep.FPS.OutWriteMeanMS)
-			if rep.GeometryWarning != "" {
-				fmt.Fprintf(os.Stderr, "  WARNING: %s\n", rep.GeometryWarning)
-			}
+		}
+
+		runs = append(runs, rep)
+		fmt.Printf("[%d/%d] %s [%s] @ %dx%d -> %.1f fps mean (%.1f median, decode %.1f ms, encode %.1f ms, write %.1f ms)\n",
+			step, total, rep.Terminal.Label, rep.BackendFlag, rep.Terminal.SurfaceW, rep.Terminal.SurfaceH,
+			rep.FPS.OutMeanFPS, rep.FPS.OutMedianFPS,
+			rep.FPS.InDecodeMeanMS, rep.FPS.OutEncodeMeanMS, rep.FPS.OutWriteMeanMS)
+		if rep.GeometryWarning != "" {
+			fmt.Fprintf(os.Stderr, "  WARNING: %s\n", rep.GeometryWarning)
 		}
 	}
 
 	commit, dirty := gitHeadInfo(ctx)
-	backendFlag := detectFlagValue(opts.extraFlags, "--backend", "auto")
 	capMode := "default (60 fps)"
-	if hasFlag(opts.extraFlags, "--disable-frame-rate-limit") {
+	if opts.backendFlag == "all" {
+		capMode = "per-backend (kitty/block/iterm2 uncapped, sixel default 60 fps)"
+	} else if hasFlag(opts.extraFlags, "--disable-frame-rate-limit") {
 		capMode = "uncapped"
-	}
-	resStrings := make([]string, len(opts.resolutions))
-	for i, r := range opts.resolutions {
-		resStrings[i] = r.String()
 	}
 
 	now := time.Now().UTC()
@@ -449,16 +635,16 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 		CPU:               hostCPUModel(ctx),
 		GoVersion:         runtime.Version(),
 		BrowserVersion:    detectBrowserVersion(ctx, opts.extraFlags),
-		Workload:          opts.workload,
-		BackendFlag:       backendFlag,
+		Workload:          workloadName,
+		BackendFlag:       opts.backendFlag,
 		CapMode:           capMode,
 		DurationRequested: opts.duration.String(),
-		Terminals:         opts.terminals,
+		Terminals:         termList,
 		Resolutions:       resStrings,
 		Runs:              runs,
 	}
 
-	stem := buildSuiteStem(now, opts.workload, backendFlag, opts.label)
+	stem := buildSuiteStem(now, workloadName, opts.backendFlag, opts.label)
 	jsonPath := filepath.Join(absOutDir, stem+".json")
 	mdPath := filepath.Join(absOutDir, stem+".md")
 

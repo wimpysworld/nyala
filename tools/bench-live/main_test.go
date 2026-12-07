@@ -100,3 +100,29 @@ func TestTerminalCommandAndMangoRules(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildAllPlan(t *testing.T) {
+	res := []resolution{{1280, 720}, {1920, 1200}, {2560, 1440}, {3440, 1440}}
+	linuxPlan := buildAllPlan("linux", "auto", res, []string{"--backend=all"}, nil)
+	if len(linuxPlan) != 24 {
+		t.Fatalf("linux backend=all plan len = %d, want 24", len(linuxPlan))
+	}
+	for _, run := range linuxPlan {
+		uncapped := hasFlag(run.ExtraFlags, "--disable-frame-rate-limit")
+		if run.Backend == "sixel" && uncapped {
+			t.Fatalf("sixel run must keep default 60 fps cap, got flags %v", run.ExtraFlags)
+		}
+		if (run.Backend == "kitty" || run.Backend == "block") && !uncapped {
+			t.Fatalf("%s run must set --disable-frame-rate-limit, got flags %v", run.Backend, run.ExtraFlags)
+		}
+	}
+
+	macITerm := buildAllPlan("darwin", "auto", res, []string{"--backend=all"}, []string{"TERM_PROGRAM=iTerm.app"})
+	if len(macITerm) != 2 || macITerm[0].Backend != "iterm2" || macITerm[1].Backend != "block" || macITerm[0].Terminal != "current" {
+		t.Fatalf("darwin iTerm2 backend=all plan = %+v", macITerm)
+	}
+	macGhostty := buildAllPlan("darwin", "auto", res, []string{"--backend=all"}, []string{"TERM_PROGRAM=ghostty"})
+	if len(macGhostty) != 2 || macGhostty[0].Backend != "kitty" || macGhostty[1].Backend != "block" {
+		t.Fatalf("darwin Ghostty backend=all plan = %+v", macGhostty)
+	}
+}
