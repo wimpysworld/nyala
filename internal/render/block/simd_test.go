@@ -27,6 +27,9 @@ func TestSampleRow420SIMDMatchesScalar(t *testing.T) {
 		}
 		got := make([]color.RGBA, dstW)
 		want := make([]color.RGBA, dstW)
+		sY := make([]uint32, dstW)
+		sCb := make([]uint32, dstW)
+		sCr := make([]uint32, dstW)
 		var gotSample, wantSample *image.RGBA
 		if withSample {
 			gotSample = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
@@ -34,10 +37,10 @@ func TestSampleRow420SIMDMatchesScalar(t *testing.T) {
 		}
 		for dy := range dstH {
 			useBlockSIMD = true
-			sampler.sampleRow420(got, gotSample, dy)
+			sampler.sampleRow420(got, gotSample, dy, sY, sCb, sCr)
 
 			useBlockSIMD = false
-			sampler.sampleRow420(want, wantSample, dy)
+			sampler.sampleRow420(want, wantSample, dy, sY, sCb, sCr)
 			useBlockSIMD = true
 
 			if !reflect.DeepEqual(got, want) {

@@ -371,13 +371,15 @@ const maxStackRowWidth = 1024
 func composeYCbCrQuadrantRows(g *Grid, src *ycbcrSampler, sample *image.RGBA, row0, row1 int) {
 	if src.canSampleRow420(g.Cols*cellPxW, g.Rows*cellPxH) {
 		var r0, r1, r2, r3 [maxStackRowWidth]color.RGBA
+		var sumY, sumCb, sumCr [maxStackRowWidth]uint32
 		dstW := src.dstW
+		sY, sCb, sCr := sumY[:dstW], sumCb[:dstW], sumCr[:dstW]
 		for row := row0; row < row1; row++ {
 			y0 := row * cellPxH
-			src.sampleRow420(r0[:dstW], sample, y0)
-			src.sampleRow420(r1[:dstW], sample, y0+1)
-			src.sampleRow420(r2[:dstW], sample, y0+2)
-			src.sampleRow420(r3[:dstW], sample, y0+3)
+			src.sampleRow420(r0[:dstW], sample, y0, sY, sCb, sCr)
+			src.sampleRow420(r1[:dstW], sample, y0+1, sY, sCb, sCr)
+			src.sampleRow420(r2[:dstW], sample, y0+2, sY, sCb, sCr)
+			src.sampleRow420(r3[:dstW], sample, y0+3, sY, sCb, sCr)
 			base := row * g.Cols
 			cells := g.Cells[base : base+g.Cols : base+g.Cols]
 			for col := range g.Cols {
@@ -409,12 +411,14 @@ func composeYCbCrQuadrantRows(g *Grid, src *ycbcrSampler, sample *image.RGBA, ro
 func composeYCbCrSextantRows(g *Grid, src *ycbcrSampler, sample *image.RGBA, row0, row1 int) {
 	if src.canSampleRow420(g.Cols*sextCellPxW, g.Rows*sextCellPxH) {
 		var r0, r1, r2 [maxStackRowWidth]color.RGBA
+		var sumY, sumCb, sumCr [maxStackRowWidth]uint32
 		dstW := src.dstW
+		sY, sCb, sCr := sumY[:dstW], sumCb[:dstW], sumCr[:dstW]
 		for row := row0; row < row1; row++ {
 			y0 := row * sextCellPxH
-			src.sampleRow420(r0[:dstW], sample, y0)
-			src.sampleRow420(r1[:dstW], sample, y0+1)
-			src.sampleRow420(r2[:dstW], sample, y0+2)
+			src.sampleRow420(r0[:dstW], sample, y0, sY, sCb, sCr)
+			src.sampleRow420(r1[:dstW], sample, y0+1, sY, sCb, sCr)
+			src.sampleRow420(r2[:dstW], sample, y0+2, sY, sCb, sCr)
 			base := row * g.Cols
 			cells := g.Cells[base : base+g.Cols : base+g.Cols]
 			for col := range g.Cols {
@@ -466,9 +470,10 @@ func (s *ycbcrSampler) canSampleRow420(wantW, wantH int) bool {
 }
 
 // sampleRow420 computes one full sub-cell row dy in sequential scanline order
-// over the source Y, Cb, and Cr planes. Output is bit-exact with calling
-// pixelAt420 across dx in [0, dstW).
-func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int) {
+// over the source Y, Cb, and Cr planes using caller-provided dstW-length
+// accumulator scratch slices so narrow grids zero only dstW entries per row.
+// Output is bit-exact with calling pixelAt420 across dx in [0, dstW).
+func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int, sY, sCb, sCr []uint32) {
 	dstW := s.dstW
 	yLuma := s.ySpans[dy]
 	ySize := yLuma.size
@@ -477,10 +482,12 @@ func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int
 		return
 	}
 
-	var sumY, sumCb, sumCr [maxStackRowWidth]uint32
-	sY := sumY[:dstW]
-	sCb := sumCb[:dstW]
-	sCr := sumCr[:dstW]
+	sY = sY[:dstW]
+	sCb = sCb[:dstW]
+	sCr = sCr[:dstW]
+	clear(sY)
+	clear(sCb)
+	clear(sCr)
 
 	yPix := s.src.Y
 	yStride := s.src.YStride
