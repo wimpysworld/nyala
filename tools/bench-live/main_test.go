@@ -170,6 +170,7 @@ func TestBuildAllPlan(t *testing.T) {
 func TestBuildLaunchScriptForwardsEnv(t *testing.T) {
 	t.Setenv("NYALA_CELL_PX", "10x20")
 	t.Setenv("NYALA_PROFILE", "/tmp/it's a profile")
+	t.Setenv("NYALA_REMOTE_DEBUGGING_URL", "http://127.0.0.1:9222")
 	t.Setenv("XDG_DATA_HOME", "/tmp/xdg-data")
 	t.Setenv("CHROME_PATH", "/usr/bin/chromium")
 	t.Setenv("UNRELATED_BENCH_VAR", "ignore-me")
@@ -180,10 +181,14 @@ func TestBuildLaunchScriptForwardsEnv(t *testing.T) {
 		"export NYALA_CELL_PX='10x20'\n",
 		`export NYALA_PROFILE='/tmp/it'\''s a profile'` + "\n",
 		"export XDG_DATA_HOME='/tmp/xdg-data'\n",
+		" -u NYALA_REMOTE_DEBUGGING_URL ",
 	} {
 		if !strings.Contains(launchSH, want) {
 			t.Fatalf("launch script missing %q:\n%s", want, launchSH)
 		}
+	}
+	if strings.Contains(launchSH, "export NYALA_REMOTE_DEBUGGING_URL=") || strings.Contains(launchSH, "http://127.0.0.1:9222") {
+		t.Fatalf("launch script must not export NYALA_REMOTE_DEBUGGING_URL:\n%s", launchSH)
 	}
 	if strings.Contains(launchSH, "UNRELATED_BENCH_VAR") {
 		t.Fatalf("launch script must not export unrelated env vars:\n%s", launchSH)
@@ -252,6 +257,26 @@ func TestRunNyalaTimedWarmupTimeout(t *testing.T) {
 	err = runNyalaTimed(ctx, ttyPair{}, exe, []string{"-test.run=^TestRunNyalaTimedWarmupTimeout$"}, logPath, 50*time.Millisecond, 200*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "timed out after 50ms waiting for first frame") {
 		t.Fatalf("runNyalaTimed() error = %v, want warmup timeout error", err)
+	}
+}
+
+func TestRunNyalaTimedStripsRemoteDebuggingURL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runNyalaTimed requires Unix")
+	}
+
+	t.Setenv("NYALA_REMOTE_DEBUGGING_URL", "http://127.0.0.1:9222")
+	logPath := filepath.Join(t.TempDir(), "raw.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) = %v", logPath, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	args := []string{"-c", `test -z "${NYALA_REMOTE_DEBUGGING_URL+x}" && test "$NYALA_FPS_TIMING" = "1" && test "$NYALA_DEBUG_TIMING" = "1"`}
+	if err := runNyalaTimed(ctx, ttyPair{}, "/bin/sh", args, logPath, 2*time.Second, 200*time.Millisecond); err != nil {
+		t.Fatalf("runNyalaTimed() error = %v, want NYALA_REMOTE_DEBUGGING_URL stripped and timing vars set", err)
 	}
 }
 

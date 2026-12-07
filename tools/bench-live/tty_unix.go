@@ -215,7 +215,16 @@ func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs [
 	cmd.Stdin = tty.in
 	cmd.Stdout = tty.out
 	cmd.Stderr = logFile
-	cmd.Env = append(os.Environ(), "NYALA_FPS_TIMING=1", "NYALA_DEBUG_TIMING=1")
+	baseEnv := os.Environ()
+	env := make([]string, 0, len(baseEnv)+2)
+	for _, kv := range baseEnv {
+		if key, _, ok := strings.Cut(kv, "="); ok && key == "NYALA_REMOTE_DEBUGGING_URL" {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "NYALA_FPS_TIMING=1", "NYALA_DEBUG_TIMING=1")
+	cmd.Env = env
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", binPath, err)

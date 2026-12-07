@@ -128,6 +128,9 @@ func buildLaunchScriptContent(workDir string, argv []string) string {
 		if !ok || val == "" {
 			continue
 		}
+		if key == "NYALA_REMOTE_DEBUGGING_URL" {
+			continue
+		}
 		if key != "PATH" && key != "CHROME_PATH" && key != "XDG_DATA_HOME" && !strings.HasPrefix(key, "NYALA_") {
 			continue
 		}
@@ -145,10 +148,10 @@ func buildLaunchScriptContent(workDir string, argv []string) string {
 		b.WriteString(shellQuote(envVals[key]))
 		b.WriteByte('\n')
 	}
-	// Only strip outer multiplexer markers; keep TERM, TERM_PROGRAM,
-	// ITERM_SESSION_ID, LC_TERMINAL, and GHOSTTY_* set by the newly spawned
-	// macOS terminal window.
-	b.WriteString("exec env -u TMUX -u TMUX_PANE -u ZELLIJ -u ZELLIJ_SESSION_NAME -u STY -u HERDR_ENV -u HERDR_PANE_ID")
+	// Strip outer multiplexer markers and remote-attach mode selection (bench
+	// runs always pass --private); keep TERM, TERM_PROGRAM, ITERM_SESSION_ID,
+	// LC_TERMINAL, and GHOSTTY_* set by the newly spawned macOS terminal window.
+	b.WriteString("exec env -u TMUX -u TMUX_PANE -u ZELLIJ -u ZELLIJ_SESSION_NAME -u STY -u HERDR_ENV -u HERDR_PANE_ID -u NYALA_REMOTE_DEBUGGING_URL")
 	for _, a := range argv {
 		b.WriteByte(' ')
 		b.WriteString(shellQuote(a))
