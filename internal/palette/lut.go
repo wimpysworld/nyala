@@ -32,6 +32,13 @@ func buildLUT(lut []uint8, palette color.Palette, base int) ([]uint8, bool) {
 		lut = make([]uint8, 1<<15)
 	}
 	if n == 0 {
+		register := uint8(base) //nolint:gosec // base is bounded by 256
+		for i := range lut {
+			if equal && lut[i] != register {
+				equal = false
+			}
+			lut[i] = register
+		}
 		return lut, equal
 	}
 	compare := equal
