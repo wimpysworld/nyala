@@ -114,33 +114,38 @@ var errStaleScreencastFormat = errors.New("engine: stale screencast frame after 
 // worker drops it silently. Every other invalid payload returns a wrapped
 // validation failure.
 func (e *ChromiumEngine) directPayload(data string) (bool, error) {
+	direct, _, err := e.validateDirectPayload(data)
+	return direct, err
+}
+
+func (e *ChromiumEngine) validateDirectPayload(data string) (direct, pngValidated bool, err error) {
 	e.mu.Lock()
 	backend := e.backend
-	direct := backend.UsesDirectPayload() && (backend != render.BackendKitty || !e.kittyDecode)
+	direct = backend.UsesDirectPayload() && (backend != render.BackendKitty || !e.kittyDecode)
 	format := e.captureFormatLocked()
 	e.mu.Unlock()
 	if !direct {
-		return false, nil
+		return false, false, nil
 	}
 	if format == render.CaptureJPEG {
 		if !renderiterm2.ValidDirectJPEGData(data) {
 			if staleScreencastPNG(data) {
-				return true, errStaleScreencastFormat
+				return true, false, errStaleScreencastFormat
 			}
-			return true, fmt.Errorf("engine: direct iTerm2 JPEG validation: %w", renderiterm2.ErrInvalidImageData)
+			return true, false, fmt.Errorf("engine: direct iTerm2 JPEG validation: %w", renderiterm2.ErrInvalidImageData)
 		}
-		return true, nil
+		return true, false, nil
 	}
 	if !renderkitty.ValidDirectPNGData(data) {
 		if staleScreencastJPEG(data) {
-			return true, errStaleScreencastFormat
+			return true, false, errStaleScreencastFormat
 		}
 		if backend == render.BackendITerm2 {
-			return true, fmt.Errorf("engine: direct iTerm2 PNG validation: %w", renderkitty.ErrInvalidPNGData)
+			return true, false, fmt.Errorf("engine: direct iTerm2 PNG validation: %w", renderkitty.ErrInvalidPNGData)
 		}
-		return true, fmt.Errorf("engine: direct Kitty PNG validation: %w", renderkitty.ErrInvalidPNGData)
+		return true, false, fmt.Errorf("engine: direct Kitty PNG validation: %w", renderkitty.ErrInvalidPNGData)
 	}
-	return true, nil
+	return true, true, nil
 }
 
 // staleScreencastJPEG reports whether a base64 screencast payload decodes to the
@@ -346,7 +351,7 @@ func (e *ChromiumEngine) runDecodeWorker(ctx context.Context, q *rawFrameQueue, 
 				pending.img = img
 				pending.release = release
 			} else {
-				direct, derr := e.directPayload(raw.data)
+				direct, pngValidated, derr := e.validateDirectPayload(raw.data)
 				if derr != nil {
 					// A stale frame from a screencast format change is expected,
 					// so drop it without a decode drop and without replacing the
@@ -361,6 +366,7 @@ func (e *ChromiumEngine) runDecodeWorker(ctx context.Context, q *rawFrameQueue, 
 					// Strings are immutable and the event owns this value, so retaining
 					// it in the held frame gives re-emits and queued draws stable bytes.
 					pending.png = raw.data
+					pending.directValidated = pngValidated
 				case decode != nil:
 					img, decodeErr := decode(raw.data)
 					if decodeErr != nil {

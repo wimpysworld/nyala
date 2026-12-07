@@ -557,7 +557,7 @@ func (s *State) renderStreamFrame(frame render.Frame, w io.Writer, kittyBelowTex
 		if frame.EncodedPNG == "" {
 			return nil
 		}
-		return s.encodeKittyPNG(frame.EncodedPNG, w, kittyBelowText)
+		return s.encodeKittyPNG(frame.EncodedPNG, frame.DirectValidated, w, kittyBelowText)
 	}
 	if s.Backend == BackendITerm2 {
 		if frame.EncodedPNG == "" {

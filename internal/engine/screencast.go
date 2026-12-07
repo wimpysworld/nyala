@@ -28,11 +28,12 @@ func msSince(start time.Time) float64 {
 // listener goroutine and hands to compose. It carries no ack id: the frame was
 // already acknowledged on receipt, before decode.
 type pendingFrame struct {
-	img      image.Image                   // decoded bitmap in its decoder-native layout
-	png      string                        // owned base64 PNG or JPEG for direct live transmission
-	release  func()                        // returns the pooled kitty-shm PNG plane img wraps; nil elsewhere, including GC-owned JPEG planes
-	meta     *page.ScreencastFrameMetadata // scroll offset and page scale for the sync
-	afterFCP bool                          // received after main-frame first contentful paint
+	img             image.Image                   // decoded bitmap in its decoder-native layout
+	png             string                        // owned base64 PNG or JPEG for direct live transmission
+	directValidated bool                          // png already passed engine direct-payload validation
+	release         func()                        // returns the pooled kitty-shm plane img wraps; nil elsewhere
+	meta            *page.ScreencastFrameMetadata // scroll offset and page scale for the sync
+	afterFCP        bool                          // received after main-frame first contentful paint
 }
 
 // releasePlane returns the frame's pooled kitty-shm plane at an engine-side
@@ -895,7 +896,14 @@ func (e *ChromiumEngine) composeFrame(pending pendingFrame, ts *textSync) render
 	// screencast listener just before the corresponding lifecycle event and no new
 	// image arrives afterwards.
 	afterFCP := pending.afterFCP || e.afterMainFrameFCP()
-	frame := render.Frame{Img: pending.img, EncodedPNG: pending.png, Text: composed, AfterFCP: afterFCP, Release: pending.release}
+	frame := render.Frame{
+		Img:             pending.img,
+		EncodedPNG:      pending.png,
+		DirectValidated: pending.directValidated,
+		Text:            composed,
+		AfterFCP:        afterFCP,
+		Release:         pending.release,
+	}
 	if e.diagnosticFrameMeta && pending.meta != nil {
 		e.mu.Lock()
 		serial := e.diagnosticCalibrationSerial

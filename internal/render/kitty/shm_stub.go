@@ -35,5 +35,8 @@ func NewSHMWriter() *SHMWriter { return &SHMWriter{} }
 // Create fails with errors.ErrUnsupported on unsupported platforms.
 func (w *SHMWriter) Create(id, size int) (*SHMObject, error) { return nil, errSHMUnsupported }
 
+// Write fails with errors.ErrUnsupported on unsupported platforms.
+func (w *SHMWriter) Write(id int, data []byte) (string, error) { return "", errSHMUnsupported }
+
 // Close is a no-op on unsupported platforms.
 func (w *SHMWriter) Close() error { return nil }
