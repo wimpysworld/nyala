@@ -1,0 +1,55 @@
+package main
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseFPSLine(t *testing.T) {
+	line := `nyala fps: warmup_ms=516 in_frames=2609 in_mean=67.4 in_min=8.3 in_max=777.1 in_median=73.2 in_worst_gap_ms=121.2 in_decode_mean_ms=16.7 in_decode_max_ms=22.4 in_decode_drops=0 in_decode_latest_error="" out_frames=2511 wall=38.67s out_mean=64.9 out_median=75.1 out_min=8.0 out_max=169.1 out_worst_gap_ms=125.0 out_encode_mean_ms=1.1 out_encode_max_ms=7.1 out_write_mean_ms=0.0 out_write_max_ms=0.1 ack_rtt_mean_ms=1.3 ack_rtt_max_ms=12.6 out_bytes=1193743 out_bytes_per_s=30867.3`
+	got, err := parseFPSLine(line)
+	if err != nil {
+		t.Fatalf("parseFPSLine() error = %v", err)
+	}
+	if got.WarmupMS != 516 || got.InFrames != 2609 || got.OutFrames != 2511 {
+		t.Fatalf("unexpected counts: %+v", got)
+	}
+	if got.OutMeanFPS != 64.9 || got.OutMedianFPS != 75.1 || got.OutEncodeMeanMS != 1.1 || got.WallSeconds != 38.67 {
+		t.Fatalf("unexpected rates/timings: %+v", got)
+	}
+	if _, err := parseFPSLine("nyala fps: warmup_ms=unavailable"); err == nil {
+		t.Fatal("expected error for warmup_ms=unavailable")
+	}
+}
+
+func TestParseTerminalProbe(t *testing.T) {
+	raw := []byte("\x1b[6;26;13t\x1bP>|kitty(0.49.1)\x1b\\\x1b[?62;c")
+	xt, cw, ch := parseTerminalProbe(raw)
+	if xt != "kitty(0.49.1)" || cw != 13 || ch != 26 {
+		t.Fatalf("parseTerminalProbe() = (%q, %d, %d), want (kitty(0.49.1), 13, 26)", xt, cw, ch)
+	}
+}
+
+func TestParseMaxSixelFactor(t *testing.T) {
+	log := "nyala timing: sixel direct frame_bytes=36362 downscale_factor=1\n" +
+		"nyala timing: sixel direct frame_bytes=3276120 downscale_factor=1.25\n" +
+		"nyala timing: sixel direct frame_bytes=2100000 downscale_factor=1.5\n"
+	if got := parseMaxSixelFactor(log); got != 1.5 {
+		t.Fatalf("parseMaxSixelFactor() = %g, want 1.5", got)
+	}
+}
+
+func TestResolveWorkload(t *testing.T) {
+	target, name, err := resolveWorkload("aquarium")
+	if err != nil || name != "aquarium" || !strings.Contains(target, "webglsamples.org") {
+		t.Fatalf("resolveWorkload(aquarium) = (%q, %q, %v)", target, name, err)
+	}
+	abs, name, err := resolveWorkload("https://example.com")
+	if err != nil || name != "https://example.com" || abs != "https://example.com" {
+		t.Fatalf("resolveWorkload(url) = (%q, %q, %v)", abs, name, err)
+	}
+	if filepath.Base(defaultMotionFixture) != "motion.html" {
+		t.Fatalf("unexpected default fixture: %s", defaultMotionFixture)
+	}
+}

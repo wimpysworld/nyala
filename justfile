@@ -127,6 +127,56 @@ fps url="https://wimpys.world" *flags:
     fi
     NYALA_FPS_TIMING=1 just run "$url" "$@"
 
+# Run a fixed-duration live host-terminal benchmark with no PTY proxy and save
+# JSON and Markdown reports to testdata/benchmarks/. Interactive host TTY only.
+# Workload defaults to "motion" (testdata/bench/motion.html); pass "aquarium"
+# for WebGL Aquarium or any URL/path. Accepts duration=30s, backend=...,
+# cell=WxH, label=..., out=..., and any nyala flags (such as --disable-frame-rate-limit).
+[positional-arguments]
+bench-live workload="motion" *flags: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    if ! { [ -t 0 ] && [ -t 1 ]; }; then
+        printf 'just bench-live: needs an interactive host terminal; it times real terminal presentation.\n' >&2
+        exit 1
+    fi
+
+    workload="$1"
+    shift
+    if [[ "$workload" == workload=* ]]; then
+        workload="${workload#workload=}"
+    fi
+
+    duration="30s"
+    out_dir="testdata/benchmarks"
+    label=""
+    cell_override="{{ cell }}"
+    nyala_flags=()
+    for arg in "$@"; do
+        case "$arg" in
+            duration=*) duration="${arg#duration=}" ;;
+            out=*) out_dir="${arg#out=}" ;;
+            label=*) label="${arg#label=}" ;;
+            backend=*) nyala_flags+=("--backend=${arg#backend=}") ;;
+            cell=*) cell_override="${arg#cell=}" ;;
+            *) nyala_flags+=("$arg") ;;
+        esac
+    done
+
+    cmd=(go run ./tools/bench-live -bin ./nyala -workload "$workload" -duration "$duration" -out-dir "$out_dir")
+    if [ -n "$label" ]; then
+        cmd+=(-label "$label")
+    fi
+    if [ "${#nyala_flags[@]}" -gt 0 ]; then
+        cmd+=(-- "${nyala_flags[@]}")
+    fi
+    if [ -n "$cell_override" ]; then
+        NYALA_CELL_PX="$cell_override" "${cmd[@]}"
+    else
+        "${cmd[@]}"
+    fi
+
 # Run every correctness and diagnostic leg, collecting independent failures
 diagnostics:
     #!/usr/bin/env bash

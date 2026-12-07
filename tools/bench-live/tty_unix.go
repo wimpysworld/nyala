@@ -1,0 +1,237 @@
+//go:build !windows
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	cterm "github.com/charmbracelet/x/term"
+	"golang.org/x/sys/unix"
+)
+
+func openAndProbeTTY() (*os.File, terminalInfo, error) {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return nil, terminalInfo{}, fmt.Errorf("open /dev/tty (run in an interactive host terminal): %w", err)
+	}
+	fd := int(tty.Fd())
+	if !cterm.IsTerminal(tty.Fd()) {
+		_ = tty.Close()
+		return nil, terminalInfo{}, errors.New("/dev/tty is not an interactive terminal")
+	}
+
+	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+	if err != nil || ws.Col == 0 || ws.Row == 0 {
+		_ = tty.Close()
+		return nil, terminalInfo{}, fmt.Errorf("read terminal size: %w", err)
+	}
+
+	info := terminalInfo{
+		Cols:        int(ws.Col),
+		Rows:        int(ws.Row),
+		TermProgram: os.Getenv("TERM_PROGRAM"),
+		TermVersion: os.Getenv("TERM_PROGRAM_VERSION"),
+		Term:        os.Getenv("TERM"),
+	}
+	if ws.Xpixel > 0 && ws.Ypixel > 0 {
+		info.CellW = int(ws.Xpixel) / info.Cols
+		info.CellH = int(ws.Ypixel) / info.Rows
+	}
+
+	// Probe XTVERSION and CSI 16t behind a DA1 fence before launching Nyala.
+	if oldState, err := cterm.MakeRaw(tty.Fd()); err == nil {
+		_, _ = tty.WriteString("\x1b[16t\x1b[>0q\x1b[c")
+		raw := readProbeUntilDA1(fd, 250*time.Millisecond)
+		_ = cterm.Restore(tty.Fd(), oldState)
+
+		xt, cw, ch := parseTerminalProbe(raw)
+		info.XTVersion = xt
+		if cw > 0 && ch > 0 {
+			info.CellW, info.CellH = cw, ch
+		}
+	}
+
+	if cw, ch, ok := parseCellPxEnv(os.Getenv("NYALA_CELL_PX")); ok {
+		info.CellW, info.CellH = cw, ch
+	}
+	if info.CellW <= 0 || info.CellH <= 0 {
+		info.CellW, info.CellH = 8, 16
+	}
+	info.SurfaceW = info.Cols * info.CellW
+	info.SurfaceH = info.Rows * info.CellH
+	info.Label = resolveTerminalLabel(info)
+	return tty, info, nil
+}
+
+func readProbeUntilDA1(fd int, timeout time.Duration) []byte {
+	deadline := time.Now().Add(timeout)
+	var buf []byte
+	tmp := make([]byte, 512)
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return buf
+		}
+		ms := int(rem.Milliseconds())
+		if ms <= 0 {
+			ms = 1
+		}
+		//nolint:gosec // fd is an open /dev/tty descriptor
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, ms)
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return buf
+		}
+		if n == 0 {
+			return buf
+		}
+		nr, rerr := unix.Read(fd, tmp)
+		if nr > 0 {
+			buf = append(buf, tmp[:nr]...)
+			if hasDA1Reply(buf) {
+				return buf
+			}
+		}
+		if rerr != nil {
+			return buf
+		}
+	}
+}
+
+func hasDA1Reply(buf []byte) bool {
+	for i := 0; i < len(buf); i++ {
+		idx := bytes.Index(buf[i:], []byte("\x1b[?"))
+		if idx < 0 {
+			return false
+		}
+		j := i + idx + 3
+		digits := false
+		for j < len(buf) && ((buf[j] >= '0' && buf[j] <= '9') || buf[j] == ';') {
+			if buf[j] >= '0' && buf[j] <= '9' {
+				digits = true
+			}
+			j++
+		}
+		if digits && j < len(buf) && buf[j] == 'c' {
+			return true
+		}
+		i += idx + 2
+	}
+	return false
+}
+
+func runNyalaTimed(ctx context.Context, tty *os.File, binPath string, nyalaArgs []string, rawLogPath string, warmupTimeout, duration time.Duration) error {
+	//nolint:gosec // rawLogPath is created by os.CreateTemp inside outDir
+	logFile, err := os.OpenFile(rawLogPath, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("open raw log: %w", err)
+	}
+	defer func() { _ = logFile.Close() }()
+
+	//nolint:gosec // binPath is the configured local nyala executable
+	cmd := exec.CommandContext(ctx, binPath, nyalaArgs...)
+	cmd.Stdin = tty
+	cmd.Stdout = tty
+	cmd.Stderr = logFile
+	cmd.Env = append(os.Environ(), "NYALA_FPS_TIMING=1", "NYALA_DEBUG_TIMING=1")
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", binPath, err)
+	}
+
+	waitDone := make(chan error, 1)
+	childDone := make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		close(childDone)
+		waitDone <- err
+	}()
+
+	// Wait for first frame emitted (or warmupTimeout), then measure for duration,
+	// then send SIGUSR1 so Nyala exits cleanly and writes its fps summary.
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		if !waitForFirstFrame(ctx, childDone, rawLogPath, warmupTimeout) {
+			return
+		}
+		timer := time.NewTimer(duration)
+		defer timer.Stop()
+		select {
+		case <-childDone:
+		case <-ctx.Done():
+			_ = cmd.Process.Signal(os.Interrupt)
+		case <-timer.C:
+			_ = cmd.Process.Signal(syscall.SIGUSR1)
+		}
+	}()
+
+	waitErr := <-waitDone
+	<-watcherDone
+	if waitErr != nil {
+		return fmt.Errorf("nyala exited with error: %w", waitErr)
+	}
+	return nil
+}
+
+func waitForFirstFrame(ctx context.Context, childDone <-chan struct{}, rawLogPath string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		//nolint:gosec // rawLogPath is created by os.CreateTemp inside outDir
+		if data, err := os.ReadFile(rawLogPath); err == nil {
+			if bytes.Contains(data, []byte("nyala timing: first frame emitted")) {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return true
+		}
+		select {
+		case <-childDone:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
+}
+
+func hostCPUModel(ctx context.Context) string {
+	switch runtime.GOOS {
+	case "linux":
+		data, err := os.ReadFile("/proc/cpuinfo")
+		if err != nil {
+			return "unknown"
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if strings.HasPrefix(line, "model name") {
+				if _, val, ok := strings.Cut(line, ":"); ok {
+					return strings.TrimSpace(val)
+				}
+			}
+		}
+	case "darwin":
+		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(tctx, "sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				return s
+			}
+		}
+	}
+	return "unknown"
+}

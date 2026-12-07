@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -280,10 +281,18 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	var focusReportingArmed atomic.Bool
 	// Register the post-restore report defer after setupViewer succeeds and
 	// before restoreTerminal so LIFO restores the terminal first, writes the
-	// quit summary to tty rather than a caller's captured stdout, and flushes
-	// any mid-frame diagnostics to stderr on the normal screen.
+	// quit summary to tty rather than a caller's captured stdout, mirrors an
+	// armed fps summary to redirected stderr for host benchmark scripts, and
+	// flushes any mid-frame diagnostics to stderr on the normal screen.
 	defer func() {
-		printStreamSummary(tty, fps, ingest)
+		var summary bytes.Buffer
+		printStreamSummary(&summary, fps, ingest)
+		if summary.Len() > 0 {
+			_, _ = tty.Write(summary.Bytes())
+			if fps != nil && !cterm.IsTerminal(os.Stderr.Fd()) {
+				_, _ = os.Stderr.Write(summary.Bytes())
+			}
+		}
 		if session != nil {
 			session.flushWarnings(os.Stderr)
 		}
@@ -355,6 +364,9 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	winch, stopResize := notifyResize(fd)
 	defer stopResize()
 
+	quitSig, stopQuit := notifyQuit()
+	defer stopQuit()
+
 	// done stops the control goroutine when Stream returns.
 	done := make(chan struct{})
 	defer close(done)
@@ -378,7 +390,7 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 	diff := &block.GridDiff{}
 	st.SetDiff(diff)
 
-	s := &streamSession{eng: eng, st: st, tty: sessionTTY, fd: fd, keySender: keySender, outcomes: outcomes, ctl: ctl, diff: diff, fps: fps, launchURL: url, version: version, pointerWake: make(chan struct{}, 1), forcedBackend: forced}
+	s := &streamSession{eng: eng, st: st, tty: sessionTTY, fd: fd, keySender: keySender, outcomes: outcomes, ctl: ctl, diff: diff, fps: fps, quitSig: quitSig, launchURL: url, version: version, pointerWake: make(chan struct{}, 1), forcedBackend: forced}
 	session = s
 	// Clear the screen and draw the bar immediately, with a blank page region
 	// and the launch URL: the first user feedback is the bar, not a text cue.
@@ -419,6 +431,9 @@ func Stream(eng Engine, url string, tty *os.File, colourFlag, mode, blocks, kitt
 		navigated <- eng.Navigate(url)
 	}()
 	if nerr := s.waitForNavigate(winch, keys, navigated); nerr != nil {
+		if errors.Is(nerr, errGracefulQuit) {
+			return nil
+		}
 		return nerr
 	}
 	return s.loop(winch, keys)
@@ -649,6 +664,9 @@ type streamSession struct {
 	// that never shows the badge starts no ticker.
 	fpsTicker *time.Ticker
 	fpsBeat   <-chan time.Time
+	// quitSig receives SIGUSR1 on Unix so a host benchmark wrapper can request
+	// a clean exit identical to pressing Ctrl+Q without a PTY proxy.
+	quitSig <-chan os.Signal
 	// lastTitle is the last terminal title maybeEmitTitle wrote, so a
 	// repeated title costs one string compare and no terminal write.
 	// Producer-goroutine only.
@@ -1113,6 +1131,8 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			if err := s.resize(); err != nil {
 				return err
 			}
+		case <-s.quitSig:
+			return nil
 		case err := <-controlErrors:
 			return err
 		case now := <-s.fpsBeat:
@@ -1752,6 +1772,8 @@ func (s *streamSession) waitForNavigate(winch <-chan os.Signal, keys <-chan keyE
 			if err := s.resize(); err != nil {
 				return err
 			}
+		case <-s.quitSig:
+			return errGracefulQuit
 		case err := <-controlErrors:
 			return err
 		case ev, ok := <-keys:
