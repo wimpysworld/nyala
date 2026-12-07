@@ -263,7 +263,7 @@ end run
 `, appPath)
 }
 
-func launchDarwinTerminal(ctx context.Context, termName, appPath string, res resolution, workDir string, childArgs []string, donePath string) error {
+func launchDarwinTerminal(ctx context.Context, termName, appPath string, res resolution, workDir string, childArgs []string, donePath string, waitTimeout time.Duration) error {
 	osascript, err := exec.LookPath("osascript")
 	if err != nil {
 		return fmt.Errorf("osascript not found: %w", err)
@@ -278,27 +278,27 @@ func launchDarwinTerminal(ctx context.Context, termName, appPath string, res res
 
 	switch strings.ToLower(strings.TrimSpace(termName)) {
 	case "iterm2":
-		return launchDarwinITerm2(ctx, osascript, appPath, res, scriptPath, donePath)
+		return launchDarwinITerm2(ctx, osascript, appPath, res, scriptPath, donePath, waitTimeout)
 	case "ghostty":
-		return launchDarwinGhostty(ctx, osascript, appPath, res, workDir, scriptPath, donePath)
+		return launchDarwinGhostty(ctx, osascript, appPath, res, workDir, scriptPath, donePath, waitTimeout)
 	default:
 		return fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, current)", termName)
 	}
 }
 
-func launchDarwinITerm2(ctx context.Context, osascript, appPath string, res resolution, scriptPath, donePath string) error {
+func launchDarwinITerm2(ctx context.Context, osascript, appPath string, res resolution, scriptPath, donePath string, waitTimeout time.Duration) error {
 	//nolint:gosec // osascript is resolved via exec.LookPath
 	out, err := exec.CommandContext(ctx, osascript, "-e", buildITerm2AppleScript(appPath, res), "--", scriptPath).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("launch iTerm2 (%s) via osascript: %w (%s)", appPath, err, strings.TrimSpace(string(out)))
 	}
 	winID := strings.TrimSpace(string(out))
-	err = waitForDarwinDone(ctx, donePath)
+	err = waitForDarwinDone(ctx, donePath, waitTimeout)
 	closeDarwinWindow(osascript, buildITerm2CloseAppleScript(appPath), winID)
 	return err
 }
 
-func launchDarwinGhostty(ctx context.Context, osascript, appPath string, res resolution, workDir, scriptPath, donePath string) error {
+func launchDarwinGhostty(ctx context.Context, osascript, appPath string, res resolution, workDir, scriptPath, donePath string, waitTimeout time.Duration) error {
 	//nolint:gosec // osascript is resolved via exec.LookPath
 	out, err := exec.CommandContext(ctx, osascript, "-e", buildGhosttyLaunchAppleScript(appPath), "--", workDir, scriptPath).CombinedOutput()
 	if err != nil {
@@ -317,22 +317,36 @@ func launchDarwinGhostty(ctx context.Context, osascript, appPath string, res res
 			resizeResult)
 	}
 
-	err = waitForDarwinDone(ctx, donePath)
+	err = waitForDarwinDone(ctx, donePath, waitTimeout)
 	closeDarwinWindow(osascript, buildGhosttyCloseAppleScript(appPath), winID)
 	return err
 }
 
-func waitForDarwinDone(ctx context.Context, donePath string) error {
+func waitForDarwinDone(ctx context.Context, donePath string, timeout time.Duration) error {
+	isDone := func() bool {
+		info, err := os.Stat(donePath)
+		return err == nil && info.Size() > 0
+	}
+	if isDone() {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if info, statErr := os.Stat(donePath); statErr == nil && info.Size() > 0 {
-			return nil
-		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-timer.C:
+			if isDone() {
+				return nil
+			}
+			return fmt.Errorf("timed out after %s waiting for macOS benchmark window to finish", timeout)
 		case <-ticker.C:
+			if isDone() {
+				return nil
+			}
 		}
 	}
 }

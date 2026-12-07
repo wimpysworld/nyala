@@ -573,7 +573,8 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 
 			var runErr error
 			if runtime.GOOS == "darwin" {
-				runErr = launchDarwinTerminal(ctx, item.Terminal, termPaths[item.Terminal], item.Resolution, workDir, childArgs, donePath)
+				waitTimeout := max(opts.warmupTimeout, 0) + opts.duration + 30*time.Second
+				runErr = launchDarwinTerminal(ctx, item.Terminal, termPaths[item.Terminal], item.Resolution, workDir, childArgs, donePath, waitTimeout)
 			} else {
 				_, termArgs, cerr := terminalCommand(item.Terminal, item.Resolution, workDir, childArgs)
 				if cerr != nil {

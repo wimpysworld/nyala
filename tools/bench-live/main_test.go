@@ -254,3 +254,18 @@ func TestRunNyalaTimedWarmupTimeout(t *testing.T) {
 		t.Fatalf("runNyalaTimed() error = %v, want warmup timeout error", err)
 	}
 }
+
+func TestWaitForDarwinDoneTimeout(t *testing.T) {
+	donePath := filepath.Join(t.TempDir(), "child-done")
+	if err := os.WriteFile(donePath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) = %v", donePath, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	err := waitForDarwinDone(ctx, donePath, 50*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "timed out after 50ms waiting for macOS benchmark window to finish") {
+		t.Fatalf("waitForDarwinDone() error = %v, want timeout error", err)
+	}
+}
