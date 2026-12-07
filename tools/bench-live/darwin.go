@@ -129,7 +129,10 @@ func buildLaunchScriptContent(workDir string, argv []string) string {
 			b.WriteByte('\n')
 		}
 	}
-	b.WriteString("exec env -u TERM -u TERM_PROGRAM -u TERM_PROGRAM_VERSION -u KITTY_WINDOW_ID -u GHOSTTY_RESOURCES_DIR -u TMUX -u TMUX_PANE -u ZELLIJ -u ZELLIJ_SESSION_NAME -u ITERM_SESSION_ID -u LC_TERMINAL -u LC_TERMINAL_VERSION -u HERDR_ENV -u HERDR_PANE_ID")
+	// Only strip outer multiplexer markers; keep TERM, TERM_PROGRAM,
+	// ITERM_SESSION_ID, LC_TERMINAL, and GHOSTTY_* set by the newly spawned
+	// macOS terminal window.
+	b.WriteString("exec env -u TMUX -u TMUX_PANE -u ZELLIJ -u ZELLIJ_SESSION_NAME -u STY -u HERDR_ENV -u HERDR_PANE_ID")
 	for _, a := range argv {
 		b.WriteByte(' ')
 		b.WriteString(shellQuote(a))

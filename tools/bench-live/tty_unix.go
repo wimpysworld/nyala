@@ -18,21 +18,35 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openAndProbeTTY(waitSettle bool, expect resolution) (*os.File, terminalInfo, error) {
+func openTTY() (ttyPair, error) {
+	// Prefer the inherited PTY (os.Stdin/os.Stdout, e.g. /dev/ttysNNN on macOS)
+	// over /dev/tty: on Darwin, poll(2) on /dev/tty returns POLLNVAL, which
+	// causes nyala's key reader to treat stdin as closed immediately.
+	if cterm.IsTerminal(os.Stdin.Fd()) && cterm.IsTerminal(os.Stdout.Fd()) {
+		return ttyPair{in: os.Stdin, out: os.Stdout, owned: false}, nil
+	}
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		return nil, terminalInfo{}, fmt.Errorf("open /dev/tty (run in an interactive host terminal): %w", err)
+		return ttyPair{}, fmt.Errorf("open /dev/tty (run in an interactive host terminal): %w", err)
 	}
-	fd := int(tty.Fd())
 	if !cterm.IsTerminal(tty.Fd()) {
 		_ = tty.Close()
-		return nil, terminalInfo{}, errors.New("/dev/tty is not an interactive terminal")
+		return ttyPair{}, errors.New("/dev/tty is not an interactive terminal")
 	}
+	return ttyPair{in: tty, out: tty, owned: true}, nil
+}
+
+func openAndProbeTTY(waitSettle bool, expect resolution) (ttyPair, terminalInfo, error) {
+	tty, err := openTTY()
+	if err != nil {
+		return ttyPair{}, terminalInfo{}, err
+	}
+	fd := int(tty.in.Fd())
 
 	ws, err := readSettledWinsize(fd, waitSettle, expect)
 	if err != nil || ws.Col == 0 || ws.Row == 0 {
 		_ = tty.Close()
-		return nil, terminalInfo{}, fmt.Errorf("read terminal size: %w", err)
+		return ttyPair{}, terminalInfo{}, fmt.Errorf("read terminal size: %w", err)
 	}
 
 	info := terminalInfo{
@@ -48,10 +62,10 @@ func openAndProbeTTY(waitSettle bool, expect resolution) (*os.File, terminalInfo
 	}
 
 	// Probe XTVERSION and CSI 16t behind a DA1 fence before launching Nyala.
-	if oldState, err := cterm.MakeRaw(tty.Fd()); err == nil {
-		_, _ = tty.WriteString("\x1b[16t\x1b[>0q\x1b[c")
+	if oldState, err := cterm.MakeRaw(tty.in.Fd()); err == nil {
+		_, _ = tty.out.WriteString("\x1b[16t\x1b[>0q\x1b[c")
 		raw := readProbeUntilDA1(fd, 250*time.Millisecond)
-		_ = cterm.Restore(tty.Fd(), oldState)
+		_ = cterm.Restore(tty.in.Fd(), oldState)
 
 		xt, cw, ch := parseTerminalProbe(raw)
 		info.XTVersion = xt
@@ -177,7 +191,7 @@ func hasDA1Reply(buf []byte) bool {
 	return false
 }
 
-func runNyalaTimed(ctx context.Context, tty *os.File, binPath string, nyalaArgs []string, rawLogPath string, warmupTimeout, duration time.Duration) error {
+func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs []string, rawLogPath string, warmupTimeout, duration time.Duration) error {
 	//nolint:gosec // rawLogPath is created by os.CreateTemp inside outDir
 	logFile, err := os.OpenFile(rawLogPath, os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -187,8 +201,8 @@ func runNyalaTimed(ctx context.Context, tty *os.File, binPath string, nyalaArgs 
 
 	//nolint:gosec // binPath is the configured local nyala executable
 	cmd := exec.CommandContext(ctx, binPath, nyalaArgs...)
-	cmd.Stdin = tty
-	cmd.Stdout = tty
+	cmd.Stdin = tty.in
+	cmd.Stdout = tty.out
 	cmd.Stderr = logFile
 	cmd.Env = append(os.Environ(), "NYALA_FPS_TIMING=1", "NYALA_DEBUG_TIMING=1")
 

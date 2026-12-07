@@ -5,15 +5,14 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"time"
 )
 
-func openAndProbeTTY(bool, resolution) (*os.File, terminalInfo, error) {
-	return nil, terminalInfo{}, errors.New("bench-live requires a Unix host terminal (Linux or macOS)")
+func openAndProbeTTY(bool, resolution) (ttyPair, terminalInfo, error) {
+	return ttyPair{}, terminalInfo{}, errors.New("bench-live requires a Unix host terminal (Linux or macOS)")
 }
 
-func runNyalaTimed(context.Context, *os.File, string, []string, string, time.Duration, time.Duration) error {
+func runNyalaTimed(context.Context, ttyPair, string, []string, string, time.Duration, time.Duration) error {
 	return errors.New("bench-live requires a Unix host terminal (Linux or macOS)")
 }
 

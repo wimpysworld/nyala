@@ -23,6 +23,19 @@ import (
 
 const aquariumURL = "https://webglsamples.org/aquarium/aquarium.html"
 
+type ttyPair struct {
+	in    *os.File
+	out   *os.File
+	owned bool
+}
+
+func (p ttyPair) Close() error {
+	if p.owned && p.in != nil {
+		return p.in.Close()
+	}
+	return nil
+}
+
 type terminalInfo struct {
 	Cols        int    `json:"cols"`
 	Rows        int    `json:"rows"`

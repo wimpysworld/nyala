@@ -151,8 +151,13 @@ func TestBuildAllPlan(t *testing.T) {
 		t.Fatalf("unexpected Ghostty resize AppleScript:\n%s", ghosttyResize)
 	}
 	launchSH := buildLaunchScriptContent("/tmp/work", []string{"/bin/bench-live", "-child"})
-	if !strings.HasPrefix(launchSH, "#!/bin/sh\n") || !strings.Contains(launchSH, "exec env ") {
+	if !strings.HasPrefix(launchSH, "#!/bin/sh\n") || !strings.Contains(launchSH, "exec env -u TMUX ") {
 		t.Fatalf("unexpected launch script:\n%s", launchSH)
+	}
+	for _, keep := range []string{"-u TERM ", "-u TERM_PROGRAM ", "-u ITERM_SESSION_ID "} {
+		if strings.Contains(launchSH, keep) {
+			t.Fatalf("macOS launch script must not unset newly spawned terminal env (%s):\n%s", keep, launchSH)
+		}
 	}
 }
 
