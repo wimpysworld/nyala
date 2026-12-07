@@ -4,11 +4,13 @@
 package sixel
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"io"
+	"math/bits"
 	"strconv"
 	"sync"
 
@@ -16,20 +18,25 @@ import (
 )
 
 const (
-	specialChNr = byte(0x6d)
-	specialChCr = byte(0x64)
 	repeatLimit = 8192
 
 	parallelBandWorkThreshold = 39_000_000
 	parallelMapPixelThreshold = 500_000
 )
 
+var colourSelectTable = buildColourSelectTable()
+
+func buildColourSelectTable() [256]string {
+	var t [256]string
+	for i := range t {
+		t[i] = "#" + strconv.Itoa(i)
+	}
+	return t
+}
+
 type bandScratch struct {
 	out    []byte
 	bitset []byte
-	seen   []uint16
-	right  []int
-	gen    uint16
 }
 
 // opaqueEncoder is the subset of mattn/go-sixel's encoder used by Nyala.
@@ -60,6 +67,7 @@ func (e *opaqueEncoder) encode(img image.Image) error {
 	e.dropResizedScratch(bounds)
 	var paletted *image.Paletted
 	var rgba *image.RGBA
+	var ycbcr *image.YCbCr
 	var exact bool
 	switch p := img.(type) {
 	case *image.Paletted:
@@ -80,23 +88,32 @@ func (e *opaqueEncoder) encode(img image.Image) error {
 		e.paletted = paletted
 		rgba = p
 	case *image.YCbCr:
-		rgba = e.toRGBA(p)
+		ycbcr = p
 	default:
 		return fmt.Errorf("unsupported image type %T", img)
 	}
 	if !exact {
-		sample := e.Sample(rgba)
-		if !e.Reuse(rgba.Bounds(), sample) {
-			e.Requantise(rgba.Bounds(), sample, colours-1)
+		var sample *image.RGBA
+		if ycbcr != nil {
+			sample = e.SampleYCbCr(ycbcr)
+		} else {
+			sample = e.Sample(rgba)
+		}
+		if !e.Reuse(bounds, sample) {
+			e.Requantise(bounds, sample, colours-1)
 		}
 		framePalette := e.Palette
 		if paletted == nil {
-			paletted = reusablePaletted(e.paletted, rgba.Bounds(), framePalette)
+			paletted = reusablePaletted(e.paletted, bounds, framePalette)
 			e.paletted = paletted
 		} else {
 			paletted.Palette = framePalette
 		}
-		mapPaletted(paletted, rgba, e.LUT)
+		if ycbcr != nil {
+			mapPalettedYCbCr(paletted, ycbcr, e.LUT)
+		} else {
+			mapPaletted(paletted, rgba, e.LUT)
+		}
 	} else {
 		// Leaving the adaptive path invalidates the retained palette; the
 		// next adaptive frame re-quantises from scratch.
@@ -138,8 +155,12 @@ func (e *opaqueEncoder) appendBands(dst []byte, paletted *image.Paletted) []byte
 	width, height := bounds.Dx(), bounds.Dy()
 	bandCount := (height + 5) / 6
 	workers := palette.WorkerCount()
-	if !parallelBands(len(paletted.Palette), width, bandCount, workers) ||
-		!parallelBands(presentColourCount(paletted), width, bandCount, workers) {
+	if !parallelBands(len(paletted.Palette), width, bandCount, workers) {
+		e.growBandScratch(1)
+		return appendBandRange(dst, paletted, &e.band[0], 0, bandCount)
+	}
+	needed := (parallelBandWorkThreshold + width*bandCount - 1) / (width * bandCount)
+	if !hasAtLeastColours(paletted, needed) {
 		e.growBandScratch(1)
 		return appendBandRange(dst, paletted, &e.band[0], 0, bandCount)
 	}
@@ -181,127 +202,153 @@ func parallelBands(presentColours, width, bandCount, workers int) bool {
 	return workers > 1 && bandCount >= 120 && presentColours*width*bandCount >= parallelBandWorkThreshold
 }
 
-func presentColourCount(paletted *image.Paletted) int {
+func hasAtLeastColours(paletted *image.Paletted, needed int) bool {
+	if needed <= 0 {
+		return true
+	}
 	var present [256]bool
 	count := 0
 	bounds := paletted.Bounds()
+	w := bounds.Dx()
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		offset := paletted.PixOffset(bounds.Min.X, y)
-		for _, pix := range paletted.Pix[offset : offset+bounds.Dx()] {
+		for _, pix := range paletted.Pix[offset : offset+w] {
 			if !present[pix] {
 				present[pix] = true
 				count++
+				if count >= needed {
+					return true
+				}
 			}
 		}
 	}
-	return count
+	return false
 }
 
 func appendBandRange(dst []byte, paletted *image.Paletted, scratch *bandScratch, first, last int) []byte {
 	srcBounds := paletted.Bounds()
 	width := srcBounds.Dx()
-	paletteSize := len(paletted.Palette)
+	height := srcBounds.Dy()
+	paletteSize := min(len(paletted.Palette), 256)
 	bufSize := width * paletteSize
 	buf := scratch.bitset
 	if cap(buf) < bufSize {
 		buf = make([]byte, bufSize)
 	} else {
 		buf = buf[:bufSize]
-		clear(buf)
 	}
-	seen := scratch.seen
-	if cap(seen) < paletteSize {
-		seen = make([]uint16, paletteSize)
-	} else {
-		seen = seen[:paletteSize]
-	}
-	right := scratch.right
-	if cap(right) < paletteSize {
-		right = make([]int, paletteSize)
-	} else {
-		right = right[:paletteSize]
-		clear(right)
-	}
-	ch0 := specialChCr
-	if first == 0 {
-		ch0 = specialChNr
-	}
+	var seen [256]uint32
+	var left [256]int
+	var right [256]int
+	var gen uint32
 	for z := first; z < last; z++ {
-		scratch.gen++
-		if scratch.gen == 0 {
-			clear(seen)
-			scratch.gen = 1
-		}
-		gen := scratch.gen
+		gen++
 		if z > 0 {
 			dst = append(dst, '-')
-			ch0 = specialChNr
 		}
 		for p := range 6 {
 			y := z*6 + p
-			if y >= srcBounds.Dy() {
-				continue
+			if y >= height {
+				break
 			}
 			rowMask := byte(1 << uint(p))
 			offset := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y)
-			row := paletted.Pix[offset : offset+srcBounds.Dx()]
+			row := paletted.Pix[offset : offset+width : offset+width]
 			for x, pix := range row {
-				idx := int(pix)
-				seen[idx] = gen
-				buf[width*idx+x] |= rowMask
-				if x >= right[idx] {
-					right[idx] = x + 1
+				if seen[pix] != gen {
+					seen[pix] = gen
+					left[pix] = x
+					right[pix] = x
+				} else {
+					left[pix] = min(left[pix], x)
+					right[pix] = max(right[pix], x)
 				}
+				buf[width*int(pix)+x] |= rowMask
 			}
 		}
+		firstInBand := true
 		for n := range paletteSize {
 			if seen[n] != gen {
 				continue
 			}
-			if ch0 == specialChCr {
+			if !firstInBand {
 				dst = append(dst, '$')
 			}
+			firstInBand = false
 			dst = appendColourSelect(dst, n)
-			count := 0
+			l, r := left[n], right[n]+1
+			if l > 0 {
+				dst = appendRun(dst, 0, l)
+			}
 			base := width * n
-			for x := range right[n] {
-				ch := buf[base+x]
-				buf[base+x] = 0
-				if ch0 < 0x40 && ch != ch0 {
-					dst = appendRun(dst, ch0, count)
-					count = 0
+			plane := buf[base : base+r : base+r]
+			x := l
+			for x < r {
+				ch := plane[x]
+				if ch == 0 {
+					z0 := x
+					x++
+					for x+8 <= r {
+						w := binary.LittleEndian.Uint64(plane[x : x+8])
+						if w != 0 {
+							x += bits.TrailingZeros64(w) >> 3
+							goto emitZero
+						}
+						x += 8
+					}
+					for x < r && plane[x] == 0 {
+						x++
+					}
+				emitZero:
+					dst = appendRun(dst, 0, x-z0)
+					continue
 				}
-				ch0 = ch
-				count++
+				c0 := x
+				plane[x] = 0
+				x++
+				for x < r && plane[x] == ch {
+					plane[x] = 0
+					x++
+				}
+				dst = appendRun(dst, ch, x-c0)
 			}
-			right[n] = 0
-			if ch0 != 0 {
-				dst = appendRun(dst, ch0, count)
-			}
-			ch0 = specialChCr
 		}
 	}
 	scratch.bitset = buf
-	scratch.seen = seen
-	scratch.right = right
 	return dst
 }
 
 func appendColourRegister(dst []byte, n int, r, g, b uint32) []byte {
-	dst = append(dst, '#')
-	dst = strconv.AppendInt(dst, int64(n), 10)
+	dst = appendColourSelect(dst, n)
 	dst = append(dst, ';', '2', ';')
-	dst = strconv.AppendInt(dst, int64(r), 10)
+	dst = appendSmallInt(dst, int(r))
 	dst = append(dst, ';')
-	dst = strconv.AppendInt(dst, int64(g), 10)
+	dst = appendSmallInt(dst, int(g))
 	dst = append(dst, ';')
-	dst = strconv.AppendInt(dst, int64(b), 10)
-	return dst
+	return appendSmallInt(dst, int(b))
 }
 
 func appendColourSelect(dst []byte, n int) []byte {
+	if n >= 0 && n < len(colourSelectTable) {
+		return append(dst, colourSelectTable[n]...)
+	}
 	dst = append(dst, '#')
 	return strconv.AppendInt(dst, int64(n), 10)
+}
+
+func appendSmallInt(dst []byte, v int) []byte {
+	switch {
+	case v < 10:
+		return append(dst, byte('0'+v)) //nolint:gosec // single ASCII digit
+	case v < 100:
+		return append(dst, byte('0'+v/10), byte('0'+v%10)) //nolint:gosec // two ASCII digits
+	case v < 1000:
+		return append(dst, byte('0'+v/100), byte('0'+(v/10)%10), byte('0'+v%10)) //nolint:gosec // three ASCII digits
+	case v < 10000:
+		return append(dst, byte('0'+v/1000), byte('0'+(v/100)%10), byte('0'+(v/10)%10), byte('0'+v%10)) //nolint:gosec // four ASCII digits
+	default:
+		return strconv.AppendInt(dst, int64(v), 10)
+	}
 }
 
 func appendRun(dst []byte, ch byte, count int) []byte {
@@ -310,9 +357,7 @@ func appendRun(dst []byte, ch byte, count int) []byte {
 	}
 	sixel := 63 + ch
 	for ; count > repeatLimit; count -= repeatLimit {
-		dst = append(dst, '!')
-		dst = strconv.AppendInt(dst, int64(repeatLimit), 10)
-		dst = append(dst, sixel)
+		dst = append(dst, '!', '8', '1', '9', '2', sixel)
 	}
 	switch count {
 	case 1:
@@ -323,7 +368,7 @@ func appendRun(dst []byte, ch byte, count int) []byte {
 		return append(dst, sixel, sixel, sixel)
 	default:
 		dst = append(dst, '!')
-		dst = strconv.AppendInt(dst, int64(count), 10)
+		dst = appendSmallInt(dst, count)
 		return append(dst, sixel)
 	}
 }
@@ -362,15 +407,140 @@ func parallelMapping(pixels, workers int) bool {
 
 func mapPalettedRows(dst *image.Paletted, src *image.RGBA, lut []uint8, first, last int) {
 	bounds := src.Bounds()
+	w := bounds.Dx()
+	lutTable := lut[:1<<15]
 	for y := first; y < last; y++ {
 		srcOffset := src.PixOffset(bounds.Min.X, y)
 		dstOffset := dst.PixOffset(bounds.Min.X, y)
-		for range bounds.Dx() {
-			dst.Pix[dstOffset] = lut[int(src.Pix[srcOffset]>>3)<<10|int(src.Pix[srcOffset+1]>>3)<<5|int(src.Pix[srcOffset+2]>>3)]
-			srcOffset += 4
-			dstOffset++
+		srcRow := src.Pix[srcOffset : srcOffset+w*4 : srcOffset+w*4]
+		dstRow := dst.Pix[dstOffset : dstOffset+w : dstOffset+w]
+		for x := range w {
+			p := x * 4
+			dstRow[x] = lutTable[int(srcRow[p]>>3)<<10|int(srcRow[p+1]>>3)<<5|int(srcRow[p+2]>>3)]
 		}
 	}
+}
+
+func mapPalettedYCbCr(dst *image.Paletted, src *image.YCbCr, lut []uint8) {
+	bounds := src.Bounds()
+	workers := palette.WorkerCount()
+	if !parallelMapping(bounds.Dx()*bounds.Dy(), workers) {
+		mapPalettedYCbCrRows(dst, src, lut, bounds.Min.Y, bounds.Max.Y)
+		return
+	}
+	workers = min(workers, bounds.Dy())
+	var wg sync.WaitGroup
+	for worker := range workers {
+		lo := bounds.Min.Y + bounds.Dy()*worker/workers
+		hi := bounds.Min.Y + bounds.Dy()*(worker+1)/workers
+		wg.Go(func() {
+			mapPalettedYCbCrRows(dst, src, lut, lo, hi)
+		})
+	}
+	wg.Wait()
+}
+
+func mapPalettedYCbCrRows(dst *image.Paletted, src *image.YCbCr, lut []uint8, first, last int) {
+	bounds := src.Bounds()
+	w := bounds.Dx()
+	lutTable := lut[:1<<15]
+	if src.SubsampleRatio == image.YCbCrSubsampleRatio420 && bounds.Min.X%2 == 0 {
+		cw := (w + 1) / 2
+		pairs := w / 2
+		y := first
+		if y < last && y&1 != 0 {
+			mapPalettedYCbCr420Row(dst, src, lutTable, bounds.Min.X, w, cw, pairs, y)
+			y++
+		}
+		for ; y+1 < last; y += 2 {
+			yOff0 := src.YOffset(bounds.Min.X, y)
+			yOff1 := src.YOffset(bounds.Min.X, y+1)
+			cOff := src.COffset(bounds.Min.X, y)
+			dOff0 := dst.PixOffset(bounds.Min.X, y)
+			dOff1 := dst.PixOffset(bounds.Min.X, y+1)
+			yRow0 := src.Y[yOff0 : yOff0+w : yOff0+w]
+			yRow1 := src.Y[yOff1 : yOff1+w : yOff1+w]
+			cbRow := src.Cb[cOff : cOff+cw : cOff+cw]
+			crRow := src.Cr[cOff : cOff+cw : cOff+cw]
+			dstRow0 := dst.Pix[dOff0 : dOff0+w : dOff0+w]
+			dstRow1 := dst.Pix[dOff1 : dOff1+w : dOff1+w]
+			for cx := range pairs {
+				cb1 := int32(cbRow[cx]) - 128
+				cr1 := int32(crRow[cx]) - 128
+				rCr := 91881 * cr1
+				gCbCr := -22554*cb1 - 46802*cr1
+				bCb := 116130 * cb1
+
+				x := cx * 2
+				dstRow0[x] = lutTable[ycbcrLUTKey(yRow0[x], rCr, gCbCr, bCb)]
+				dstRow0[x+1] = lutTable[ycbcrLUTKey(yRow0[x+1], rCr, gCbCr, bCb)]
+				dstRow1[x] = lutTable[ycbcrLUTKey(yRow1[x], rCr, gCbCr, bCb)]
+				dstRow1[x+1] = lutTable[ycbcrLUTKey(yRow1[x+1], rCr, gCbCr, bCb)]
+			}
+			if w&1 != 0 {
+				x := w - 1
+				cb1 := int32(cbRow[pairs]) - 128
+				cr1 := int32(crRow[pairs]) - 128
+				rCr := 91881 * cr1
+				gCbCr := -22554*cb1 - 46802*cr1
+				bCb := 116130 * cb1
+				dstRow0[x] = lutTable[ycbcrLUTKey(yRow0[x], rCr, gCbCr, bCb)]
+				dstRow1[x] = lutTable[ycbcrLUTKey(yRow1[x], rCr, gCbCr, bCb)]
+			}
+		}
+		if y < last {
+			mapPalettedYCbCr420Row(dst, src, lutTable, bounds.Min.X, w, cw, pairs, y)
+		}
+		return
+	}
+	for y := first; y < last; y++ {
+		dOff := dst.PixOffset(bounds.Min.X, y)
+		dstRow := dst.Pix[dOff : dOff+w : dOff+w]
+		for x := range w {
+			sx := bounds.Min.X + x
+			yi := src.YOffset(sx, y)
+			ci := src.COffset(sx, y)
+			r, g, b := color.YCbCrToRGB(src.Y[yi], src.Cb[ci], src.Cr[ci])
+			dstRow[x] = lutTable[int(r>>3)<<10|int(g>>3)<<5|int(b>>3)]
+		}
+	}
+}
+
+func mapPalettedYCbCr420Row(dst *image.Paletted, src *image.YCbCr, lutTable []uint8, minX, w, cw, pairs, y int) {
+	yOff := src.YOffset(minX, y)
+	cOff := src.COffset(minX, y)
+	dOff := dst.PixOffset(minX, y)
+	yRow := src.Y[yOff : yOff+w : yOff+w]
+	cbRow := src.Cb[cOff : cOff+cw : cOff+cw]
+	crRow := src.Cr[cOff : cOff+cw : cOff+cw]
+	dstRow := dst.Pix[dOff : dOff+w : dOff+w]
+	for cx := range pairs {
+		cb1 := int32(cbRow[cx]) - 128
+		cr1 := int32(crRow[cx]) - 128
+		rCr := 91881 * cr1
+		gCbCr := -22554*cb1 - 46802*cr1
+		bCb := 116130 * cb1
+
+		x := cx * 2
+		dstRow[x] = lutTable[ycbcrLUTKey(yRow[x], rCr, gCbCr, bCb)]
+		dstRow[x+1] = lutTable[ycbcrLUTKey(yRow[x+1], rCr, gCbCr, bCb)]
+	}
+	if w&1 != 0 {
+		x := w - 1
+		cb1 := int32(cbRow[pairs]) - 128
+		cr1 := int32(crRow[pairs]) - 128
+		dstRow[x] = lutTable[ycbcrLUTKey(yRow[x], 91881*cr1, -22554*cb1-46802*cr1, 116130*cb1)]
+	}
+}
+
+// ycbcrLUTKey matches color.YCbCrToRGB bit-for-bit and packs the top 5 bits of
+// R, G, and B directly into the 15-bit RGB555 LUT index.
+func ycbcrLUTKey(y uint8, rCr, gCbCr, bCb int32) int {
+	yy1 := int32(y) * 0x10101
+	r := min(max((yy1+rCr)>>19, 0), 31)
+	g := min(max((yy1+gCbCr)>>19, 0), 31)
+	b := min(max((yy1+bCb)>>19, 0), 31)
+	return int(r)<<10 | int(g)<<5 | int(b)
 }
 
 func palettedFromOpaquePixelsInto(dst *image.Paletted, bounds image.Rectangle, pix []byte, offset func(int, int) int, maxColours int) (*image.Paletted, bool) {

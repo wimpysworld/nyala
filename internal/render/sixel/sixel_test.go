@@ -462,12 +462,15 @@ func TestRenderReusesFrameScratchAndReplacesItOnResize(t *testing.T) {
 	if err := r.Render(frame, &first); err != nil {
 		t.Fatal(err)
 	}
-	rgba, paletted := r.enc.rgba, r.enc.paletted
-	if rgba == nil || paletted == nil || len(r.enc.LUT) != 1<<15 {
+	paletted := r.enc.paletted
+	if r.enc.rgba != nil {
+		t.Fatal("YCbCr path unexpectedly materialised an intermediate RGBA buffer")
+	}
+	if paletted == nil || len(r.enc.LUT) != 1<<15 {
 		t.Fatal("renderer did not retain complete frame scratch")
 	}
-	if cap(rgba.Pix) != 32*18*4 || cap(paletted.Pix) != 32*18 || cap(r.enc.LUT) != 1<<15 {
-		t.Fatalf("retained capacities = RGBA %d, Paletted %d, LUT %d", cap(rgba.Pix), cap(paletted.Pix), cap(r.enc.LUT))
+	if cap(paletted.Pix) != 32*18 || cap(r.enc.LUT) != 1<<15 {
+		t.Fatalf("retained capacities = Paletted %d, LUT %d", cap(paletted.Pix), cap(r.enc.LUT))
 	}
 	if err := r.Render(frame, &second); err != nil {
 		t.Fatal(err)
@@ -475,7 +478,7 @@ func TestRenderReusesFrameScratchAndReplacesItOnResize(t *testing.T) {
 	if !bytes.Equal(second.Bytes(), first.Bytes()) {
 		t.Fatal("reused frame scratch changed repeated payload")
 	}
-	if r.enc.rgba != rgba || r.enc.paletted != paletted {
+	if r.enc.paletted != paletted {
 		t.Fatal("same-size frame replaced retained image scratch")
 	}
 
@@ -491,11 +494,11 @@ func TestRenderReusesFrameScratchAndReplacesItOnResize(t *testing.T) {
 	if !bytes.Equal(got.Bytes(), want.Bytes()) {
 		t.Fatal("resized frame payload differs from fresh encoder")
 	}
-	if r.enc.rgba == rgba || r.enc.paletted == paletted {
+	if r.enc.paletted == paletted {
 		t.Fatal("resize retained stale image scratch")
 	}
-	if cap(r.enc.rgba.Pix) != 19*11*4 || cap(r.enc.paletted.Pix) != 19*11 {
-		t.Fatalf("resized capacities = RGBA %d, Paletted %d", cap(r.enc.rgba.Pix), cap(r.enc.paletted.Pix))
+	if cap(r.enc.paletted.Pix) != 19*11 {
+		t.Fatalf("resized capacity = Paletted %d", cap(r.enc.paletted.Pix))
 	}
 }
 
@@ -506,7 +509,7 @@ func TestRenderReplacesFrameScratchWhenOriginChanges(t *testing.T) {
 	if err := r.Render(first, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	rgba, paletted := r.enc.rgba, r.enc.paletted
+	paletted := r.enc.paletted
 
 	var want, got bytes.Buffer
 	var fresh Renderer
@@ -519,7 +522,7 @@ func TestRenderReplacesFrameScratchWhenOriginChanges(t *testing.T) {
 	if !bytes.Equal(got.Bytes(), want.Bytes()) {
 		t.Fatal("origin-changed frame payload differs from fresh encoder")
 	}
-	if r.enc.rgba == rgba || r.enc.paletted == paletted {
+	if r.enc.paletted == paletted {
 		t.Fatal("origin change retained stale image scratch")
 	}
 }
@@ -790,19 +793,17 @@ func TestParallelBandsRetainWorkerScratch(t *testing.T) {
 	want := append([]byte(nil), enc.appendBandsParallel(nil, img, 4)...)
 	type addresses struct {
 		out, bitset *byte
-		seen        *uint16
-		right       *int
 	}
 	before := make([]addresses, len(enc.band))
 	for i := range enc.band {
-		before[i] = addresses{&enc.band[i].out[0], &enc.band[i].bitset[0], &enc.band[i].seen[0], &enc.band[i].right[0]}
+		before[i] = addresses{&enc.band[i].out[0], &enc.band[i].bitset[0]}
 	}
 	got := enc.appendBandsParallel(nil, img, 4)
 	if !bytes.Equal(got, want) {
 		t.Fatal("reused worker payload differs")
 	}
 	for i := range enc.band {
-		after := addresses{&enc.band[i].out[0], &enc.band[i].bitset[0], &enc.band[i].seen[0], &enc.band[i].right[0]}
+		after := addresses{&enc.band[i].out[0], &enc.band[i].bitset[0]}
 		if after != before[i] {
 			t.Fatalf("worker %d replaced retained scratch", i)
 		}
