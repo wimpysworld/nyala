@@ -213,10 +213,14 @@ func cleanTerminalEnv(environ []string) []string {
 }
 
 func checkExpectedGeometry(info terminalInfo, expect resolution) string {
+	return checkExpectedGeometryForOS(info, expect, runtime.GOOS)
+}
+
+func checkExpectedGeometryForOS(info terminalInfo, expect resolution, goos string) string {
 	if expect.W <= 0 || expect.H <= 0 {
 		return ""
 	}
-	tolW := max(info.CellW, 24)
+	tolW := max(info.CellW, 32)
 	tolH := max(info.CellH, 48)
 	dw := info.SurfaceW - expect.W
 	if dw < 0 {
@@ -227,9 +231,14 @@ func checkExpectedGeometry(info terminalInfo, expect resolution) string {
 		dh = -dh
 	}
 	if dw > tolW || dh > tolH {
-		hint := fmt.Sprintf("check MangoWM window_rule for app_id %s and run `mmsg dispatch reload_config`", benchAppID(expect))
-		if diag := queryMangoClientDiag(benchAppID(expect)); diag != "" {
-			hint = diag
+		var hint string
+		if goos == "darwin" {
+			hint = "check macOS window bounds or Accessibility permission for terminal resizing"
+		} else {
+			hint = fmt.Sprintf("check MangoWM window_rule for app_id %s and run `mmsg dispatch reload_config`", benchAppID(expect))
+			if diag := queryMangoClientDiag(benchAppID(expect)); diag != "" {
+				hint = diag
+			}
 		}
 		return fmt.Sprintf("measured surface %dx%d differs from requested %dx%d (%s)",
 			info.SurfaceW, info.SurfaceH, expect.W, expect.H, hint)

@@ -294,3 +294,16 @@ func TestWaitForDarwinDoneTimeout(t *testing.T) {
 		t.Fatalf("waitForDarwinDone() error = %v, want timeout error", err)
 	}
 }
+
+func TestCheckExpectedGeometryForOS(t *testing.T) {
+	// Cell-rounded macOS surfaces within 32x48px (such as iTerm2 scrollbar padding)
+	// must not emit a geometry warning.
+	if got := checkExpectedGeometryForOS(terminalInfo{CellW: 10, CellH: 20, SurfaceW: 1250, SurfaceH: 700}, resolution{W: 1280, H: 720}, "darwin"); got != "" {
+		t.Fatalf("darwin within tolerance warning = %q, want empty", got)
+	}
+	// Larger macOS mismatches must not mention MangoWM or mmsg.
+	gotDarwin := checkExpectedGeometryForOS(terminalInfo{CellW: 10, CellH: 20, SurfaceW: 800, SurfaceH: 600}, resolution{W: 1280, H: 720}, "darwin")
+	if gotDarwin == "" || strings.Contains(gotDarwin, "MangoWM") || strings.Contains(gotDarwin, "mmsg") {
+		t.Fatalf("darwin mismatch warning = %q, want macOS hint without MangoWM/mmsg", gotDarwin)
+	}
+}
