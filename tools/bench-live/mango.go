@@ -149,7 +149,15 @@ func runMangoDispatch(ctx context.Context, mmsgPath, action, clientArg string) {
 	tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	//nolint:gosec // mmsgPath is resolved via exec.LookPath("mmsg")
-	_ = exec.CommandContext(tctx, mmsgPath, "dispatch", action, clientArg).Run()
+	out, err := exec.CommandContext(tctx, mmsgPath, "dispatch", action, clientArg).CombinedOutput()
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	if msg := strings.TrimSpace(string(out)); msg != "" {
+		fmt.Fprintf(os.Stderr, "  WARNING: mmsg dispatch %s %s failed: %v (%s)\n", action, clientArg, err, msg)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "  WARNING: mmsg dispatch %s %s failed: %v\n", action, clientArg, err)
 }
 
 func listMangoClients(ctx context.Context, mmsgPath string) []mangoClient {
