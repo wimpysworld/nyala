@@ -433,11 +433,12 @@ full cross-project run. For reproducible Nyala runs on real host terminals, use
 **Environment.** One machine, OS image, terminal build, and shell, at fixed CPU power
 settings. Record CPU, memory, GPU, terminal, engine revision, project commit, compiler,
 and every flag. Run each project directly in the same session type; never compare a
-multiplexer run with a direct one. Test the three-tier resolution ladder
-(`1920x1080`, `2560x1440`, and `3840x2160`, or `3440x1440` where native display
-height is 1440 px) at a fixed device-pixel ratio, matching rows, columns, cell
-pixels, viewport pixels, and page zoom, preserving each backend's full output
-resolution on the like-for-like track.
+multiplexer run with a direct one. Test the four-tier resolution ladder
+(`1280x720`, `1920x1200`, `2560x1440`, and `3440x1440`, with `1920x1200` as the
+cross-platform common surface across Linux workstations and macOS 16:10 displays)
+at a fixed device-pixel ratio, matching rows, columns, cell pixels, viewport pixels,
+and page zoom, preserving each backend's full output resolution on the like-for-like
+track.
 
 **Workloads.** Local, versioned fixtures: a static page then idle; a fixed vertical
 scroll; a high-entropy full-screen animation; an image-heavy page; a sparse local

@@ -53,3 +53,46 @@ func TestResolveWorkload(t *testing.T) {
 		t.Fatalf("unexpected default fixture: %s", defaultMotionFixture)
 	}
 }
+
+func TestResolveTerminalMatrix(t *testing.T) {
+	gotKitty := resolveTerminalMatrix("auto", "kitty", "linux")
+	if strings.Join(gotKitty, ",") != "kitty,ghostty" {
+		t.Fatalf("linux kitty matrix = %v, want [kitty ghostty]", gotKitty)
+	}
+	gotBlock := resolveTerminalMatrix("auto", "block", "linux")
+	if strings.Join(gotBlock, ",") != "kitty,ghostty,alacritty" {
+		t.Fatalf("linux block matrix = %v, want [kitty ghostty alacritty]", gotBlock)
+	}
+	gotSixel := resolveTerminalMatrix("auto", "sixel", "linux")
+	if strings.Join(gotSixel, ",") != "alacritty" {
+		t.Fatalf("linux sixel matrix = %v, want [alacritty]", gotSixel)
+	}
+	gotDarwin := resolveTerminalMatrix("auto", "kitty", "darwin")
+	if strings.Join(gotDarwin, ",") != "current" {
+		t.Fatalf("darwin auto matrix = %v, want [current]", gotDarwin)
+	}
+}
+
+func TestTerminalCommandAndMangoRules(t *testing.T) {
+	res := resolution{W: 1920, H: 1200}
+	appID := benchAppID(res)
+	if appID != "nyala.bench.r1920x1200" {
+		t.Fatalf("benchAppID = %q, want nyala.bench.r1920x1200", appID)
+	}
+	bin, args, err := terminalCommand("ghostty", res, []string{"/bin/bench-live", "-child"})
+	if err != nil || bin != "ghostty" {
+		t.Fatalf("terminalCommand(ghostty) = (%q, %v, %v)", bin, args, err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--gtk-single-instance=false", "--class=nyala.bench.r1920x1200", "--background-opacity=1", "--window-decoration=false"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("ghostty args missing %q: %s", want, joined)
+		}
+	}
+	rules := formatMangoRules([]resolution{{1280, 720}, {1920, 1200}})
+	for _, want := range []string{"window_rule=is_floating:1,width:1280,height:720", "window_rule=is_floating:1,width:1920,height:1200", "no_border:1,no_shadow:1,no_blur:1,no_radius:1,no_animation:1", `app_id:^nyala\.bench\.r1920x1200$`} {
+		if !strings.Contains(rules, want) {
+			t.Fatalf("mango rules missing %q:\n%s", want, rules)
+		}
+	}
+}

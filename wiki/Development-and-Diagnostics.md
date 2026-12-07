@@ -61,9 +61,10 @@ just diagnostics
 
 ```bash
 just bench-live [workload] [flags...]
+just bench-live-mango-rules
 ```
 
-`just bench-live` runs the production `./nyala` binary directly on an interactive host terminal with `NYALA_FPS_TIMING=1` and `NYALA_DEBUG_TIMING=1` (no PTY proxy). It probes the terminal for `cols x rows`, cell pixels, pixel surface, and `XTVERSION`, waits for the first emitted frame, measures for a fixed duration (default `30s`), exits cleanly via `SIGUSR1`, and writes a timestamped JSON and Markdown summary to gitignored `testdata/benchmarks/`. `workload` defaults to the offline local fixture `testdata/bench/motion.html` (`motion`), accepts `aquarium` for WebGL Aquarium, or takes any URL or local HTML path.
+`just bench-live` runs the production `./nyala` binary directly on an interactive host terminal with `NYALA_FPS_TIMING=1` and `NYALA_DEBUG_TIMING=1` (no PTY proxy). On Linux, passing `backend=kitty`, `backend=block`, or `backend=sixel` launches the matching host terminals (`kitty`, `ghostty`, `alacritty`) sequentially across `1280x720`, `1920x1200`, `2560x1440`, and `3440x1440` with deterministic Wayland `app_id` classes (`nyala.bench.r<W>x<H>`), zero opacity, zero padding, and no window decorations. Run `just bench-live-mango-rules` to print matching MangoWM 0.18 `window_rule` lines. Pass `terminals=current` to measure inside the active terminal (the default on macOS, including iTerm2). Each run probes `cols x rows`, cell pixels, pixel surface, and `XTVERSION`, waits for the first emitted frame, measures for a fixed duration (default `30s`), exits cleanly via `SIGUSR1`, and writes timestamped JSON and Markdown summaries (plus a combined suite table) to gitignored `testdata/benchmarks/`. `workload` defaults to `motion` (`testdata/bench/motion.html`), accepts `aquarium` for WebGL Aquarium, or takes any URL or local HTML path.
 
 ### Physical terminal caveat
 

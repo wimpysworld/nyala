@@ -85,6 +85,8 @@ type benchReport struct {
 	ExtraFlags         []string     `json:"extra_flags,omitempty"`
 	Label              string       `json:"label,omitempty"`
 	DurationRequested  string       `json:"duration_requested"`
+	RequestedSurface   string       `json:"requested_surface,omitempty"`
+	GeometryWarning    string       `json:"geometry_warning,omitempty"`
 	Terminal           terminalInfo `json:"terminal"`
 	SixelMaxDownscale  float64      `json:"sixel_max_downscale_factor,omitempty"`
 	SixelMotionAdapted bool         `json:"sixel_motion_adapted,omitempty"`
@@ -107,23 +109,63 @@ func run(args []string) error {
 	warmupTimeout := fs.Duration("warmup-timeout", 20*time.Second, "maximum wait for first frame")
 	outDir := fs.String("out-dir", "testdata/benchmarks", "directory for JSON and Markdown reports")
 	label := fs.String("label", "", "optional tag included in report filename and metadata")
+	terminalsSpec := fs.String("terminals", "auto", "comma-separated terminals (kitty,ghostty,alacritty,current, or auto)")
+	resolutionsSpec := fs.String("resolutions", defaultResolutionsSpec, "comma-separated WxH window resolutions when launching terminals")
+	printMango := fs.Bool("print-mango-rules", false, "print MangoWM window rules for the selected resolutions and exit")
+	childMode := fs.Bool("child", false, "internal: run directly inside a launched terminal window")
+	expectSize := fs.String("expect-size", "", "internal: expected WxH pixel surface for geometry validation")
+	resultJSONPath := fs.String("result-json", "", "internal: write report JSON to this path for matrix aggregation")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	resolutions, err := parseResolutions(*resolutionsSpec)
+	if err != nil {
+		return err
+	}
+	if *printMango {
+		fmt.Print(formatMangoRules(resolutions))
+		return nil
 	}
 	if *duration <= 0 {
 		return fmt.Errorf("duration must be positive, got %s", *duration)
 	}
 	extraFlags := fs.Args()
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	backendFlag := detectFlagValue(extraFlags, "--backend", "auto")
+	if !*childMode {
+		terminals := resolveTerminalMatrix(*terminalsSpec, backendFlag, runtime.GOOS)
+		if len(terminals) > 1 || (len(terminals) == 1 && terminals[0] != "current") {
+			return runMatrix(ctx, matrixOptions{
+				binPath:       *binPath,
+				workload:      *workload,
+				duration:      *duration,
+				warmupTimeout: *warmupTimeout,
+				outDir:        *outDir,
+				label:         *label,
+				terminals:     terminals,
+				resolutions:   resolutions,
+				extraFlags:    extraFlags,
+			})
+		}
+	}
+
+	var expect resolution
+	if strings.TrimSpace(*expectSize) != "" {
+		expect, err = parseResolution(*expectSize)
+		if err != nil {
+			return err
+		}
+	}
+
 	target, workloadName, err := resolveWorkload(*workload)
 	if err != nil {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-
-	tty, info, err := openAndProbeTTY()
+	tty, info, err := openAndProbeTTY(*childMode, expect)
 	if err != nil {
 		return err
 	}
@@ -163,7 +205,6 @@ func run(args []string) error {
 
 	maxFactor := parseMaxSixelFactor(rawText)
 	commit, dirty := gitHeadInfo(ctx)
-	backendFlag := detectFlagValue(extraFlags, "--backend", "auto")
 	capMode := "default (60 fps)"
 	if hasFlag(extraFlags, "--disable-frame-rate-limit") {
 		capMode = "uncapped"
@@ -186,6 +227,8 @@ func run(args []string) error {
 		ExtraFlags:         extraFlags,
 		Label:              *label,
 		DurationRequested:  duration.String(),
+		RequestedSurface:   strings.TrimSpace(*expectSize),
+		GeometryWarning:    checkExpectedGeometry(info, expect),
 		Terminal:           info,
 		SixelMaxDownscale:  maxFactor,
 		SixelMotionAdapted: maxFactor > 1.0,
@@ -210,8 +253,16 @@ func run(args []string) error {
 	if err := os.WriteFile(mdPath, []byte(formatMarkdownReport(report)), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", mdPath, err)
 	}
+	if *resultJSONPath != "" {
+		//nolint:gosec // resultJSONPath is provided by the parent orchestrator inside outDir
+		if err := os.WriteFile(*resultJSONPath, encoded, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", *resultJSONPath, err)
+		}
+	}
 
-	fmt.Printf("\nbench-live report written:\n  JSON: %s\n  MD:   %s\n\n%s\n", jsonPath, mdPath, formatMarkdownReport(report))
+	if !*childMode {
+		fmt.Printf("\nbench-live report written:\n  JSON: %s\n  MD:   %s\n\n%s\n", jsonPath, mdPath, formatMarkdownReport(report))
+	}
 	return nil
 }
 
@@ -503,6 +554,9 @@ func formatMarkdownReport(r benchReport) string {
 		r.Workload, r.Target, r.BackendFlag, r.CapMode, r.FPS.WallSeconds)
 	if r.SixelMotionAdapted {
 		fmt.Fprintf(&b, "- Sixel motion adaptation: active (max downscale factor `%gx`, full 256 colours)\n", r.SixelMaxDownscale)
+	}
+	if r.GeometryWarning != "" {
+		fmt.Fprintf(&b, "- Geometry warning: %s\n", r.GeometryWarning)
 	}
 	b.WriteString("\n| Workload | Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Frames Drawn |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")

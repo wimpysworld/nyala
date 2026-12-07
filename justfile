@@ -128,19 +128,16 @@ fps url="https://wimpys.world" *flags:
     NYALA_FPS_TIMING=1 just run "$url" "$@"
 
 # Run a fixed-duration live host-terminal benchmark with no PTY proxy and save
-# JSON and Markdown reports to testdata/benchmarks/. Interactive host TTY only.
-# Workload defaults to "motion" (testdata/bench/motion.html); pass "aquarium"
-# for WebGL Aquarium or any URL/path. Accepts duration=30s, backend=...,
-# cell=WxH, label=..., out=..., and any nyala flags (such as --disable-frame-rate-limit).
+# JSON and Markdown reports to testdata/benchmarks/. On Linux, specifying
+# backend=kitty, backend=block, or backend=sixel launches the matching host
+# terminals (kitty, ghostty, alacritty) sequentially across 1280x720, 1920x1200,
+# 2560x1440, and 3440x1440 using Wayland app_ids (nyala.bench.rWxH) so MangoWM
+# window rules can float and size them cleanly. Pass terminals=current to run
+# directly in the active terminal (default on macOS/iTerm2).
 [positional-arguments]
 bench-live workload="motion" *flags: build
     #!/usr/bin/env bash
     set -euo pipefail
-
-    if ! { [ -t 0 ] && [ -t 1 ]; }; then
-        printf 'just bench-live: needs an interactive host terminal; it times real terminal presentation.\n' >&2
-        exit 1
-    fi
 
     workload="$1"
     shift
@@ -151,6 +148,8 @@ bench-live workload="motion" *flags: build
     duration="30s"
     out_dir="testdata/benchmarks"
     label=""
+    terminals="auto"
+    resolutions="1280x720,1920x1200,2560x1440,3440x1440"
     cell_override="{{ cell }}"
     nyala_flags=()
     for arg in "$@"; do
@@ -158,13 +157,15 @@ bench-live workload="motion" *flags: build
             duration=*) duration="${arg#duration=}" ;;
             out=*) out_dir="${arg#out=}" ;;
             label=*) label="${arg#label=}" ;;
+            terminals=*) terminals="${arg#terminals=}" ;;
+            resolutions=*) resolutions="${arg#resolutions=}" ;;
             backend=*) nyala_flags+=("--backend=${arg#backend=}") ;;
             cell=*) cell_override="${arg#cell=}" ;;
             *) nyala_flags+=("$arg") ;;
         esac
     done
 
-    cmd=(go run ./tools/bench-live -bin ./nyala -workload "$workload" -duration "$duration" -out-dir "$out_dir")
+    cmd=(./bin/bench-live -bin ./nyala -workload "$workload" -duration "$duration" -out-dir "$out_dir" -terminals "$terminals" -resolutions "$resolutions")
     if [ -n "$label" ]; then
         cmd+=(-label "$label")
     fi
@@ -176,6 +177,11 @@ bench-live workload="motion" *flags: build
     else
         "${cmd[@]}"
     fi
+
+# Print MangoWM 0.18 config.conf window_rule lines for just bench-live
+[positional-arguments]
+bench-live-mango-rules resolutions="1280x720,1920x1200,2560x1440,3440x1440": build
+    @./bin/bench-live -print-mango-rules -resolutions "{{ resolutions }}"
 
 # Run every correctness and diagnostic leg, collecting independent failures
 diagnostics:

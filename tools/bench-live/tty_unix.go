@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openAndProbeTTY() (*os.File, terminalInfo, error) {
+func openAndProbeTTY(waitSettle bool, expect resolution) (*os.File, terminalInfo, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return nil, terminalInfo{}, fmt.Errorf("open /dev/tty (run in an interactive host terminal): %w", err)
@@ -29,7 +29,7 @@ func openAndProbeTTY() (*os.File, terminalInfo, error) {
 		return nil, terminalInfo{}, errors.New("/dev/tty is not an interactive terminal")
 	}
 
-	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+	ws, err := readSettledWinsize(fd, waitSettle, expect)
 	if err != nil || ws.Col == 0 || ws.Row == 0 {
 		_ = tty.Close()
 		return nil, terminalInfo{}, fmt.Errorf("read terminal size: %w", err)
@@ -70,6 +70,50 @@ func openAndProbeTTY() (*os.File, terminalInfo, error) {
 	info.SurfaceH = info.Rows * info.CellH
 	info.Label = resolveTerminalLabel(info)
 	return tty, info, nil
+}
+
+// readSettledWinsize reads TIOCGWINSZ, waiting briefly when spawned inside a
+// fresh terminal window so tiling compositors like MangoWM finish applying
+// floating size rules before the benchmark probes geometry.
+func readSettledWinsize(fd int, waitSettle bool, expect resolution) (*unix.Winsize, error) {
+	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+	if err != nil || !waitSettle {
+		return ws, err
+	}
+	start := time.Now()
+	deadline := start.Add(1500 * time.Millisecond)
+	prev := *ws
+	stable := 0
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		cur, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+		if err != nil {
+			continue
+		}
+		ws = cur
+		if *cur == prev {
+			stable++
+		} else {
+			prev = *cur
+			stable = 0
+		}
+		if expect.W > 0 && expect.H > 0 && cur.Xpixel > 0 && cur.Ypixel > 0 {
+			dw := int(cur.Xpixel) - expect.W
+			if dw < 0 {
+				dw = -dw
+			}
+			dh := int(cur.Ypixel) - expect.H
+			if dh < 0 {
+				dh = -dh
+			}
+			if dw <= 32 && dh <= 64 && stable >= 2 {
+				return cur, nil
+			}
+		} else if time.Since(start) >= 300*time.Millisecond && stable >= 3 {
+			return cur, nil
+		}
+	}
+	return ws, nil
 }
 
 func readProbeUntilDA1(fd int, timeout time.Duration) []byte {
