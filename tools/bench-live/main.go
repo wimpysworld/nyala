@@ -105,6 +105,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("bench-live", flag.ContinueOnError)
 	binPath := fs.String("bin", "./nyala", "path to nyala binary")
 	workload := fs.String("workload", "motion", "workload: motion, aquarium, or URL/path")
+	workloadNameFlag := fs.String("workload-name", "", "internal: display name for resolved workload")
 	duration := fs.Duration("duration", 30*time.Second, "measurement duration after first frame")
 	warmupTimeout := fs.Duration("warmup-timeout", 20*time.Second, "maximum wait for first frame")
 	outDir := fs.String("out-dir", "testdata/benchmarks", "directory for JSON and Markdown reports")
@@ -115,7 +116,15 @@ func run(args []string) error {
 	childMode := fs.Bool("child", false, "internal: run directly inside a launched terminal window")
 	expectSize := fs.String("expect-size", "", "internal: expected WxH pixel surface for geometry validation")
 	resultJSONPath := fs.String("result-json", "", "internal: write report JSON to this path for matrix aggregation")
+	errorLogPath := fs.String("error-log", "", "internal: write fatal child error text to this path")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	reportErr := func(err error) error {
+		if err != nil && *errorLogPath != "" {
+			//nolint:gosec // errorLogPath is created by the parent orchestrator inside outDir
+			_ = os.WriteFile(*errorLogPath, []byte(err.Error()+"\n"), 0o644)
+		}
 		return err
 	}
 	resolutions, err := parseResolutions(*resolutionsSpec)
@@ -156,28 +165,31 @@ func run(args []string) error {
 	if strings.TrimSpace(*expectSize) != "" {
 		expect, err = parseResolution(*expectSize)
 		if err != nil {
-			return err
+			return reportErr(err)
 		}
 	}
 
 	target, workloadName, err := resolveWorkload(*workload)
 	if err != nil {
-		return err
+		return reportErr(err)
+	}
+	if strings.TrimSpace(*workloadNameFlag) != "" {
+		workloadName = strings.TrimSpace(*workloadNameFlag)
 	}
 
 	tty, info, err := openAndProbeTTY(*childMode, expect)
 	if err != nil {
-		return err
+		return reportErr(err)
 	}
 	defer func() { _ = tty.Close() }()
 
 	if err := os.MkdirAll(*outDir, 0o750); err != nil {
-		return fmt.Errorf("create output directory %s: %w", *outDir, err)
+		return reportErr(fmt.Errorf("create output directory %s: %w", *outDir, err))
 	}
 
 	rawLog, err := os.CreateTemp(*outDir, "raw-*.log")
 	if err != nil {
-		return fmt.Errorf("create temporary log: %w", err)
+		return reportErr(fmt.Errorf("create temporary log: %w", err))
 	}
 	rawPath := rawLog.Name()
 	_ = rawLog.Close()
@@ -189,18 +201,18 @@ func run(args []string) error {
 	nyalaArgs = append(nyalaArgs, target)
 
 	if err := runNyalaTimed(ctx, tty, *binPath, nyalaArgs, rawPath, *warmupTimeout, *duration); err != nil {
-		return err
+		return reportErr(err)
 	}
 
 	//nolint:gosec // rawPath is created by os.CreateTemp inside outDir
 	rawBytes, err := os.ReadFile(rawPath)
 	if err != nil {
-		return fmt.Errorf("read raw benchmark log: %w", err)
+		return reportErr(fmt.Errorf("read raw benchmark log: %w", err))
 	}
 	rawText := string(rawBytes)
 	fps, err := parseFPSLog(rawText)
 	if err != nil {
-		return fmt.Errorf("%w\nraw stderr log:\n%s", err, rawText)
+		return reportErr(fmt.Errorf("%w\nraw stderr log:\n%s", err, rawText))
 	}
 
 	maxFactor := parseMaxSixelFactor(rawText)

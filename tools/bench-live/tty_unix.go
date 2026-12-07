@@ -87,7 +87,8 @@ func readSettledWinsize(fd int, waitSettle bool, expect resolution) (*unix.Winsi
 	for time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 		cur, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
-		if err != nil {
+		if err != nil || cur.Col == 0 || cur.Row == 0 {
+			stable = 0
 			continue
 		}
 		ws = cur

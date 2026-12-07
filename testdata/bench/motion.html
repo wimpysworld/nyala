@@ -35,7 +35,7 @@
 <section class="hud" aria-label="Benchmark overlay">
   <article class="card">
     <h1>Nyala Motion Surface</h1>
-    <p>Deterministic full-viewport Canvas 2D stress scene exercising truecolour gradients, moving sprites, and crisp DOM text compositing with zero network fetches.</p>
+    <p>Deterministic full-viewport WebGL stress scene exercising truecolour gradients, moving orbs, fine colour ribbons, and crisp DOM text compositing with zero network fetches.</p>
   </article>
   <article class="card">
     <h2>Render Targets</h2>
@@ -43,25 +43,15 @@
   </article>
   <article class="card">
     <h2>Live Frame Telemetry</h2>
-    <p id="stats">frame=0 viewport=0x0 dpr=1.00</p>
+    <p id="stats">frame=0 viewport=0x0 dpr=1.00 mode=init</p>
   </article>
 </section>
 <div class="ticker" id="ticker">NYALA BENCHMARK READY</div>
 <script>
 (() => {
   const canvas = document.getElementById('scene');
-  const ctx = canvas.getContext('2d', { alpha: false });
   const stats = document.getElementById('stats');
   const ticker = document.getElementById('ticker');
-
-  const spriteCount = 72;
-  const sprites = Array.from({ length: spriteCount }, (_, i) => ({
-    phase: i * 0.41,
-    speedX: 0.45 + (i % 7) * 0.14,
-    speedY: 0.35 + (i % 5) * 0.17,
-    radius: 18 + (i % 6) * 11,
-    hue: (i * 23) % 360,
-  }));
 
   let w = 0, h = 0, frame = 0;
 
@@ -77,55 +67,121 @@
   window.addEventListener('resize', resize);
   resize();
 
-  function draw(now) {
-    const t = now * 0.001;
-    const bg = ctx.createLinearGradient(0, 0, w, h);
-    bg.addColorStop(0, `hsl(${(t * 28) % 360}, 62%, 18%)`);
-    bg.addColorStop(0.5, `hsl(${(t * 28 + 110) % 360}, 58%, 22%)`);
-    bg.addColorStop(1, `hsl(${(t * 28 + 220) % 360}, 65%, 16%)`);
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
-
-    // High-frequency wave ribbons to exercise Sixel palette + RLE and Block cells.
-    const bands = 14;
-    for (let b = 0; b < bands; b++) {
-      ctx.beginPath();
-      const baseY = ((b + 0.5) / bands) * h;
-      const amp = h * (0.025 + (b % 3) * 0.015);
-      for (let x = 0; x <= w; x += Math.max(12, Math.floor(w / 96))) {
-        const y = baseY + Math.sin(x * 0.008 + t * (1.4 + b * 0.12) + b) * amp;
-        if (x === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.lineWidth = Math.max(3, h * 0.012);
-      ctx.strokeStyle = `hsla(${(b * 29 + t * 60) % 360}, 85%, 56%, 0.72)`;
-      ctx.stroke();
-    }
-
-    // Moving high-contrast discs across the full surface.
-    for (let i = 0; i < sprites.length; i++) {
-      const s = sprites[i];
-      const cx = (0.5 + 0.44 * Math.sin(t * s.speedX + s.phase)) * w;
-      const cy = (0.5 + 0.42 * Math.cos(t * s.speedY + s.phase * 1.3)) * h;
-      const r = s.radius * (Math.min(w, h) / 1080);
-      const grad = ctx.createRadialGradient(cx - r * 0.25, cy - r * 0.25, r * 0.1, cx, cy, r);
-      grad.addColorStop(0, `hsl(${(s.hue + t * 50) % 360}, 95%, 72%)`);
-      grad.addColorStop(1, `hsl(${(s.hue + 40 + t * 50) % 360}, 82%, 34%)`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(4, r), 0, Math.PI * 2);
-      ctx.fill();
-    }
-
+  function updateHUD(t, mode) {
     frame++;
-    if ((frame & 7) === 0) {
+    if ((frame & 15) === 0) {
       const dpr = window.devicePixelRatio || 1;
-      stats.textContent = `frame=${frame} viewport=${w}x${h} dpr=${dpr.toFixed(2)}`;
-      ticker.textContent = `FRAME ${String(frame).padStart(6, '0')} | SURFACE ${w}x${h} | HIGH-ENTROPY MOTION + CRISP DOM TEXT OVERLAY | TIME ${t.toFixed(2)}s`;
+      stats.textContent = `frame=${frame} viewport=${w}x${h} dpr=${dpr.toFixed(2)} mode=${mode}`;
+      ticker.textContent = `FRAME ${String(frame).padStart(6, '0')} | SURFACE ${w}x${h} | HIGH-ENTROPY ${mode.toUpperCase()} MOTION + CRISP DOM TEXT | TIME ${t.toFixed(2)}s`;
     }
-    requestAnimationFrame(draw);
   }
-  requestAnimationFrame(draw);
+
+  const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
+  if (gl) {
+    const vsSrc = `
+      attribute vec2 aPos;
+      varying vec2 vUv;
+      void main() {
+        vUv = aPos * 0.5 + 0.5;
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }
+    `;
+    const fsSrc = `
+      precision mediump float;
+      varying vec2 vUv;
+      uniform float uTime;
+      uniform vec2 uRes;
+
+      vec3 palette(float t) {
+        return 0.5 + 0.5 * cos(6.28318 * (vec3(1.0, 0.85, 0.7) * t + vec3(0.0, 0.33, 0.67)));
+      }
+
+      void main() {
+        vec2 uv = vUv;
+        float aspect = uRes.x / max(uRes.y, 1.0);
+        vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+        float t = uTime;
+
+        // Multi-band colour waves for high spatial entropy (Sixel RLE + 256-colour stress).
+        float wave = sin(p.x * 9.0 + t * 2.1) * cos(p.y * 7.5 - t * 1.7)
+                   + 0.5 * sin((p.x + p.y) * 14.0 - t * 3.0)
+                   + 0.35 * cos(length(p) * 18.0 - t * 3.4);
+        vec3 col = palette(wave * 0.25 + t * 0.08 + uv.x * 0.35) * 0.55;
+
+        // Moving crisp colourful discs across the full surface.
+        for (int i = 0; i < 12; i++) {
+          float fi = float(i);
+          vec2 c = vec2(
+            0.42 * aspect * sin(t * (0.55 + mod(fi, 5.0) * 0.13) + fi * 0.9),
+            0.38 * cos(t * (0.48 + mod(fi, 4.0) * 0.17) + fi * 1.3)
+          );
+          float r = 0.055 + 0.012 * mod(fi, 4.0);
+          float d = length(p - c);
+          float disc = smoothstep(r, r - 0.006, d);
+          vec3 orbCol = palette(fi * 0.083 + t * 0.12) * (0.75 + 0.35 * (1.0 - d / max(r, 0.001)));
+          col = mix(col, orbCol, disc);
+        }
+
+        // Subtle high-frequency diagonal sheen so every frame mutates across the grid.
+        float grid = 0.5 + 0.5 * sin((gl_FragCoord.x * 0.06 + t * 8.0)) * sin((gl_FragCoord.y * 0.06 - t * 6.0));
+        col += 0.08 * grid;
+
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }
+    `;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+    const uTime = gl.getUniformLocation(prog, 'uTime');
+    const uRes = gl.getUniformLocation(prog, 'uRes');
+
+    function drawGL(now) {
+      const t = now * 0.001;
+      gl.viewport(0, 0, w, h);
+      gl.uniform1f(uTime, t);
+      gl.uniform2f(uRes, w, h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      updateHUD(t, 'webgl');
+      requestAnimationFrame(drawGL);
+    }
+    requestAnimationFrame(drawGL);
+    return;
+  }
+
+  // Lightweight flat-fill Canvas 2D fallback when WebGL is unavailable.
+  const ctx = canvas.getContext('2d', { alpha: false });
+  function draw2D(now) {
+    const t = now * 0.001;
+    const cols = 16, rows = 9;
+    const cw = Math.ceil(w / cols), ch = Math.ceil(h / rows);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const hue = (c * 22 + r * 31 + t * 90) % 360;
+        ctx.fillStyle = `hsl(${hue}, 70%, 35%)`;
+        ctx.fillRect(c * cw, r * ch, cw, ch);
+      }
+    }
+    updateHUD(t, 'canvas2d');
+    requestAnimationFrame(draw2D);
+  }
+  requestAnimationFrame(draw2D);
 })();
 </script>
 </body>

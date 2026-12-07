@@ -111,13 +111,15 @@ func resolveTerminalMatrix(terminalsSpec, backendFlag, goos string) []string {
 	}
 }
 
-func terminalCommand(termName string, res resolution, childArgs []string) (bin string, args []string, err error) {
+func terminalCommand(termName string, res resolution, workDir string, childArgs []string) (bin string, args []string, err error) {
 	appID := benchAppID(res)
 	switch strings.ToLower(strings.TrimSpace(termName)) {
 	case "kitty":
 		args = append([]string{
-			"--class", appID,
+			"--app-id", appID,
+			"--title", appID,
 			"--single-instance=no",
+			"--directory", workDir,
 			"-o", "remember_window_size=no",
 			"-o", fmt.Sprintf("initial_window_width=%d", res.W),
 			"-o", fmt.Sprintf("initial_window_height=%d", res.H),
@@ -131,16 +133,22 @@ func terminalCommand(termName string, res resolution, childArgs []string) (bin s
 		args = append([]string{
 			"--gtk-single-instance=false",
 			"--class=" + appID,
+			"--title=" + appID,
+			"--working-directory=" + workDir,
 			"--window-decoration=false",
 			"--background-opacity=1",
 			"--window-padding-x=0",
 			"--window-padding-y=0",
+			"--custom-shader=",
+			"--confirm-close-surface=false",
 			"-e",
 		}, childArgs...)
 		return "ghostty", args, nil
 	case "alacritty":
 		args = append([]string{
 			"--class", appID,
+			"--title", appID,
+			"--working-directory", workDir,
 			"-o", `window.decorations="None"`,
 			"-o", "window.opacity=1.0",
 			"-o", "window.padding.x=0",
@@ -151,6 +159,45 @@ func terminalCommand(termName string, res resolution, childArgs []string) (bin s
 	default:
 		return "", nil, fmt.Errorf("unsupported launcher terminal %q (supported: kitty, ghostty, alacritty, current)", termName)
 	}
+}
+
+// cleanTerminalEnv strips inherited terminal and multiplexer markers so a
+// launched terminal does not mis-identify itself as the outer terminal.
+func cleanTerminalEnv(environ []string) []string {
+	dropExact := map[string]bool{
+		"TERM":                 true,
+		"TERM_PROGRAM":         true,
+		"TERM_PROGRAM_VERSION": true,
+		"TMUX":                 true,
+		"TMUX_PANE":            true,
+		"ZELLIJ":               true,
+		"ZELLIJ_SESSION_NAME":  true,
+		"STY":                  true,
+		"ITERM_SESSION_ID":     true,
+		"LC_TERMINAL":          true,
+		"LC_TERMINAL_VERSION":  true,
+		"WEZTERM_PANE":         true,
+		"WEZTERM_EXECUTABLE":   true,
+	}
+	dropPrefix := []string{"GHOSTTY_", "KITTY_", "ALACRITTY_", "HERDR_"}
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || dropExact[k] {
+			continue
+		}
+		skip := false
+		for _, p := range dropPrefix {
+			if strings.HasPrefix(k, p) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func checkExpectedGeometry(info terminalInfo, expect resolution) string {
@@ -168,10 +215,53 @@ func checkExpectedGeometry(info terminalInfo, expect resolution) string {
 		dh = -dh
 	}
 	if dw > tolW || dh > tolH {
-		return fmt.Sprintf("measured surface %dx%d differs from requested %dx%d (check MangoWM window rule for appid %s)",
-			info.SurfaceW, info.SurfaceH, expect.W, expect.H, benchAppID(expect))
+		hint := fmt.Sprintf("check MangoWM window_rule for app_id %s and run `mmsg dispatch reload_config`", benchAppID(expect))
+		if diag := queryMangoClientDiag(benchAppID(expect)); diag != "" {
+			hint = diag
+		}
+		return fmt.Sprintf("measured surface %dx%d differs from requested %dx%d (%s)",
+			info.SurfaceW, info.SurfaceH, expect.W, expect.H, hint)
 	}
 	return ""
+}
+
+func queryMangoClientDiag(wantAppID string) string {
+	mmsgPath, err := exec.LookPath("mmsg")
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	//nolint:gosec // mmsgPath is resolved via exec.LookPath("mmsg")
+	out, err := exec.CommandContext(ctx, mmsgPath, "get", "all-clients").Output()
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		Clients []struct {
+			AppID      string `json:"app_id"`
+			Title      string `json:"title"`
+			IsFloating bool   `json:"is_floating"`
+			Width      int    `json:"width"`
+			Height     int    `json:"height"`
+		} `json:"clients"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return ""
+	}
+	for _, c := range payload.Clients {
+		if c.AppID == wantAppID || c.Title == wantAppID {
+			return fmt.Sprintf("mango client app_id=%q title=%q is_floating=%t size=%dx%d; run `mmsg dispatch reload_config` if rules were just updated",
+				c.AppID, c.Title, c.IsFloating, c.Width, c.Height)
+		}
+	}
+	var seen []string
+	for _, c := range payload.Clients {
+		if c.AppID != "" {
+			seen = append(seen, c.AppID)
+		}
+	}
+	return fmt.Sprintf("no mango client had app_id=%q (visible app_ids: %s)", wantAppID, strings.Join(seen, ", "))
 }
 
 func formatMangoRules(resolutions []resolution) string {
@@ -215,11 +305,19 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 	if err := os.MkdirAll(absOutDir, 0o750); err != nil {
 		return fmt.Errorf("create output directory %s: %w", absOutDir, err)
 	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("resolve working directory: %w", err)
+	}
+	target, workloadName, err := resolveWorkload(opts.workload)
+	if err != nil {
+		return err
+	}
 
 	// Resolve all terminal binaries up front so a missing emulator fails fast.
 	termPaths := make(map[string]string, len(opts.terminals))
 	for _, termName := range opts.terminals {
-		bin, _, err := terminalCommand(termName, opts.resolutions[0], nil)
+		bin, _, err := terminalCommand(termName, opts.resolutions[0], workDir, nil)
 		if err != nil {
 			return err
 		}
@@ -233,6 +331,7 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 	total := len(opts.terminals) * len(opts.resolutions)
 	runs := make([]benchReport, 0, total)
 	step := 0
+	childEnv := cleanTerminalEnv(os.Environ())
 
 	for _, termName := range opts.terminals {
 		for _, res := range opts.resolutions {
@@ -247,16 +346,26 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 			resPath := resFile.Name()
 			_ = resFile.Close()
 
+			errFile, err := os.CreateTemp(absOutDir, "child-err-*.log")
+			if err != nil {
+				_ = os.Remove(resPath)
+				return fmt.Errorf("create child error log: %w", err)
+			}
+			errPath := errFile.Name()
+			_ = errFile.Close()
+
 			childArgs := []string{
 				selfExe,
 				"-child",
 				"-bin", absBin,
-				"-workload", opts.workload,
+				"-workload", target,
+				"-workload-name", workloadName,
 				"-duration", opts.duration.String(),
 				"-warmup-timeout", opts.warmupTimeout.String(),
 				"-out-dir", absOutDir,
 				"-expect-size", res.String(),
 				"-result-json", resPath,
+				"-error-log", errPath,
 			}
 			if opts.label != "" {
 				childArgs = append(childArgs, "-label", opts.label)
@@ -266,28 +375,41 @@ func runMatrix(ctx context.Context, opts matrixOptions) error {
 				childArgs = append(childArgs, opts.extraFlags...)
 			}
 
-			_, termArgs, err := terminalCommand(termName, res, childArgs)
+			_, termArgs, err := terminalCommand(termName, res, workDir, childArgs)
 			if err != nil {
 				_ = os.Remove(resPath)
+				_ = os.Remove(errPath)
 				return err
 			}
 
 			//nolint:gosec // termPaths[termName] is resolved via exec.LookPath from an allow-listed terminal name
 			cmd := exec.CommandContext(ctx, termPaths[termName], termArgs...)
+			cmd.Dir = workDir
+			cmd.Env = childEnv
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
 			runErr := cmd.Run()
 
-			//nolint:gosec // resPath is created by os.CreateTemp inside absOutDir
+			//nolint:gosec // resPath and errPath are created by os.CreateTemp inside absOutDir
 			data, readErr := os.ReadFile(resPath)
+			//nolint:gosec // errPath is created by os.CreateTemp inside absOutDir
+			childErrBytes, _ := os.ReadFile(errPath)
 			_ = os.Remove(resPath)
+			_ = os.Remove(errPath)
+			childErrText := strings.TrimSpace(string(childErrBytes))
 			if runErr != nil {
+				if childErrText != "" {
+					return fmt.Errorf("[%d/%d] %s at %s failed: %w\nchild error: %s", step, total, termName, res, runErr, childErrText)
+				}
 				return fmt.Errorf("[%d/%d] %s at %s failed: %w", step, total, termName, res, runErr)
 			}
 			if readErr != nil {
 				return fmt.Errorf("[%d/%d] %s at %s produced no result JSON: %w", step, total, termName, res, readErr)
 			}
 			if len(data) == 0 {
+				if childErrText != "" {
+					return fmt.Errorf("[%d/%d] %s at %s child failed: %s", step, total, termName, res, childErrText)
+				}
 				return fmt.Errorf("[%d/%d] %s at %s produced empty result JSON", step, total, termName, res)
 			}
 

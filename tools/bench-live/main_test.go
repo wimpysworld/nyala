@@ -79,15 +79,19 @@ func TestTerminalCommandAndMangoRules(t *testing.T) {
 	if appID != "nyala.bench.r1920x1200" {
 		t.Fatalf("benchAppID = %q, want nyala.bench.r1920x1200", appID)
 	}
-	bin, args, err := terminalCommand("ghostty", res, []string{"/bin/bench-live", "-child"})
+	bin, args, err := terminalCommand("ghostty", res, "/work/nyala", []string{"/bin/bench-live", "-child"})
 	if err != nil || bin != "ghostty" {
 		t.Fatalf("terminalCommand(ghostty) = (%q, %v, %v)", bin, args, err)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--gtk-single-instance=false", "--class=nyala.bench.r1920x1200", "--background-opacity=1", "--window-decoration=false"} {
+	for _, want := range []string{"--gtk-single-instance=false", "--class=nyala.bench.r1920x1200", "--working-directory=/work/nyala", "--custom-shader=", "--background-opacity=1", "--window-decoration=false"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("ghostty args missing %q: %s", want, joined)
 		}
+	}
+	cleaned := cleanTerminalEnv([]string{"PATH=/usr/bin", "TERM_PROGRAM=ghostty", "GHOSTTY_RESOURCES_DIR=/tmp", "KITTY_WINDOW_ID=1", "HOME=/home/u"})
+	if strings.Join(cleaned, ",") != "PATH=/usr/bin,HOME=/home/u" {
+		t.Fatalf("cleanTerminalEnv = %v", cleaned)
 	}
 	rules := formatMangoRules([]resolution{{1280, 720}, {1920, 1200}})
 	for _, want := range []string{"window_rule=is_floating:1,width:1280,height:720", "window_rule=is_floating:1,width:1920,height:1200", "no_border:1,no_shadow:1,no_blur:1,no_radius:1,no_animation:1", `app_id:^nyala\.bench\.r1920x1200$`} {
