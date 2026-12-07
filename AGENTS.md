@@ -1,8 +1,9 @@
 # Nyala
 
 Nyala is a terminal web browser that drives headless Chromium over CDP and
-renders through Block, Kitty, or Sixel backends. The Go module is
-`github.com/wimpysworld/nyala` and requires Go 1.26.
+renders through Block, Kitty, iTerm2, or Sixel backends. The Go module is
+`github.com/wimpysworld/nyala` and requires Go 1.26. When this file and the
+code disagree, follow the code and report the difference.
 
 ## Project structure
 
@@ -10,9 +11,11 @@ renders through Block, Kitty, or Sixel backends. The Go module is
 - `internal/engine` launches Chromium, streams screencasts, extracts the DOM
   text layer, dispatches input, owns the page search and selection reads, and
   emits synced `render.Frame` values.
-- `internal/render` owns the frame seam and the Block, Kitty, and Sixel backends.
+- `internal/render` owns the frame seam and the Block, Kitty, iTerm2, and Sixel
+  backends.
 - `internal/cellraster` rasterises Block grids for browser-free quality tests.
-- `internal/renderdecode` decodes Kitty and Sixel output for correctness tests.
+- `internal/renderdecode` decodes Kitty, iTerm2, and Sixel output for
+  correctness tests.
 - `internal/metrics` owns image, placement, paint, scroll, and fixture-gate metrics.
 - `internal/harness` owns the browser-free diagnostics harness and golden data.
 - `internal/viewer` owns terminal capability detection, backend cycling, key
@@ -39,6 +42,9 @@ then `NYALA_BROWSER`, `CHROME_PATH`, and `PATH`.
   hand-roll PTY, terminal geometry, or sandbox flags.
 - `just debug-run <url>` prints interactive load milestones through
   `NYALA_DEBUG_TIMING=1`. It requires a TTY.
+- `just bench-live [workload] [flags...]` runs a fixed-duration live benchmark
+  of the production `./nyala` binary directly on an interactive host terminal
+  and saves JSON and Markdown summaries to gitignored `testdata/benchmarks/`.
 - `just test` runs full standalone vet, then the normal test suite once with console coverage.
 - `just diagnostics` is the single correctness workflow. It runs the
   browser-free harness, independent Block, Kitty, iTerm2, and Sixel protocol
@@ -65,7 +71,8 @@ then `NYALA_BROWSER`, `CHROME_PATH`, and `PATH`.
 - Keep `-cover -covermode=atomic` scoped to the managed `go test` invocation.
   Preserve inherited `GOFLAGS`. Coverage is console-only, with no profile or function report.
 - `just build` builds all Go packages and writes executables to `bin/`.
-  Then `just/project/build.sh` overwrites the stripped root `nyala` binary that `run`, `fps`, and `record` use.
+  Then `just/project/build.sh` overwrites the stripped root `nyala` binary that
+  `run`, `fps`, `bench-live`, and `record` use.
 - Keep project-specific quality steps in `just/project/build.sh` and `just/project/lint.sh`.
   The lint script receives `check` or `correct` from the project root.
 - Keep browser, diagnostic, and focused integration commands explicit and separate from the normal test suite.
@@ -87,7 +94,18 @@ Never set `FENCE_SANDBOX` by hand.
 - Block and Sixel use JPEG q90 screencast frames in production.
   Kitty selects its transport once at startup by capability: direct passes CDP
   PNG through as `t=d`; shm captures JPEG q90, decodes it, and sends raw `f=32`
-  RGBA over POSIX shared memory. Diagnostics capture stays lossless PNG.
+  RGBA over POSIX shared memory (on Linux through persistent `mmap`
+  double-buffer slots pre-allocated with `fallocate`, exposed via `link`, and
+  reused only after a terminal `OK` reply calls `SHMWriter.Ack`). iTerm2 passes
+  CDP JPEG q90 (default) or lossless PNG (`--iterm2-format`) verbatim inside
+  `OSC 1337 File=`. Diagnostics capture stays lossless PNG.
+- Direct-terminal Sixel runs write-pressure motion adaptation (`1.0x` through
+  `2.0x`, full 256 colours, zero byte caps, sharp `1.0x` settle on idle)
+  through `internal/viewer/sixelbudget.go`. Keep the full 256-colour adaptive
+  palette intact.
+- Keep `CGO_ENABLED=0` across all targets. SIMD assembly kernels in
+  `internal/render/sixel` and `internal/render/block` use VEX-only AVX2 on
+  `amd64` and ARMv8-A NEON on `arm64` with scalar fallbacks.
 - Block diagnostics must use `viewer.State.ComposeBlockFrame`, the same compose
   result consumed by production terminal writing. Do not add a second compositor.
 - The crisp text overlay is first-writer-wins, fed front-to-back: the fold sorts

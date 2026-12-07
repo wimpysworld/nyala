@@ -6,9 +6,9 @@
     <meta name="color-scheme" content="light dark">
     <meta name="theme-color" content="#fcfaf8" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#161219" media="(prefers-color-scheme: dark)">
-    <meta name="description" content="Nyala is a fast, high-fidelity web browser for the terminal. It drives headless Chromium over CDP and renders through Block, Sixel, and Kitty backends.">
+    <meta name="description" content="Nyala is a fast, high-fidelity web browser for the terminal. It drives headless Chromium over CDP and renders through Block, Sixel, iTerm2, and Kitty backends.">
     <meta property="og:title" content="Nyala">
-    <meta property="og:description" content="Nyala is a fast, high-fidelity web browser for the terminal. It drives headless Chromium over CDP and renders through Block, Sixel, and Kitty backends.">
+    <meta property="og:description" content="Nyala is a fast, high-fidelity web browser for the terminal. It drives headless Chromium over CDP and renders through Block, Sixel, iTerm2, and Kitty backends.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://nyala.wimpys.world/">
     <meta property="og:image" content="https://nyala.wimpys.world/og.png">
@@ -67,7 +67,7 @@
           <img class="hero-icon" src="icon.svg" alt="" width="84" height="84" fetchpriority="high">
           <p class="eyebrow">A web browser for the terminal</p>
           <h1 id="hero-title">The fastest, highest-fidelity browser in your terminal.</h1>
-          <p class="lead">Nyala drives headless Chromium over the Chrome DevTools Protocol (CDP). It composites a crisp Unicode text layer over a block bitmap, or renders full pixels through Kitty and Sixel.</p>
+          <p class="lead">Nyala drives headless Chromium over the Chrome DevTools Protocol (CDP). It composites a crisp Unicode text layer over a block bitmap, or renders full pixels through Kitty, iTerm2, and Sixel.</p>
           <div class="site-hero-actions">
             <a class="primary-action" href="#install">Get Nyala <span class="octicon inline-icon arrow-down" aria-hidden="true"></span></a>
             <a class="text-link" href="https://github.com/wimpysworld/nyala?tab=readme-ov-file#quick-start">Quick start <span class="octicon inline-icon link-external" aria-hidden="true"></span></a>
@@ -87,9 +87,9 @@
 
       <section id="rendering" class="section-rule" aria-labelledby="rendering-title">
         <div class="section-heading">
-          <p class="eyebrow">Three backends, one renderer</p>
+          <p class="eyebrow">Four backends, one renderer</p>
           <h2 id="rendering-title">Universal floor to full pixels.</h2>
-          <p>Nyala detects your terminal at startup and selects the highest-fidelity backend that it supports: Kitty, then Sixel, then Block. Press <kbd>Alt</kbd>+<kbd>R</kbd> to cycle backends live.</p>
+          <p>Nyala detects your terminal at startup and selects the highest-fidelity backend that it supports: Kitty, then iTerm2 (<code translate="no">OSC 1337</code>), then Sixel, then Block. Press <kbd>Alt</kbd>+<kbd>R</kbd> to cycle backends live.</p>
         </div>
         <div class="backend-grid">
           <article class="backend-card">
@@ -127,28 +127,28 @@
           <div class="perf-intro">
             <p class="eyebrow">WebGL Aquarium (2560x1440)</p>
             <h3 id="perf-title">Full terminal surface, measured</h3>
-            <p>Nyala renders the full terminal surface (<code translate="no">cols*cellW</code> by <code translate="no">rows*cellH</code>) at native resolution instead of magnifying or downscaling the page.</p>
+            <p>Nyala renders the full terminal surface (<code translate="no">cols*cellW</code> by <code translate="no">rows*cellH</code>) at native resolution instead of magnifying or downscaling the page, scaling from 100&nbsp;fps at 1280x720 to 62 to 65&nbsp;fps at 3440x1440 ultrawide on Block and Kitty.</p>
           </div>
           <dl class="perf-stats">
             <div class="perf-stat">
               <dt>Block</dt>
               <dd>
-                <strong class="perf-fps">85.5&nbsp;fps</strong>
-                <span class="perf-detail">3364 of 3374 frames delivered by Chromium (kitty, uncapped)</span>
+                <strong class="perf-fps">83.0&nbsp;fps</strong>
+                <span class="perf-detail">2488 of 2487 frames delivered by Chromium (kitty 0.49.1, uncapped)</span>
               </dd>
             </div>
             <div class="perf-stat">
               <dt>Kitty graphics</dt>
               <dd>
-                <strong class="perf-fps">71.5&nbsp;fps</strong>
-                <span class="perf-detail">Full RGBA pixels over shared memory (kitty, uncapped)</span>
+                <strong class="perf-fps">79.3&nbsp;fps</strong>
+                <span class="perf-detail">99.2% drawn, 0.0&nbsp;ms write over shared memory (kitty 0.49.1 &amp; Ghostty 1.3.1, uncapped)</span>
               </dd>
             </div>
             <div class="perf-stat">
               <dt>Sixel</dt>
               <dd>
-                <strong class="perf-fps">19.4&nbsp;fps</strong>
-                <span class="perf-detail">Alacritty, capped at 60&nbsp;fps to prevent write contention</span>
+                <strong class="perf-fps">34.7&nbsp;fps</strong>
+                <span class="perf-detail">Alacritty, motion-adapted up to 2x with sharp 1.0x idle settle (60.0&nbsp;fps native 1.0x at 1280x720)</span>
               </dd>
             </div>
           </dl>
@@ -177,7 +177,7 @@
           </div>
           <div>
             <dt><span class="feature-number" aria-hidden="true">04</span> Terminal and multiplexer support</dt>
-            <dd>Auto-detects Kitty, Ghostty, WezTerm, Contour, Alacritty, Foot, Rio, and mlterm, plus tmux (Sixel in 3.6+), zellij, herdr, and GNU screen.</dd>
+            <dd>Auto-detects Kitty, Ghostty, iTerm2, Warp, WezTerm, Contour, Alacritty, Foot, Rio, and mlterm, plus tmux (Sixel in 3.6+), zellij, herdr, and GNU screen.</dd>
           </div>
         </dl>
       </section>
@@ -222,7 +222,7 @@
             <tbody>
               <tr>
                 <th scope="row"><kbd>Alt</kbd>+<kbd>R</kbd></th>
-                <td>Cycle rendering backend (Block, Sixel, Kitty)</td>
+                <td>Cycle rendering backend (Block, Sixel, iTerm2, Kitty)</td>
               </tr>
               <tr>
                 <th scope="row"><kbd>Alt</kbd>+<kbd>B</kbd></th>

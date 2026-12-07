@@ -44,7 +44,7 @@ reductions. That asymmetry is stated in every table that mixes them.
 
 | Project | Browser and frame source | Terminal backends | Update model | Evidence status |
 |---|---|---|---|---|
-| Nyala | Headless Chromium over CDP. Block and Sixel receive JPEG q90. Shared-memory Kitty captures JPEG q90 and sends raw RGBA. Direct Kitty passes the CDP PNG through. | Block, Kitty, Sixel | Full accepted frames. Block adds a first-writer-wins text overlay. | Measured output, this document. |
+| Nyala | Headless Chromium over CDP. Block and Sixel receive JPEG q90. Shared-memory Kitty captures JPEG q90 and sends raw RGBA. Direct Kitty passes CDP PNG through. iTerm2 passes CDP JPEG q90 (default) or PNG through verbatim. | Block, Kitty, iTerm2, Sixel | Full accepted frames. Block adds a first-writer-wins text overlay. | Measured output, this document. |
 | Carbonyl, original | Patched Chromium sends shared-memory BGRA pixels and Chromium damage rectangles to the renderer. | Unicode quadrant cells and a release-era bitmap mode | Damage rectangles constrain pixel-to-cell work. A cell double buffer emits changed cells, with cursor and SGR state reuse. | Archived upstream at Chromium 111.0.5511.1. Source audit at [`ab80a27`](https://github.com/fathyb/carbonyl/blob/ab80a27/src/output/renderer.rs). |
 | Carbonyl, jmagly fork | Maintained patched Chromium fork. Its bridge supplies BGRA frames to terminal image encoders. | Unicode quadrant cells, Sixel, Kitty, iTerm2 | The cell path retains damage-aware incremental output. The added image paths encode full live frames. | Image backends added after the latest tagged alpha in [`026485b`](https://github.com/jmagly/carbonyl/commit/026485b). Source audit at [`74e028e`](https://github.com/jmagly/carbonyl/blob/74e028ee3800b33eb93bd80d996bef7c9852e375/src/output/terminal_image.rs). |
 | Carboxyl, Servo branch | Servo 0.4 software rendering. Each paint reads the full viewport as RGBA. | Unicode quadrant cells through Ratatui. Sixel and Kitty remain TODO items. | Ratatui diffs cells before flushing, so unchanged cells cost no terminal bytes. Servo, input, and UI use separate threads. | Measured output, plus source audit at [`4cf8858`](https://github.com/carboxyl-rs/carboxyl/blob/4cf88581b3e50f109ec504069fdb92e6516f4f31/src/output/browser_widget.rs). |
@@ -55,15 +55,22 @@ reductions. That asymmetry is stated in every table that mixes them.
 
 ## Measured results
 
-WebGL Aquarium at 2560x1440. Figures are frames drawn on screen, averaged across
-the run.
+WebGL Aquarium at `2560x1440`. Figures count application output frames flushed to
+the PTY, averaged across each 30-second run. They measure application output and
+PTY buffer flush, not terminal parsing, painting, or presentation on screen (see
+[`ARCHITECTURE.md`](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md#performance-envelope)).
+Nyala rows come from `just bench-live backend=all` at commit `a488464` on
+`linux/amd64` (AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, Chromium `158.0.8127.88`, Go
+`1.26.11`).
 
-| Browser | Backend | Terminal | Cap | In | Out | Frames drawn |
+| Browser | Backend | Terminal | Cap | In | Out | Output frames |
 |---|---|---|---|---|---|---|
-| Nyala | Block, sextant truecolour | kitty 0.47.0 | uncapped | 85.8 | 85.5 | 3364 of 3374, 99.7% |
-| Nyala | Block | Ghostty 1.3.1 | uncapped | | 84.5 | 3219 of 3232, 99.6% |
-| Nyala | Kitty graphics | kitty 0.47.0 | uncapped | 81.3 | 71.5 | 2214 of 2520, 87.9% |
-| Nyala | Sixel | Alacritty 0.17.0 | default 60 fps | 60.0 | 19.4 | 1002 of 3107, 32.3% |
+| Nyala | Block, sextant truecolour | kitty 0.49.1 | uncapped | 83.0 | 83.0 | 2488 of 2487, 100.0% |
+| Nyala | Block, sextant truecolour | Alacritty | uncapped | 82.3 | 82.4 | 2475 of 2473, 100.1% |
+| Nyala | Block, sextant truecolour | Ghostty 1.3.1 | uncapped | 80.7 | 80.5 | 2418 of 2424, 99.8% |
+| Nyala | Kitty graphics (SHM) | kitty 0.49.1 | uncapped | 79.9 | 79.3 | 2382 of 2400, 99.2% |
+| Nyala | Kitty graphics (SHM) | Ghostty 1.3.1 | uncapped | 79.8 | 79.3 | 2376 of 2393, 99.3% |
+| Nyala | Sixel (motion-adapted up to 2x, 1.0x idle) | Alacritty | default 60 fps | 60.0 | 34.7 | 1042 of 1801, 57.9% |
 | Carboxyl | Unicode quadrants | Alacritty 0.17.0 | uncapped | | 422.5 | 12960 over 30.68 s |
 
 Carboxyl's median was 345.5. It renders about a quarter of the pixels Nyala does,
@@ -75,13 +82,53 @@ no GL implementation, so the WebGL canvas fails to initialise. Every other figur
 times that animation, so no comparable measurement exists for Brow6el. The mechanism
 is in its section below.
 
-Nyala's Sixel encode cost 25.5 ms per frame against a 51.1 ms terminal write, so
-the terminal sets that rate. Uncapping Sixel made it slower, not faster: Alacritty
-fell from 19.4 fps to 16.9, and mlterm 3.9.4 from 23.2 to 20.7, with encode rising
-to 33.7 ms and write to 58.9 ms. More frames arrive, contend, and are dropped. The
-60 fps cap never bound Sixel, because the write sets a wall near 19.6 fps, so
-lifting it only added contention. For Block and Kitty the cap does bind, which is
-why those rows are uncapped.
+At fixed `1.0x` prior to SIMD mapping and direct-terminal write-pressure motion
+adaptation, Nyala's Sixel encode cost 25.5 ms per frame against a 51.1 ms terminal
+write at `2560x1440`, yielding `19.4 fps` on Alacritty 0.17.0 (1002 of 3107 frames,
+32.3%). Uncapping Sixel made it slower, not faster: Alacritty fell from 19.4 fps to
+16.9, and mlterm 3.9.4 from 23.2 to 20.7, with encode rising to 33.7 ms and write to
+58.9 ms. With the AVX2/NEON encoder and bounded motion adaptation (full 256-colour
+palette intact, sharp `1.0x` settle on idle), Alacritty encode drops to 7.5 ms and
+write to 28.7 ms, reaching `34.7 fps` at `2560x1440` while holding strictly native
+`1.0x` at `60.0 fps` on `1280x720`. The 60 fps cap still never binds Sixel above
+720p because terminal parsing sets the ceiling, whereas Block and Kitty track
+Chromium's full frame rate, which is why those rows are uncapped.
+
+### Nyala four-resolution Linux matrix
+
+Reproducible 24-run sweep produced by `just bench-live backend=all` (`a488464`,
+`linux/amd64`, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, Chromium `158.0.8127.88`,
+Go `1.26.11`, 30 seconds per run, zero geometry warnings). Surface pixels reflect
+exact terminal cell grids inside borderless `1280x720`, `1920x1200`, `2560x1440`,
+and `3440x1440` windows. macOS (`iTerm2` `OSC 1337`, Ghostty Kitty, and Block at
+`1280x720` and `1920x1200`) is pending its host run.
+
+| Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Output Frames |
+|---|---|---|---|---|---|---|---|---|
+| 1274x702 (98x26 @ 13x27px) | kitty | kitty(0.49.1) | uncapped | 100.3 | 100.3 | 103.7 | 4.1 ms / 0.2 ms / 0.0 ms | 3003 of 3004 (100.0%) |
+| 1911x1188 (147x44 @ 13x27px) | kitty | kitty(0.49.1) | uncapped | 98.3 | 98.2 | 100.8 | 9.1 ms / 0.5 ms / 0.0 ms | 2941 of 2944 (99.9%) |
+| 2548x1431 (196x53 @ 13x27px) | kitty | kitty(0.49.1) | uncapped | 79.9 | 79.3 | 86.7 | 12.9 ms / 0.9 ms / 0.0 ms | 2382 of 2400 (99.2%) |
+| 3432x1431 (264x53 @ 13x27px) | kitty | kitty(0.49.1) | uncapped | 64.9 | 62.2 | 72.4 | 18.5 ms / 1.1 ms / 0.0 ms | 1867 of 1949 (95.8%) |
+| 1274x702 (98x27 @ 13x26px) | kitty | ghostty 1.3.1 | uncapped | 100.1 | 100.1 | 103.4 | 4.2 ms / 0.2 ms / 0.0 ms | 3005 of 3006 (100.0%) |
+| 1911x1196 (147x46 @ 13x26px) | kitty | ghostty 1.3.1 | uncapped | 99.3 | 99.2 | 100.2 | 9.2 ms / 0.5 ms / 0.0 ms | 2981 of 2983 (99.9%) |
+| 2548x1430 (196x55 @ 13x26px) | kitty | ghostty 1.3.1 | uncapped | 79.8 | 79.3 | 82.5 | 13.4 ms / 0.8 ms / 0.0 ms | 2376 of 2393 (99.3%) |
+| 3432x1430 (264x55 @ 13x26px) | kitty | ghostty 1.3.1 | uncapped | 63.9 | 62.9 | 68.8 | 17.7 ms / 1.1 ms / 0.0 ms | 1888 of 1918 (98.4%) |
+| 1274x702 (98x26 @ 13x27px) | block | kitty(0.49.1) | uncapped | 100.7 | 100.8 | 101.7 | 3.1 ms / 0.5 ms / 0.2 ms | 3024 of 3021 (100.1%) |
+| 1911x1188 (147x44 @ 13x27px) | block | kitty(0.49.1) | uncapped | 99.4 | 99.5 | 104.4 | 6.6 ms / 1.1 ms / 0.4 ms | 2990 of 2988 (100.1%) |
+| 2548x1431 (196x53 @ 13x27px) | block | kitty(0.49.1) | uncapped | 83.0 | 83.0 | 84.6 | 10.2 ms / 1.4 ms / 0.7 ms | 2488 of 2487 (100.0%) |
+| 3432x1431 (264x53 @ 13x27px) | block | kitty(0.49.1) | uncapped | 65.2 | 64.8 | 69.6 | 13.7 ms / 1.7 ms / 1.1 ms | 1948 of 1961 (99.3%) |
+| 1274x702 (98x27 @ 13x26px) | block | ghostty 1.3.1 | uncapped | 99.6 | 99.6 | 101.9 | 3.2 ms / 0.5 ms / 1.4 ms | 2992 of 2990 (100.1%) |
+| 1911x1196 (147x46 @ 13x26px) | block | ghostty 1.3.1 | uncapped | 99.4 | 99.4 | 102.3 | 7.2 ms / 1.1 ms / 3.4 ms | 2986 of 2986 (100.0%) |
+| 2548x1430 (196x55 @ 13x26px) | block | ghostty 1.3.1 | uncapped | 80.7 | 80.5 | 82.8 | 10.7 ms / 1.5 ms / 6.0 ms | 2418 of 2424 (99.8%) |
+| 3432x1430 (264x55 @ 13x26px) | block | ghostty 1.3.1 | uncapped | 65.0 | 64.7 | 68.9 | 14.1 ms / 1.8 ms / 8.2 ms | 1941 of 1951 (99.5%) |
+| 1274x702 (98x26 @ 13x27px) | block | alacritty | uncapped | 99.5 | 99.5 | 101.4 | 3.2 ms / 0.6 ms / 0.2 ms | 2988 of 2985 (100.1%) |
+| 1911x1188 (147x44 @ 13x27px) | block | alacritty | uncapped | 98.0 | 98.0 | 103.0 | 6.5 ms / 1.0 ms / 0.4 ms | 2942 of 2941 (100.0%) |
+| 2548x1431 (196x53 @ 13x27px) | block | alacritty | uncapped | 82.3 | 82.4 | 83.5 | 10.2 ms / 1.4 ms / 0.7 ms | 2475 of 2473 (100.1%) |
+| 3432x1431 (264x53 @ 13x27px) | block | alacritty | uncapped | 64.4 | 64.2 | 71.8 | 13.8 ms / 1.8 ms / 0.9 ms | 1929 of 1936 (99.6%) |
+| 1274x702 (98x26 @ 13x27px) | sixel | alacritty | default 60 fps | 60.0 | 60.0 | 59.9 | 2.8 ms / 7.2 ms / 1.7 ms | 1801 of 1802 (99.9%) |
+| 1911x1188 (147x44 @ 13x27px) | sixel (motion-adapted up to 1.5x) | alacritty | default 60 fps | 60.0 | 35.8 | 35.5 | 6.3 ms / 7.1 ms / 27.5 ms | 1076 of 1805 (59.6%) |
+| 2548x1431 (196x53 @ 13x27px) | sixel (motion-adapted up to 2x) | alacritty | default 60 fps | 60.0 | 34.7 | 34.9 | 9.3 ms / 7.5 ms / 28.7 ms | 1042 of 1801 (57.9%) |
+| 3432x1431 (264x53 @ 13x27px) | sixel (motion-adapted up to 2x) | alacritty | default 60 fps | 60.0 | 28.0 | 28.0 | 11.9 ms / 8.9 ms / 35.7 ms | 839 of 1804 (46.5%) |
 
 ## What each browser renders
 
@@ -411,24 +458,34 @@ hidden the stacked micro-optimisations: direct Kitty pass-through, fused Block
 processing, parallel decode, bounded Sixel mapping and band output, colour sampling,
 plane bounds, and longer RLE runs ([Nyala renderer evolution](Evolution)).
 
-So downscaling is the last option. It needs explicit owner approval, stays off the
-roadmap until that exists, and must never enter a benchmark silently or support a
-like-for-like claim. Competitor-native tuning and reduced-fidelity tests keep their
-value in two labelled tracks: **tuned competitor**, documented settings that preserve
-the output surface and fidelity contract, and **fidelity reduced**, any weaker output
-contract, whose results cannot headline the like-for-like table.
+So downscaling is the last option and never applies to Kitty, iTerm2, or Block,
+which always render full 1.0x terminal pixels. On Sixel alone, where serial
+terminal parsing caps full-resolution streams well below 30 fps, the owner
+approved a bounded write-pressure motion ladder (full 256-colour palette
+intact, gentle 1.25x to 2.0x bucket blur only while writes exceed the 30 fps
+budget, and automatic sharp 1.0x settle when motion stops). Any Sixel run where
+that motion ladder engages must be labelled explicitly as motion-adapted Sixel
+and never presented as a fixed 1.0x full-resolution claim in the like-for-like
+table. Competitor-native tuning and reduced-fidelity tests keep their value in
+two labelled tracks: **tuned competitor**, documented settings that preserve
+the output surface and fidelity contract, and **fidelity reduced**, any weaker
+output contract, whose results cannot headline the like-for-like table.
 
 ## Direct benchmark protocol
 
 The measured results above cover two projects on one page. This protocol defines the
-full cross-project run.
+full cross-project run. For reproducible Nyala runs on real host terminals, use
+`just bench-live` (see [Development and Diagnostics](Development-and-Diagnostics)).
 
 **Environment.** One machine, OS image, terminal build, and shell, at fixed CPU power
 settings. Record CPU, memory, GPU, terminal, engine revision, project commit, compiler,
 and every flag. Run each project directly in the same session type; never compare a
-multiplexer run with a direct one. Test 1920x1080 and 2560x1600 at a fixed
-device-pixel ratio, matching rows, columns, cell pixels, viewport pixels, and page
-zoom, preserving each backend's full output resolution on the like-for-like track.
+multiplexer run with a direct one. Test the four-tier resolution ladder
+(`1280x720`, `1920x1200`, `2560x1440`, and `3440x1440`, with `1920x1200` as the
+cross-platform common surface across Linux workstations and macOS 16:10 displays)
+at a fixed device-pixel ratio, matching rows, columns, cell pixels, viewport pixels,
+and page zoom, preserving each backend's full output resolution on the like-for-like
+track.
 
 **Workloads.** Local, versioned fixtures: a static page then idle; a fixed vertical
 scroll; a high-entropy full-screen animation; an image-heavy page; a sparse local
@@ -467,9 +524,11 @@ Decisions:
 - Make every launch statement backend-specific, workload-specific, resolution-specific,
   and terminal-specific, and keep achieved FPS, configured ceilings, and internal
   compute ceilings separate.
-- Keep graphics downscaling closed, and damage tracking, dirty-tile output, and partial
-  Sixel off the roadmap, unless the owner reopens them. Any exception needs approval and
-  a fidelity-reduced label.
+- Keep Kitty, iTerm2, and Block strictly full-resolution 1.0x, and keep damage
+  tracking, dirty-tile output, and partial Sixel off the roadmap unless the
+  owner reopens them. Label any Sixel run where the write-pressure motion
+  ladder (1.25x to 2.0x with sharp 1.0x settle) engages rather than presenting
+  it as fixed 1.0x.
 - Report competitor-native and tuned results even when they win. Never use a Nyala-only
   optimisation as the definition of fairness.
 

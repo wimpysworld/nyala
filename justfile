@@ -127,6 +127,71 @@ fps url="https://wimpys.world" *flags:
     fi
     NYALA_FPS_TIMING=1 just run "$url" "$@"
 
+# Run a fixed-duration live host-terminal benchmark with no PTY proxy and save
+# JSON and Markdown reports to testdata/benchmarks/. On Linux, backend=all runs
+# the 24-run suite (kitty uncapped on kitty+ghostty, block uncapped on
+# kitty+ghostty+alacritty, sixel capped on alacritty) across 1280x720, 1920x1200,
+# 2560x1440, and 3440x1440 using Wayland app_ids (nyala.bench.rWxH). On macOS,
+# backend=all launches and sizes iTerm2 and Ghostty across 1280x720 and 1920x1200
+# (iterm2 uncapped on iTerm2, kitty uncapped on Ghostty, block uncapped on both).
+[positional-arguments]
+bench-live workload="aquarium" *flags: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    workload="aquarium"
+    args=("$@")
+    if [ "${#args[@]}" -gt 0 ]; then
+        first="${args[0]}"
+        case "$first" in
+            workload=*|backend=*|duration=*|out=*|label=*|terminals=*|resolutions=*|cell=*|-*)
+                ;;
+            *)
+                workload="$first"
+                args=("${args[@]:1}")
+                ;;
+        esac
+    fi
+
+    duration="30s"
+    out_dir="testdata/benchmarks"
+    label=""
+    terminals="auto"
+    resolutions="auto"
+    cell_override="{{ cell }}"
+    nyala_flags=()
+    for arg in "${args[@]}"; do
+        case "$arg" in
+            workload=*) workload="${arg#workload=}" ;;
+            duration=*) duration="${arg#duration=}" ;;
+            out=*) out_dir="${arg#out=}" ;;
+            label=*) label="${arg#label=}" ;;
+            terminals=*) terminals="${arg#terminals=}" ;;
+            resolutions=*) resolutions="${arg#resolutions=}" ;;
+            backend=*) nyala_flags+=("--backend=${arg#backend=}") ;;
+            cell=*) cell_override="${arg#cell=}" ;;
+            *) nyala_flags+=("$arg") ;;
+        esac
+    done
+
+    cmd=(./bin/bench-live -bin ./nyala -workload "$workload" -duration "$duration" -out-dir "$out_dir" -terminals "$terminals" -resolutions "$resolutions")
+    if [ -n "$label" ]; then
+        cmd+=(-label "$label")
+    fi
+    if [ "${#nyala_flags[@]}" -gt 0 ]; then
+        cmd+=(-- "${nyala_flags[@]}")
+    fi
+    if [ -n "$cell_override" ]; then
+        NYALA_CELL_PX="$cell_override" "${cmd[@]}"
+    else
+        "${cmd[@]}"
+    fi
+
+# Print MangoWM 0.18 config.conf window_rule lines for just bench-live
+[positional-arguments]
+bench-live-mango-rules resolutions="1280x720,1920x1200,2560x1440,3440x1440": build
+    @./bin/bench-live -print-mango-rules -resolutions "{{ resolutions }}"
+
 # Run every correctness and diagnostic leg, collecting independent failures
 diagnostics:
     #!/usr/bin/env bash
