@@ -4,13 +4,11 @@
 package sixel
 
 import (
-	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"io"
-	"math/bits"
 	"strconv"
 	"sync"
 
@@ -237,38 +235,95 @@ func appendBandRange(dst []byte, paletted *image.Paletted, scratch *bandScratch,
 	} else {
 		buf = buf[:bufSize]
 	}
-	var seen [256]uint32
 	var left [256]int
 	var right [256]int
-	var gen uint32
 	for z := first; z < last; z++ {
-		gen++
 		if z > 0 {
 			dst = append(dst, '-')
 		}
-		for p := range 6 {
-			y := z*6 + p
-			if y >= height {
-				break
+		for i := range paletteSize {
+			left[i] = width
+			right[i] = -1
+		}
+		y0 := z * 6
+		if y0+5 < height {
+			o0 := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y0)
+			o1 := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y0+1)
+			o2 := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y0+2)
+			o3 := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y0+3)
+			o4 := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y0+4)
+			o5 := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y0+5)
+			r0 := paletted.Pix[o0 : o0+width : o0+width]
+			r1 := paletted.Pix[o1 : o1+width : o1+width]
+			r2 := paletted.Pix[o2 : o2+width : o2+width]
+			r3 := paletted.Pix[o3 : o3+width : o3+width]
+			r4 := paletted.Pix[o4 : o4+width : o4+width]
+			r5 := paletted.Pix[o5 : o5+width : o5+width]
+			for x := range width {
+				p0 := r0[x]
+				p1 := r1[x]
+				p2 := r2[x]
+				p3 := r3[x]
+				p4 := r4[x]
+				p5 := r5[x]
+				if (p0^p1)|(p0^p2)|(p0^p3)|(p0^p4)|(p0^p5) == 0 {
+					if right[p0] < 0 {
+						left[p0] = x
+					}
+					right[p0] = x
+					buf[width*int(p0)+x] = 0x3f
+					continue
+				}
+				if right[p0] < 0 {
+					left[p0] = x
+				}
+				right[p0] = x
+				buf[width*int(p0)+x] |= 1
+				if right[p1] < 0 {
+					left[p1] = x
+				}
+				right[p1] = x
+				buf[width*int(p1)+x] |= 2
+				if right[p2] < 0 {
+					left[p2] = x
+				}
+				right[p2] = x
+				buf[width*int(p2)+x] |= 4
+				if right[p3] < 0 {
+					left[p3] = x
+				}
+				right[p3] = x
+				buf[width*int(p3)+x] |= 8
+				if right[p4] < 0 {
+					left[p4] = x
+				}
+				right[p4] = x
+				buf[width*int(p4)+x] |= 16
+				if right[p5] < 0 {
+					left[p5] = x
+				}
+				right[p5] = x
+				buf[width*int(p5)+x] |= 32
 			}
-			rowMask := byte(1 << uint(p))
-			offset := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y)
-			row := paletted.Pix[offset : offset+width : offset+width]
-			for x, pix := range row {
-				if seen[pix] != gen {
-					seen[pix] = gen
-					left[pix] = x
-					right[pix] = x
-				} else {
+		} else {
+			for p := range 6 {
+				y := y0 + p
+				if y >= height {
+					break
+				}
+				rowMask := byte(1 << uint(p))
+				offset := paletted.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y)
+				row := paletted.Pix[offset : offset+width : offset+width]
+				for x, pix := range row {
 					left[pix] = min(left[pix], x)
 					right[pix] = max(right[pix], x)
+					buf[width*int(pix)+x] |= rowMask
 				}
-				buf[width*int(pix)+x] |= rowMask
 			}
 		}
 		firstInBand := true
 		for n := range paletteSize {
-			if seen[n] != gen {
+			if right[n] < 0 {
 				continue
 			}
 			if !firstInBand {
@@ -288,18 +343,9 @@ func appendBandRange(dst []byte, paletted *image.Paletted, scratch *bandScratch,
 				if ch == 0 {
 					z0 := x
 					x++
-					for x+8 <= r {
-						w := binary.LittleEndian.Uint64(plane[x : x+8])
-						if w != 0 {
-							x += bits.TrailingZeros64(w) >> 3
-							goto emitZero
-						}
-						x += 8
+					if x < r && plane[x] == 0 {
+						x += scanZeroRun(plane[x:r])
 					}
-					for x < r && plane[x] == 0 {
-						x++
-					}
-				emitZero:
 					dst = appendRun(dst, 0, x-z0)
 					continue
 				}
@@ -464,19 +510,7 @@ func mapPalettedYCbCrRows(dst *image.Paletted, src *image.YCbCr, lut []uint8, fi
 			crRow := src.Cr[cOff : cOff+cw : cOff+cw]
 			dstRow0 := dst.Pix[dOff0 : dOff0+w : dOff0+w]
 			dstRow1 := dst.Pix[dOff1 : dOff1+w : dOff1+w]
-			for cx := range pairs {
-				cb1 := int32(cbRow[cx]) - 128
-				cr1 := int32(crRow[cx]) - 128
-				rCr := 91881 * cr1
-				gCbCr := -22554*cb1 - 46802*cr1
-				bCb := 116130 * cb1
-
-				x := cx * 2
-				dstRow0[x] = lutTable[ycbcrLUTKey(yRow0[x], rCr, gCbCr, bCb)]
-				dstRow0[x+1] = lutTable[ycbcrLUTKey(yRow0[x+1], rCr, gCbCr, bCb)]
-				dstRow1[x] = lutTable[ycbcrLUTKey(yRow1[x], rCr, gCbCr, bCb)]
-				dstRow1[x+1] = lutTable[ycbcrLUTKey(yRow1[x+1], rCr, gCbCr, bCb)]
-			}
+			mapYCbCr420PairRow(dstRow0, dstRow1, yRow0, yRow1, cbRow, crRow, lutTable, pairs)
 			if w&1 != 0 {
 				x := w - 1
 				cb1 := int32(cbRow[pairs]) - 128
