@@ -1,12 +1,13 @@
 # The Evolution of Nyala's Renderers
 
 Nyala is a terminal web browser. It drives headless Chromium over CDP and
-paints pages through three backends: Block (Unicode cells), Sixel, and Kitty
-graphics. Two projects shaped it: Browsh proved that browser text in a
-terminal must be drawn as crisp glyphs, not pixels, and Carbonyl proved the
-cell model that maps page pixels onto terminal cells. This document records
-the milestones in evolution order, without dates: what changed, why, and
-the measured impact, or the plain outcome where no measurement exists.
+paints pages through four backends: Block (Unicode cells), Sixel, iTerm2
+(`OSC 1337`), and Kitty graphics. Two projects shaped it: Browsh proved that
+browser text in a terminal must be drawn as crisp glyphs, not pixels, and
+Carbonyl proved the cell model that maps page pixels onto terminal cells. This
+document records the milestones in evolution order, without dates: what
+changed, why, and the measured impact, or the plain outcome where no
+measurement exists.
 
 ## Foundations
 
@@ -217,6 +218,14 @@ equal cells saved 92 to 98% of bytes on flat fixtures, but regressed p90 by
 15.7 to 24.6% with 0% saving on photo and motion content. The production
 writer stays literal; a win on the flattering benchmark is not a win.
 
+**SIMD 4:2:0 sub-cell sampling.** `sampleRow420` moved its Y, Cb, and Cr
+accumulators to band-level scratch (clearing only `dstW` entries per row) and
+gained cgo-free VEX-only AVX2 (`amd64`) and ARMv8-A NEON (`arm64`) kernels for
+uniform-step luma accumulation, even-origin chroma accumulation, and
+fixed-point YCbCr-to-RGB conversion, bit-exact with scalar. On Kitty at full
+ultrawide resolution, Block live `out_encode_mean_ms` runs at 1.6 ms and holds
+68.8 fps.
+
 ## Sixel
 
 **A seam with an honest noise floor.** `sixel.Renderer` wrapped
@@ -307,6 +316,31 @@ bare chunk re-emission that breaks scrolling) would present as Nyala bugs.
 Block is the zellij backend until upstream fixes land, liftable on the
 Zellij `XTVERSION` identity.
 
+**RGB555 histogram quantiser and SIMD mapping.** An in-tree RGB555 histogram
+quantiser replaced `soniakeys/quant` for palette fitting, and cgo-free VEX-only
+AVX2 (`amd64`) and ARMv8-A NEON (`arm64`) kernels accelerated 4:2:0 YCbCr
+indexed mapping and six-row band scanning byte-identically to scalar.
+
+**Direct-terminal 30 fps motion adaptation.** The write-pressure ladder in
+`sixelbudget.go` generalised to direct terminals with zero byte caps and the
+full 256-colour adaptive palette intact: sustained writes above the 30 fps
+budget step through gentle factors (`1.0x`, `1.25x`, `1.5x`, `1.75x`), probe
+sharper when writes clear, and settle back to native `1.0x` once motion stops.
+On Alacritty at 3440x1440, live output rose from 17.7 to 26.0 fps (+46.9%) with
+8.9 ms mean encode and zero ladder oscillation.
+
+## iTerm2
+
+**Zero-decode `OSC 1337 File=` passthrough.** Direct-terminal iTerm2 support
+detects `OSC 1337 ReportCellSize` during the full handshake or matches the
+direct-terminal allow-list (`iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`,
+`vscode`, `LC_TERMINAL` containing `iTerm2`, or `KONSOLE_VERSION`), never under
+multiplexers. `LiveEncoder.EncodeDirect` validates strict standard base64 and
+container magic/trailer bytes in bounded chunks with `emmansun/base64`, then
+wraps Chromium's JPEG q90 (default) or lossless PNG (`--iterm2-format`)
+verbatim without decoding or re-encoding pixels. An independent `iterm2interop`
+decoder gates the protocol in `just diagnostics`.
+
 ## Kitty
 
 **The first backend, lossless by construction.** The first path sent
@@ -384,13 +418,27 @@ of 1637 frames; an uncapped run reached 72.9 fps. The progression: 12.7 fps
 direct, 24.4 shm PNG, 59.8 shm JPEG (4.7x), and the 2560x2880 torture
 surface holds 45.3 fps, ten times the original 4.5.
 
+**Persistent `mmap` double-buffer slots on Linux.** Creating and writing a
+fresh `/dev/shm` object on every frame still left 4.3 ms of `out_encode` on
+Ghostty. Linux `SHMWriter` now keeps two persistent `mmap` slots pre-allocated
+with `unix.Fallocate`, copies pixels into the resident mapping, and exposes
+each frame under a fresh hard link (`unix.Link`) while the anchor holds the
+tmpfs pages resident across frames. Slot reuse is gated on terminal `OK`
+acknowledgements (`SHMWriter.Ack`), falling back to a one-shot object if an ID
+is reused before acknowledgement. Ghostty live `out_encode_mean_ms` dropped
+from 4.3 ms to 1.0 ms (and 1.1 ms on Kitty), leaving Chromium's screencast
+ingest as the primary limiter.
+
 ## The numbers that matter
+
+These numbers record the historical engineering progression across milestones.
+For current achieved FPS tables across terminals and resolutions, see
+[Benchmarks and Comparison](Benchmarks-and-Comparison).
 
 The wall moved three times. It sat first in the browser's render, fixed
 with one GPU flag. It moved to the decode, found only when end-to-end
 measurement showed two big render wins moving nothing. It now sits in the
-terminal: Sixel's 13x per-emulator spread, and Kitty's in-band channel
-escaped through shared memory.
+terminal on Sixel and in Chromium's screencast ingest on Kitty SHM and Block.
 
 | Measure | Before | After |
 | --- | --- | --- |

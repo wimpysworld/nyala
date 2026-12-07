@@ -8,7 +8,7 @@ Enter the pinned environment with `nix develop`, then run `just` to list the ava
 
 The three standard quality commands are `just build`, `just test`, and `just lint`. All three must pass after a code change:
 
-- **`just build`**: writes Go executables to `bin/`, then runs the project-owned `just/project/build.sh`. That script overwrites the stripped root `nyala` binary that `run`, `fps`, `record`, and `nyala.tape` use.
+- **`just build`**: writes Go executables to `bin/`, then runs the project-owned `just/project/build.sh`. That script overwrites the stripped root `nyala` binary that `run`, `fps`, `bench-live`, `record`, and `nyala.tape` use.
 - **`just test`**: runs full standalone vet, then runs the normal test suite once with console coverage. The managed test command sets `-cover -covermode=atomic` without changing inherited `GOFLAGS` or other commands. Tests do not write a coverage profile, move a temporary report, or print a per-function report.
 - **`just lint` and `just lint check`**: check module files, formatting, workflows, lint, and vulnerabilities without changing project files, and print a complexity report. The project-owned `just/project/lint.sh` receives the mode from the project root and checks GoReleaser configuration and Nix. Nix uses `--no-write-lock-file` and can build flake checks without creating a root binary.
 - **`just lint correct`**: run explicitly to tidy modules and format source, then run the same checks.
@@ -56,6 +56,14 @@ just diagnostics
 | `just iterm2-interop` | PNG and JPEG q90 frames through the production viewer and iTerm2 OSC 1337 encoder, read back by an offline terminal model: cursor re-anchoring, inline image parameters, BEL termination, strict base64 reconstruction, exact payload passthrough, decoded pixels, multi-frame replacement, and bottom bar preservation. |
 | `just sixel-interop` | Nyala's complete production DCS output decoded by both go-sixel and libsixel's `sixel2png`, compared on dimensions and pixels. The flake exposes this gate for every supported system. Libsixel is a test tool only, not part of Nyala's package or runtime closure. |
 | `just cdp-interop` | Representative local HTML fixtures loaded in Chromium. Settled production frames go through Block, Kitty, iTerm2, and Sixel, and the independently decoded terminal output is checked. Evidence lands in `testdata/diagnostics/cdp-interop/`. No timing assertions. |
+
+### Live host-terminal benchmarking
+
+```bash
+just bench-live [workload] [flags...]
+```
+
+`just bench-live` runs the production `./nyala` binary directly on an interactive host terminal with `NYALA_FPS_TIMING=1` and `NYALA_DEBUG_TIMING=1` (no PTY proxy). It probes the terminal for `cols x rows`, cell pixels, pixel surface, and `XTVERSION`, waits for the first emitted frame, measures for a fixed duration (default `30s`), exits cleanly via `SIGUSR1`, and writes a timestamped JSON and Markdown summary to gitignored `testdata/benchmarks/`. `workload` defaults to the offline local fixture `testdata/bench/motion.html` (`motion`), accepts `aquarium` for WebGL Aquarium, or takes any URL or local HTML path.
 
 ### Physical terminal caveat
 

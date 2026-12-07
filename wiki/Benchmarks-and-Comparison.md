@@ -44,7 +44,7 @@ reductions. That asymmetry is stated in every table that mixes them.
 
 | Project | Browser and frame source | Terminal backends | Update model | Evidence status |
 |---|---|---|---|---|
-| Nyala | Headless Chromium over CDP. Block and Sixel receive JPEG q90. Shared-memory Kitty captures JPEG q90 and sends raw RGBA. Direct Kitty passes the CDP PNG through. | Block, Kitty, Sixel | Full accepted frames. Block adds a first-writer-wins text overlay. | Measured output, this document. |
+| Nyala | Headless Chromium over CDP. Block and Sixel receive JPEG q90. Shared-memory Kitty captures JPEG q90 and sends raw RGBA. Direct Kitty passes CDP PNG through. iTerm2 passes CDP JPEG q90 (default) or PNG through verbatim. | Block, Kitty, iTerm2, Sixel | Full accepted frames. Block adds a first-writer-wins text overlay. | Measured output, this document. |
 | Carbonyl, original | Patched Chromium sends shared-memory BGRA pixels and Chromium damage rectangles to the renderer. | Unicode quadrant cells and a release-era bitmap mode | Damage rectangles constrain pixel-to-cell work. A cell double buffer emits changed cells, with cursor and SGR state reuse. | Archived upstream at Chromium 111.0.5511.1. Source audit at [`ab80a27`](https://github.com/fathyb/carbonyl/blob/ab80a27/src/output/renderer.rs). |
 | Carbonyl, jmagly fork | Maintained patched Chromium fork. Its bridge supplies BGRA frames to terminal image encoders. | Unicode quadrant cells, Sixel, Kitty, iTerm2 | The cell path retains damage-aware incremental output. The added image paths encode full live frames. | Image backends added after the latest tagged alpha in [`026485b`](https://github.com/jmagly/carbonyl/commit/026485b). Source audit at [`74e028e`](https://github.com/jmagly/carbonyl/blob/74e028ee3800b33eb93bd80d996bef7c9852e375/src/output/terminal_image.rs). |
 | Carboxyl, Servo branch | Servo 0.4 software rendering. Each paint reads the full viewport as RGBA. | Unicode quadrant cells through Ratatui. Sixel and Kitty remain TODO items. | Ratatui diffs cells before flushing, so unchanged cells cost no terminal bytes. Servo, input, and UI use separate threads. | Measured output, plus source audit at [`4cf8858`](https://github.com/carboxyl-rs/carboxyl/blob/4cf88581b3e50f109ec504069fdb92e6516f4f31/src/output/browser_widget.rs). |
@@ -411,24 +411,33 @@ hidden the stacked micro-optimisations: direct Kitty pass-through, fused Block
 processing, parallel decode, bounded Sixel mapping and band output, colour sampling,
 plane bounds, and longer RLE runs ([Nyala renderer evolution](Evolution)).
 
-So downscaling is the last option. It needs explicit owner approval, stays off the
-roadmap until that exists, and must never enter a benchmark silently or support a
-like-for-like claim. Competitor-native tuning and reduced-fidelity tests keep their
-value in two labelled tracks: **tuned competitor**, documented settings that preserve
-the output surface and fidelity contract, and **fidelity reduced**, any weaker output
-contract, whose results cannot headline the like-for-like table.
+So downscaling is the last option and never applies to Kitty, iTerm2, or Block,
+which always render full 1.0x terminal pixels. On Sixel alone, where serial
+terminal parsing caps full-resolution streams well below 30 fps, the owner
+approved a bounded write-pressure motion ladder (full 256-colour palette
+intact, gentle 1.25x to 1.75x bucket blur only while writes exceed the 30 fps
+budget, and automatic sharp 1.0x settle when motion stops). Any Sixel run where
+that motion ladder engages must be labelled explicitly as motion-adapted Sixel
+and never presented as a fixed 1.0x full-resolution claim in the like-for-like
+table. Competitor-native tuning and reduced-fidelity tests keep their value in
+two labelled tracks: **tuned competitor**, documented settings that preserve
+the output surface and fidelity contract, and **fidelity reduced**, any weaker
+output contract, whose results cannot headline the like-for-like table.
 
 ## Direct benchmark protocol
 
 The measured results above cover two projects on one page. This protocol defines the
-full cross-project run.
+full cross-project run. For reproducible Nyala runs on real host terminals, use
+`just bench-live` (see [Development and Diagnostics](Development-and-Diagnostics)).
 
 **Environment.** One machine, OS image, terminal build, and shell, at fixed CPU power
 settings. Record CPU, memory, GPU, terminal, engine revision, project commit, compiler,
 and every flag. Run each project directly in the same session type; never compare a
-multiplexer run with a direct one. Test 1920x1080 and 2560x1600 at a fixed
-device-pixel ratio, matching rows, columns, cell pixels, viewport pixels, and page
-zoom, preserving each backend's full output resolution on the like-for-like track.
+multiplexer run with a direct one. Test the three-tier resolution ladder
+(`1920x1080`, `2560x1440`, and `3840x2160`, or `3440x1440` where native display
+height is 1440 px) at a fixed device-pixel ratio, matching rows, columns, cell
+pixels, viewport pixels, and page zoom, preserving each backend's full output
+resolution on the like-for-like track.
 
 **Workloads.** Local, versioned fixtures: a static page then idle; a fixed vertical
 scroll; a high-entropy full-screen animation; an image-heavy page; a sparse local
@@ -467,9 +476,11 @@ Decisions:
 - Make every launch statement backend-specific, workload-specific, resolution-specific,
   and terminal-specific, and keep achieved FPS, configured ceilings, and internal
   compute ceilings separate.
-- Keep graphics downscaling closed, and damage tracking, dirty-tile output, and partial
-  Sixel off the roadmap, unless the owner reopens them. Any exception needs approval and
-  a fidelity-reduced label.
+- Keep Kitty, iTerm2, and Block strictly full-resolution 1.0x, and keep damage
+  tracking, dirty-tile output, and partial Sixel off the roadmap unless the
+  owner reopens them. Label any Sixel run where the write-pressure motion
+  ladder (1.25x to 1.75x with sharp 1.0x settle) engages rather than presenting
+  it as fixed 1.0x.
 - Report competitor-native and tuned results even when they win. Never use a Nyala-only
   optimisation as the definition of fairness.
 

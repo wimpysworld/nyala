@@ -1,23 +1,27 @@
 # Terminal Compatibility
 
-Nyala detects terminal capabilities at startup and selects the highest-fidelity backend that the terminal supports: Kitty, then Sixel, then Block. See [Block and Colour Modes](Block-and-Colour-Modes) for Block glyph schemes, colour modes, and OSC 4 palette behaviour.
+Nyala detects terminal capabilities at startup and selects the highest-fidelity backend that the terminal supports: Kitty, then iTerm2, then Sixel, then Block. See [Block and Colour Modes](Block-and-Colour-Modes) for Block glyph schemes, colour modes, and OSC 4 palette behaviour.
 
 ## Terminals
 
-Block shows the glyph mode that Nyala auto-selects; `--blocks` overrides it. Yes under Sixel or Kitty means the protocol works in that terminal. No can also mean that Nyala disables a protocol to avoid a terminal-side limit. Terminals disagree on the cell-pixel units they report, but Nyala normalises layout density, so every terminal lays out the same page at the same text size.
+Block shows the glyph mode that Nyala auto-selects; `--blocks` overrides it. Yes under Sixel, iTerm2, or Kitty means the protocol works in that terminal. No can also mean that Nyala disables a protocol to avoid a terminal-side limit. Terminals disagree on the cell-pixel units they report, but Nyala normalises layout density, so every terminal lays out the same page at the same text size.
 
-| Terminal | Block | Sixel | Kitty | Notes |
-| --- | --- | --- | --- | --- |
-| Alacritty | Sextant | Yes | No | Sixel works in the tested environment; stock upstream differs. Built-in sextants can show a one-pixel seam. |
-| Contour | Sextant | Yes | Yes | Kitty graphics need Contour 0.7 or newer. |
-| Foot | Sextant | Yes | No | |
-| Ghostty | Sextant | No | Yes | No Sixel support. |
-| Kitty | Sextant | No | Yes | Native protocol. Shared-memory fast path where available, direct PNG fallback. |
-| mlterm | Quadrant | Yes | No | High-cardinality Block colours can be sparse in the compact-truecolour build; use `--color=256`. |
-| Rio | Sextant | No | Yes | See the Rio 0.4.x note below. |
-| WezTerm | Sextant | Yes | Yes | Sixel is documented as preliminary. |
+| Terminal | Block | Sixel | iTerm2 | Kitty | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Alacritty | Sextant | Yes | No | No | Sixel works in the Sixel-enabled build; stock upstream differs. Built-in sextants can show a one-pixel seam. |
+| Contour | Sextant | Yes | No | Yes | Kitty graphics need Contour 0.7 or newer. |
+| Foot | Sextant | Yes | No | No | |
+| Ghostty | Sextant | No | No | Yes | No Sixel support. |
+| iTerm2 | Quadrant | No | Yes | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. |
+| Kitty | Sextant | No | No | Yes | Native protocol. Shared-memory fast path where available, direct PNG fallback. |
+| mlterm | Quadrant | Yes | No | No | High-cardinality Block colours can be sparse in the compact-truecolour build; use `--color=256`. |
+| Rio | Sextant | No | No | Yes | See the Rio 0.4.x note below. |
+| Warp | Quadrant | No | Yes | No | Direct-terminal `TERM_PROGRAM=WarpTerminal` allow-list. |
+| WezTerm | Sextant | Yes | Yes | Yes | Kitty takes precedence over iTerm2 and Sixel in `auto` mode. Sixel is documented as preliminary. |
 
-Sixel frame rates vary widely across terminals because the emulator parser sets the rate rather than Nyala. In a 2560x1600 run, Nyala's own cost held constant (decode 13.0 to 13.7 ms, encode 28.3 to 30.3 ms) while delivered frames ranged 13x: mlterm 22.9 fps, Alacritty 17.5, foot 8.1, Contour 4.0, WezTerm 1.8. See [Benchmarks and Comparison](Benchmarks-and-Comparison) and [Evolution](Evolution) for the full measurement record.
+Direct-terminal iTerm2 (`OSC 1337 File=`) is enabled when the terminal answers `OSC 1337 ReportCellSize` during the full handshake or matches the direct-terminal environment allow-list (`TERM_PROGRAM` in `iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`, or `vscode`, `LC_TERMINAL` containing `iTerm2`, or non-empty `KONSOLE_VERSION`).
+
+Sixel frame rates vary widely across terminals because the emulator parser sets the rate rather than Nyala. In an earlier 2560x1600 run before direct Sixel motion adaptation, Nyala's own cost held constant (decode 13.0 to 13.7 ms, encode 28.3 to 30.3 ms) while delivered frames ranged 13x: mlterm 22.9 fps, Alacritty 17.5, foot 8.1, Contour 4.0, WezTerm 1.8. See [Benchmarks and Comparison](Benchmarks-and-Comparison) and [Evolution](Evolution) for the full measurement record.
 
 > [!NOTE]
 > **Rio 0.4.x.** Rio advertises Sixel but does not render it, so Nyala excludes Sixel from auto backend selection. Rio's style table caps truecolour, so auto colour uses the xterm-256 palette. `--color=256` and `--color=grey` remain available. `--color=truecolor` is rejected. Kitty graphics work, with the live fps badge omitted.
@@ -26,12 +30,12 @@ Sixel frame rates vary widely across terminals because the emulator parser sets 
 
 Block works in every multiplexer below. Its glyph mode follows the outer terminal. Nyala uses Block when it cannot verify graphics support.
 
-| Multiplexer | Block | Sixel | Kitty | Notes |
-| --- | --- | --- | --- | --- |
-| tmux | Host mode | Automatic when verified | Experimental opt-in | Sixel needs tmux 3.6+ built with `--enable-sixel` (3.6b+ recommended) and Sixel support on every client that can view the pane. |
-| zellij | Host mode | No | No | Sixel blocked by upstream zellij defects. |
-| GNU screen | Host mode | No | No | No graphics passthrough. |
-| Herdr | Host mode | No | Direct PNG when verified | Nyala needs a positive Kitty graphics reply and valid cell pixel geometry. |
+| Multiplexer | Block | Sixel | iTerm2 | Kitty | Notes |
+| --- | --- | --- | --- | --- | --- |
+| tmux | Host mode | Automatic when verified | No | Experimental opt-in | Sixel needs tmux 3.6+ built with `--enable-sixel` (3.6b+ recommended) and Sixel support on every client that can view the pane. |
+| zellij | Host mode | No | No | No | Sixel blocked by upstream zellij defects. |
+| GNU screen | Host mode | No | No | No | No graphics passthrough. |
+| Herdr | Host mode | No | No | Direct PNG when verified | Nyala needs a positive Kitty graphics reply and valid cell pixel geometry. |
 
 Nyala reads tmux settings without changing them. The graphics checks run at startup. Restart Nyala after reattaching or changing clients.
 

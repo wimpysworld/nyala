@@ -21,17 +21,17 @@
 Nyala renders real web pages, HTML5, CSS, and JavaScript, in your terminal. It drives headless Chromium over the Chrome DevTools Protocol and composites a crisp Unicode text layer over a block bitmap, so text stays sharp instead of fuzzy. It runs wherever a TTY runs, down to a bare Linux console under [KMSCON](https://github.com/kmscon/kmscon), with no display server.
 
 > [!IMPORTANT]
-> **Young, but it works.** `nyala <url>` drives headless Chromium, streams a live screencast over the Chrome DevTools Protocol, and renders with the crisp text overlay on all three backends. Expect rough edges and breaking changes before 1.0.
+> **Young, but it works.** `nyala <url>` drives headless Chromium, streams a live screencast over the Chrome DevTools Protocol, and renders through Kitty, iTerm2, Sixel, or Block with the crisp text overlay. Expect rough edges and breaking changes before 1.0.
 
 ## Features
 
 - **Real Chromium in the terminal**: drives headless Chromium over the Chrome DevTools Protocol to render HTML5, CSS, and JavaScript, down to a bare Linux console under KMSCON with no display server.
-- **Three rendering backends**: auto-selects Kitty graphics (shared-memory RGBA or direct PNG), Sixel graphics, or Block Unicode glyphs (sextant 2x3 and quadrant 2x2), with live switching via <kbd>Alt</kbd>+<kbd>R</kbd>.
+- **Four rendering backends**: auto-selects Kitty graphics (shared-memory RGBA or direct PNG), iTerm2 inline images (`OSC 1337 File=`), Sixel graphics, or Block Unicode glyphs (sextant 2x3 and quadrant 2x2), with live switching via <kbd>Alt</kbd>+<kbd>R</kbd>.
 - **Crisp DOM text overlay**: composites real terminal characters over the Block bitmap so text stays sharp instead of fuzzy.
 - **Scene-fitted 240-colour palettes**: adaptive `256` and `grey` Block modes fit 240 palette entries (`OSC 4` indexes 16..255) per frame and fall back automatically from `truecolor` under sustained terminal write pressure.
-- **Mouse, find, and clipboard**: pointer hover, wheel scroll, drag selection, <kbd>Ctrl</kbd>+<kbd>F</kbd> search, 1 MiB bracketed paste, and `OSC 52` copy (<kbd>Alt</kbd>+<kbd>W</kbd>).
-- **Persistent profiles and remote SSH attach**: keeps cookies and logins per browser family, supports `--private` disposable sessions, and attaches to a remote Chrome over `--remote-debugging-url`.
-- **Terminal and multiplexer detection**: works across Kitty, Ghostty, WezTerm, Contour, Alacritty, Foot, Rio, and mlterm, plus tmux, zellij, GNU screen, and Herdr.
+- **Mouse, find, tabs, and clipboard**: pointer hover, wheel scroll, drag selection, <kbd>Ctrl</kbd>+<kbd>F</kbd> search, in-Nyala CDP tabs (plus optional `--mux-tabs` hand-off), 1 MiB bracketed paste, and `OSC 52` copy (<kbd>Alt</kbd>+<kbd>W</kbd>).
+- **Persistent profiles, SSH proxy, and remote attach**: keeps cookies and logins per browser family, supports `--private` disposable sessions, tunnels remote hosts through `--ssh`, lists live targets via `nyala targets`, and attaches over `--remote-debugging-url`.
+- **Terminal and multiplexer detection**: works across Kitty, Ghostty, iTerm2, Warp, WezTerm, Contour, Alacritty, Foot, Rio, and mlterm, plus tmux, zellij, GNU screen, and Herdr.
 
 <!-- tailor:social-stats:start -->
 <p align="center">
@@ -124,12 +124,13 @@ Read the Wiki for full flags and shortcuts in [CLI and Keys](https://github.com/
 
 ## Rendering
 
-Nyala detects your terminal and picks the highest-fidelity backend it supports (Kitty, then Sixel, then Block), and you can cycle supported backends with <kbd>Alt</kbd>+<kbd>R</kbd> or by clicking the bottom bar.
+Nyala detects your terminal and picks the highest-fidelity backend it supports (Kitty, then iTerm2, then Sixel, then Block), and you can cycle supported backends with <kbd>Alt</kbd>+<kbd>R</kbd> or by clicking the bottom bar.
 
 | Backend | Protocol | Fidelity | Notes |
 |---|---|---|---|
 | **Block** | None, plain Unicode glyphs | Universal floor | Any TTY, including a bare Linux console. Two schemes: sextant (2x3) and quadrant (2x2, the fallback). Colour modes range from truecolour to greyscale. |
-| **Sixel** | Sixel graphics | Higher | Bitmap output with a temporally stable adaptive palette. |
+| **Sixel** | Sixel graphics | Higher | Full 256-colour bitmap output with a temporally stable adaptive palette, motion write-pressure adaptation, and sharp idle settle. |
+| **iTerm2** | `OSC 1337 File=` inline images | High | Direct verbatim passthrough of Chromium's JPEG q90 (default) or lossless PNG (`--iterm2-format`) on iTerm2, Warp, WezTerm, Konsole, VS Code, and mintty. |
 | **Kitty** | Kitty graphics | Highest | Two transports. Shared memory, probed at startup: decoded raw RGBA handed over POSIX shared memory. Direct fallback: Chromium's PNG passed straight to Kitty framing, no decode, no re-encode. |
 
 <details>

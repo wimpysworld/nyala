@@ -42,9 +42,9 @@ Non-goals: no bundled engine, no extension ecosystem, no desktop-parity UI,
 no permanent tab-strip row, no home-page configuration.
 
 Two framing decisions shape everything else. Block rendering is the permanent
-floor because KMSCON speaks neither Sixel nor Kitty; Sixel and Kitty are
-emulator enhancements layered above it. Crisp text is the make-or-break
-differentiator; the rest of the field streams pixels only.
+floor because KMSCON speaks neither Sixel, iTerm2, nor Kitty; Sixel, iTerm2,
+and Kitty are emulator enhancements layered above it. Crisp text is the
+make-or-break differentiator; the rest of the field streams pixels only.
 
 ## The seam
 
@@ -102,6 +102,9 @@ The format policy follows the consumer:
 - **Block** requests JPEG q90 and composes cells directly from native YCbCr.
 - **Sixel** requests JPEG q90; it decodes every frame, so no pass-through
   constraint applies.
+- **iTerm2** requests JPEG q90 by default or lossless PNG via `--iterm2-format`,
+  and passes Chromium's base64 payload verbatim inside `OSC 1337 File=` without
+  decoding pixels.
 - **Kitty** requests PNG on the direct transport and JPEG q90 on the
   shared-memory fast path; both transports are described under Graphics
   backends.
@@ -1346,10 +1349,14 @@ table (-17.6% vs -15.3% geomean; three L1 loads cost more than the
 multiply); the swap flipped 16 of 24,000 cells at
 near-tie boundaries and the goldens were re-blessed. Colour conversion is
 not the cost: `color.YCbCrToRGB` is 0.99% of CPU while composition (51.6%)
-and JPEG decode (44.0%) dominate, so a SIMD converter was rejected. A 4:2:0
-scalar fast path is retained (isolated sampler -26.9%, saturated throughput
-448 to 531 MB/s) with a generic fallback for other ratios. Colour picking
-uses mask-membership count tables (quadrant -33%, sextant -30% isolated); a
+and JPEG decode (44.0%) dominate, so a SIMD converter was rejected. A 4:2:0 scalar fast path is retained (isolated sampler -26.9%, saturated
+throughput 448 to 531 MB/s) with a generic fallback for other ratios. On
+`amd64` (VEX-only AVX2) and `arm64` (ARMv8-A NEON), `sampleRow420` accelerates
+uniform-step 4:2:0 luma accumulation, even-origin chroma accumulation, and
+fixed-point YCbCr-to-RGB conversion while staying cgo-free (`CGO_ENABLED=0`)
+and bit-exact with scalar; accumulator scratch arrays live once per row band so
+narrow grids clear only `dstW` entries per row. Colour picking uses
+mask-membership count tables (quadrant -33%, sextant -30% isolated); a
 packed-RGBA exact sampler (-64%) serves PNG-derived frames only.
 
 ### Colour
@@ -1561,9 +1568,13 @@ page. The reduced multiplexer handshake omits it, because tmux answers from a
 cache read once at attach and so describes the terminal as it was rather than
 as it is. The only consumer is the bottom bar's colour, below.
 
-Backend nomination is ceiling-first: the enabled cycle orders Kitty, Sixel,
-Block, so the default backend is the best one the terminal confirmed. Block is
-always present and last. Alt+R cycles the enabled backends.
+Backend nomination is ceiling-first: the enabled cycle orders Kitty, iTerm2,
+Sixel, Block, so the default backend is the best one the terminal confirmed.
+Direct-terminal iTerm2 support comes from an `OSC 1337 ReportCellSize` reply in
+the full handshake or the direct-terminal environment allow-list (`TERM_PROGRAM`
+in `WarpTerminal`, `iTerm.app`, `WezTerm`, `mintty`, or `vscode`, `LC_TERMINAL`
+containing `iTerm2`, or non-empty `KONSOLE_VERSION`); multiplexers exclude
+iTerm2. Block is always present and last. Alt+R cycles the enabled backends.
 
 ### Cell geometry
 
@@ -1757,15 +1768,25 @@ override, then deny list, then probe, then allow list, then direct. The
 probe is icat-style, a real 1x1 payload inside the DA1-fenced handshake.
 Linux opens the POSIX objects through `/dev/shm`; Darwin binds `shm_open` and
 `shm_unlink` from libSystem through purego, so the binary remains cgo-free.
-Both implementations use a fresh object for each frame. Names have one leading
-slash and no other slash. Creation is exclusive and read-write with mode
-`0600`. On Linux, tightly packed live RGBA frames write straight through the
-`/dev/shm` descriptor and close it, avoiding per-frame `ftruncate`, `mmap`,
-minor page faults, and `munmap` TLB shootdowns; the mapped `Create` path stays
-available for non-packed callers and tests. Darwin validates its 31-byte name
-limit before the libSystem call, sizes and maps each object shared and
-read-write, fills it through the mapping, unmaps, and closes it because Darwin
-forbids writing through a `shm_open` descriptor.
+Names have one leading slash and no other slash. Creation is exclusive and
+read-write with mode `0600`. On Linux, `SHMWriter` keeps up to two persistent
+`mmap` double-buffer slots (`maxPersistentSHMSlots = 2`), each backed by a
+`/dev/shm` anchor pre-allocated with `unix.Fallocate` (falling back to
+`unix.Ftruncate` only on `EOPNOTSUPP` or `ENOSYS` so `/dev/shm` exhaustion
+returns `ENOSPC` instead of raising `SIGBUS`). Each frame copies pixels into
+the resident mapping and exposes the inode under a fresh hard link
+(`unix.Link`) that the terminal unlinks on open while the anchor keeps the
+tmpfs pages resident across frames. Slot reuse is gated on terminal `OK`
+acknowledgements via `SHMWriter.Ack(id)`: if the viewer reuses an unacknowledged
+ID (for example after a pacing deadline), `SHMWriter` closes the old slot
+without overwriting its open inode and falls back to a one-shot `writeSHMObject`
+until the terminal catches up. Geometry changes allocate a new anchor inode and
+unmap/unlink the old one; permanent hard-link errors (`EPERM`, `EACCES`,
+`EOPNOTSUPP`, `EXDEV`, `ENOSYS`, `EROFS`) disable persistent slots cleanly and
+fall back to one-shot `writeSHMObject`. Darwin validates its 31-byte name limit
+before the libSystem call, sizes and maps each object shared and read-write,
+fills it through the mapping, unmaps, and closes it because Darwin forbids
+writing through a `shm_open` descriptor.
 
 Transport policy is common across the platforms. Seeds allow WezTerm on Linux
 (it supports `t=s` but never acks the probe) and deny WezTerm on macOS (it
@@ -1812,6 +1833,19 @@ does not use them on direct terminals, reserving them strictly for the opt-in
 experimental tmux passthrough path described under
 [Multiplexer graphics](#multiplexer-graphics).
 
+### iTerm2
+
+`internal/render/iterm2` emits the iTerm2 `OSC 1337 File=` inline-image
+protocol terminated by BEL (`\x07`). On the live path, `LiveEncoder.EncodeDirect`
+wraps Chromium's base64 JPEG q90 (default) or lossless PNG (`--iterm2-format`)
+payload verbatim with cell-sized `width`, `height`, and
+`preserveAspectRatio=0` parameters and zero pixel decode or re-encode. Before
+writing any bytes, it validates strict standard base64 framing and the
+container magic/trailer bytes (`0xFF 0xD8 0xFF`..`0xFF 0xD9` for JPEG, PNG
+signature..`IEND` for PNG) in bounded 64 KiB chunks through pooled scratch and
+`emmansun/base64`. An offline `Renderer` encodes `render.Frame` images for the
+browser-free harness and `internal/iterm2interop` protocol gate.
+
 ### Sixel
 
 Sixel is the compatibility backend, not a motion path: the limiter is the
@@ -1838,10 +1872,20 @@ shape:
   changed none with dE 0.000. A fixed-palette experiment showed the speed
   (warm encode 45.8% faster) but cost 7.6 to 12.2 dB PSNR, so fixed
   palettes were rejected; delta-triggered reuse keeps the quality.
-- A 64K per-frame pixel sample cap feeding the quantiser, so palette cost
+- A 64K per-frame pixel sample cap feeding an in-tree RGB555 histogram
+  quantiser (`internal/palette`, replacing `soniakeys/quant`), so palette cost
   does not scale with grid size: -30.39% on combined decode plus encode for
   +1.75% payload, with all 800 swept features staying above 3:1 contrast.
-- RGB555 indexed colour mapping through a lookup table.
+- RGB555 indexed colour mapping through a lookup table, accelerated on `amd64`
+  (VEX-only AVX2) and `arm64` (ARMv8-A NEON) for 4:2:0 YCbCr mapping and
+  six-row band scanning while staying cgo-free and byte-identical to scalar.
+- Direct-terminal write-pressure motion adaptation (`sixelbudget.go` with
+  `directAdaptive` active and zero byte caps): preserves the full 256-colour
+  adaptive palette at all times, steps down a gentle bucket-blur ladder
+  (`1.0x`, `1.25x`, `1.5x`, `1.75x`) when terminal writes sustain above the
+  30 fps budget, probes sharper when writes recover, and re-encodes the
+  retained 1.0x source on idle settle (reusing `sixelBudget.settleImg` for
+  pooled or scratch-backed frames).
 - One shared min(4, GOMAXPROCS) worker budget (`encoder.go`): adaptive
   mapping splits at 500,000 pixels, band emission activates at 120 bands,
   and LUT build, mapping, and emission never overlap, with payloads
@@ -1958,9 +2002,12 @@ its `Zellij(<version>)` XTVERSION reply. Screen also uses Block.
 ### tmux Sixel pacing and quality ladder
 
 tmux re-encodes stored images for its host terminal, so sustained full-rate
-Sixel overwhelms it. The viewer survives this with tmux-only machinery
-(`internal/viewer/sixelbudget.go`); native terminals and other multiplexers
-keep normal behaviour.
+Sixel overwhelms it. The viewer survives this by arming a hard byte limit, a
+motion byte target, and an emit pacing floor in
+`internal/viewer/sixelbudget.go` (strictly tmux-only), on top of the shared
+write-pressure downscale ladder and idle settle-to-sharp path also used by
+direct-terminal Sixel (`directAdaptive`). Other multiplexers keep Block or
+Herdr direct-PNG Kitty.
 
 - Hard byte limit: Nyala reads `input-buffer-size` without changing the
   server. It disables native Sixel if the value is unknown or below 1 MiB.
@@ -2036,8 +2083,8 @@ the same outer padding, so every render glyph has one explicit trailing cell.
 For example, the Kitty status group is `│ 🅺  │ RGB  │ ☰`.
 
 The render glyph is ⬒ U+2B12 for Block quadrant, ⬢ U+2B22 for Block sextant,
-🅢 U+1F162 for Sixel, and 🅺 U+1F17A for Kitty. The Block glyph tracks the live
-scheme.
+🅢 U+1F162 for Sixel, 🅸 U+1F178 for iTerm2, and 🅺 U+1F17A for Kitty. The Block
+glyph tracks the live scheme.
 Clicking the indicator cycles backends, mirroring Alt+R; a right-click steps
 the same enabled cycle backwards, mirroring Alt+Shift+R. Clicking the colour
 badge cycles colour, mirroring Alt+C; a right-click cycles backwards, mirroring
@@ -2543,7 +2590,13 @@ and Out counts is the latest-wins coalescer working, not loss. Go benchmarks
 report the median of five `-benchmem` samples on a pinned host; the controlled
 backend sweep reports the median of six independent process p90s. The internal
 rendering test drives the production `RenderStreamFrame` path into a counting
-writer, so it measures Nyala's byte generation and excludes the terminal.
+writer, so it measures Nyala's byte generation and excludes the terminal. For
+reproducible host-terminal measurements, `just bench-live` drives the
+production `./nyala` binary directly on an interactive TTY with
+`NYALA_FPS_TIMING=1` and `NYALA_DEBUG_TIMING=1`, exits cleanly via `SIGUSR1`
+after a fixed post-FCP window, and records terminal geometry, environment, and
+the `nyala fps:` summary. Current achieved FPS tables live in
+[Benchmarks and Comparison](../wiki/Benchmarks-and-Comparison.md).
 
 The palette and output-byte aggregates use the same post-FCP gate as the Out
 statistics. They include the frame that opens the gate and exclude all earlier
