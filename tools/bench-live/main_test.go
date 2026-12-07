@@ -138,13 +138,21 @@ func TestBuildAllPlan(t *testing.T) {
 			t.Fatalf("darwin %s run must be uncapped, got %v", run.Backend, run.ExtraFlags)
 		}
 	}
-	itermScript := buildITerm2AppleScript(resolution{1920, 1200}, "cd '/tmp' && exec /bin/bench-live")
-	if !strings.Contains(itermScript, `tell application "iTerm2"`) || !strings.Contains(itermScript, "{0, 25, 1920, 1253}") {
+	itermScript := buildITerm2AppleScript(resolution{1920, 1200})
+	if !strings.Contains(itermScript, `tell application id "com.googlecode.iterm2"`) || !strings.Contains(itermScript, "{0, 25, 1920, 1253}") {
 		t.Fatalf("unexpected iTerm2 AppleScript:\n%s", itermScript)
 	}
-	ghosttyScript := buildGhosttyResizeAppleScript("nyala.bench.r1920x1200", resolution{1920, 1200})
-	if !strings.Contains(ghosttyScript, `tell process "Ghostty"`) || !strings.Contains(ghosttyScript, "{1920, 1200}") {
-		t.Fatalf("unexpected Ghostty resize AppleScript:\n%s", ghosttyScript)
+	ghosttyLaunch := buildGhosttyLaunchAppleScript()
+	if !strings.Contains(ghosttyLaunch, `tell application id "com.mitchellh.ghostty"`) || !strings.Contains(ghosttyLaunch, "new window with configuration cfg") {
+		t.Fatalf("unexpected Ghostty launch AppleScript:\n%s", ghosttyLaunch)
+	}
+	ghosttyResize := buildGhosttyResizeAppleScript(resolution{1920, 1200})
+	if !strings.Contains(ghosttyResize, `tell process "Ghostty"`) || !strings.Contains(ghosttyResize, "{1920, 1228}") {
+		t.Fatalf("unexpected Ghostty resize AppleScript:\n%s", ghosttyResize)
+	}
+	launchSH := buildLaunchScriptContent("/tmp/work", []string{"/bin/bench-live", "-child"})
+	if !strings.HasPrefix(launchSH, "#!/bin/sh\n") || !strings.Contains(launchSH, "exec env ") {
+		t.Fatalf("unexpected launch script:\n%s", launchSH)
 	}
 }
 
