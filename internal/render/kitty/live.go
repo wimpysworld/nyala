@@ -342,8 +342,8 @@ func (e *LiveEncoder) writePNG(data string, control []byte, tmux, validate bool,
 	if len(data) <= kitty.MaxChunkSize {
 		e.frame = appendPNGChunk(e.frame, control, data, tmux)
 	} else {
-		first := append(control, ',', 'm', '=', '1')
-		e.frame = appendPNGChunk(e.frame, first, data[:kitty.MaxChunkSize], tmux)
+		control = append(control, ',', 'm', '=', '1')
+		e.frame = appendPNGChunk(e.frame, control, data[:kitty.MaxChunkSize], tmux)
 		data = data[kitty.MaxChunkSize:]
 		for len(data) > kitty.MaxChunkSize {
 			e.frame = appendPNGChunkStr(e.frame, chunkMore, data[:kitty.MaxChunkSize], tmux)

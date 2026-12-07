@@ -285,18 +285,18 @@ func (s *ycbcrSampler) pixelAt420(dx, dy int, n uint64) (r, g, b uint8) {
 	crPix := s.src.Cr
 	cStride := s.src.CStride
 	xGroups := xSpan.groups
-	firstXW := uint32(xSpan.firstWeight)
-	lastXW := uint32(xSpan.lastWeight)
+	firstXW := uint32(xSpan.firstWeight) //nolint:gosec // 4:2:0 edge weight is 1 or 2
+	lastXW := uint32(xSpan.lastWeight)   //nolint:gosec // 4:2:0 edge weight is 1 or 2
 	var sumCb, sumCr uint32
 	cOff := ySpan.offset + xSpan.offset
 	lastYRow := ySpan.groups - 1
 	for row := range ySpan.groups {
 		yWeight := uint32(2)
 		if row == 0 {
-			yWeight = uint32(ySpan.firstWeight)
+			yWeight = uint32(ySpan.firstWeight) //nolint:gosec // 4:2:0 edge weight is 1 or 2
 		}
 		if row == lastYRow {
-			yWeight = uint32(ySpan.lastWeight)
+			yWeight = uint32(ySpan.lastWeight) //nolint:gosec // 4:2:0 edge weight is 1 or 2
 		}
 
 		if xGroups == 1 {
@@ -320,10 +320,10 @@ func (s *ycbcrSampler) pixelAt420(dx, dy int, n uint64) (r, g, b uint8) {
 		cOff += cStride
 	}
 
-	n32 := uint32(n)
-	y := byte(sumY / n32)
-	cb := byte(sumCb / n32)
-	cr := byte(sumCr / n32)
+	n32 := uint32(n)        //nolint:gosec // bounded by uint32 sum guard above
+	y := byte(sumY / n32)   //nolint:gosec // mean of uint8 stays in 0..255
+	cb := byte(sumCb / n32) //nolint:gosec // mean of uint8 stays in 0..255
+	cr := byte(sumCr / n32) //nolint:gosec // mean of uint8 stays in 0..255
 	return color.YCbCrToRGB(y, cb, cr)
 }
 
@@ -617,11 +617,11 @@ func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int
 				lastN = n
 				inv = ((1 << 32) + n - 1) / n
 			}
-			yv = uint8((uint64(sY[dx]) * inv) >> 32)  //nolint:gosec // mean of uint8 stays in 0..255
+			yv = uint8((uint64(sY[dx]) * inv) >> 32)   //nolint:gosec // mean of uint8 stays in 0..255
 			cbv = uint8((uint64(sCb[dx]) * inv) >> 32) //nolint:gosec // mean of uint8 stays in 0..255
 			crv = uint8((uint64(sCr[dx]) * inv) >> 32) //nolint:gosec // mean of uint8 stays in 0..255
 		} else {
-			n32 := uint32(n) //nolint:gosec // guarded by 4:2:0 image bounds
+			n32 := uint32(n)           //nolint:gosec // guarded by 4:2:0 image bounds
 			yv = uint8(sY[dx] / n32)   //nolint:gosec // mean of uint8 stays in 0..255
 			cbv = uint8(sCb[dx] / n32) //nolint:gosec // mean of uint8 stays in 0..255
 			crv = uint8(sCr[dx] / n32) //nolint:gosec // mean of uint8 stays in 0..255
@@ -645,28 +645,11 @@ func ycbcrToRGBInline(y, cb, cr uint8) (uint8, uint8, uint8) {
 	cb1 := int32(cb) - 128
 	cr1 := int32(cr) - 128
 
-	r := yy1 + 91881*cr1
-	if uint32(r)&0xff000000 == 0 {
-		r >>= 16
-	} else {
-		r = ^(r >> 31)
-	}
+	r := min(max((yy1+91881*cr1)>>16, 0), 255)
+	g := min(max((yy1-22554*cb1-46802*cr1)>>16, 0), 255)
+	b := min(max((yy1+116130*cb1)>>16, 0), 255)
 
-	g := yy1 - 22554*cb1 - 46802*cr1
-	if uint32(g)&0xff000000 == 0 {
-		g >>= 16
-	} else {
-		g = ^(g >> 31)
-	}
-
-	b := yy1 + 116130*cb1
-	if uint32(b)&0xff000000 == 0 {
-		b >>= 16
-	} else {
-		b = ^(b >> 31)
-	}
-
-	return uint8(r), uint8(g), uint8(b) //nolint:gosec // clamped to 0..255 by bit mask
+	return uint8(r), uint8(g), uint8(b) //nolint:gosec // clamped to 0..255
 }
 
 func sampledColour(src *ycbcrSampler, sample *image.RGBA, x, y, rows int) color.RGBA {
@@ -696,9 +679,9 @@ func sampledColour(src *ycbcrSampler, sample *image.RGBA, x, y, rows int) color.
 		sample.Pix[i1+3] = 0xff
 	}
 	return color.RGBA{
-		R: uint8((uint16(r0) + uint16(r1)) >> 1),
-		G: uint8((uint16(g0) + uint16(g1)) >> 1),
-		B: uint8((uint16(b0) + uint16(b1)) >> 1),
+		R: uint8((uint16(r0) + uint16(r1)) >> 1), //nolint:gosec // mean of two uint8 values stays in 0..255
+		G: uint8((uint16(g0) + uint16(g1)) >> 1), //nolint:gosec // mean of two uint8 values stays in 0..255
+		B: uint8((uint16(b0) + uint16(b1)) >> 1), //nolint:gosec // mean of two uint8 values stays in 0..255
 		A: 0xff,
 	}
 }
