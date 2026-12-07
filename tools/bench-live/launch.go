@@ -237,45 +237,6 @@ func checkExpectedGeometry(info terminalInfo, expect resolution) string {
 	return ""
 }
 
-func queryMangoClientDiag(wantAppID string) string {
-	mmsgPath, err := exec.LookPath("mmsg")
-	if err != nil {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	//nolint:gosec // mmsgPath is resolved via exec.LookPath("mmsg")
-	out, err := exec.CommandContext(ctx, mmsgPath, "get", "all-clients").Output()
-	if err != nil {
-		return ""
-	}
-	var payload struct {
-		Clients []struct {
-			AppID      string `json:"app_id"`
-			Title      string `json:"title"`
-			IsFloating bool   `json:"is_floating"`
-			Width      int    `json:"width"`
-			Height     int    `json:"height"`
-		} `json:"clients"`
-	}
-	if err := json.Unmarshal(out, &payload); err != nil {
-		return ""
-	}
-	for _, c := range payload.Clients {
-		if c.AppID == wantAppID || c.Title == wantAppID {
-			return fmt.Sprintf("mango client app_id=%q title=%q is_floating=%t size=%dx%d; run `mmsg dispatch reload_config` if rules were just updated",
-				c.AppID, c.Title, c.IsFloating, c.Width, c.Height)
-		}
-	}
-	var seen []string
-	for _, c := range payload.Clients {
-		if c.AppID != "" {
-			seen = append(seen, c.AppID)
-		}
-	}
-	return fmt.Sprintf("no mango client had app_id=%q (visible app_ids: %s)", wantAppID, strings.Join(seen, ", "))
-}
-
 func formatMangoRules(resolutions []resolution) string {
 	var b strings.Builder
 	b.WriteString("# MangoWM 0.18 config.conf window_rule lines (verify with: mango -p -c <config>)\n")
@@ -628,7 +589,19 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 				cmd.Env = childEnv
 				cmd.Stdout = os.Stdout
 				cmd.Stderr = os.Stderr
-				runErr = cmd.Run()
+				if startErr := cmd.Start(); startErr != nil {
+					runErr = startErr
+				} else {
+					procDone := make(chan struct{})
+					mangoDone := make(chan struct{})
+					go func() {
+						defer close(mangoDone)
+						enforceMangoGeometry(ctx, appID, item.Resolution, procDone)
+					}()
+					runErr = cmd.Wait()
+					close(procDone)
+					<-mangoDone
+				}
 			}
 
 			//nolint:gosec // resPath and errPath are created by os.CreateTemp inside absOutDir
@@ -660,8 +633,10 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 		}
 
 		runs = append(runs, rep)
-		fmt.Printf("[%d/%d] %s [%s] @ %dx%d -> %.1f fps mean (%.1f median, decode %.1f ms, encode %.1f ms, write %.1f ms)\n",
-			step, total, rep.Terminal.Label, rep.BackendFlag, rep.Terminal.SurfaceW, rep.Terminal.SurfaceH,
+		fmt.Printf("[%d/%d] %s [%s] @ %dx%d (%dx%d @ %dx%dpx) -> %.1f fps mean (%.1f median, decode %.1f ms, encode %.1f ms, write %.1f ms)\n",
+			step, total, rep.Terminal.Label, rep.BackendFlag,
+			rep.Terminal.SurfaceW, rep.Terminal.SurfaceH,
+			rep.Terminal.Cols, rep.Terminal.Rows, rep.Terminal.CellW, rep.Terminal.CellH,
 			rep.FPS.OutMeanFPS, rep.FPS.OutMedianFPS,
 			rep.FPS.InDecodeMeanMS, rep.FPS.OutEncodeMeanMS, rep.FPS.OutWriteMeanMS)
 		if rep.GeometryWarning != "" {

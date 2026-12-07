@@ -147,3 +147,34 @@ func TestBuildAllPlan(t *testing.T) {
 		t.Fatalf("unexpected Ghostty resize AppleScript:\n%s", ghosttyScript)
 	}
 }
+
+func TestComputeMangoPlacement(t *testing.T) {
+	mon := mangoMonitor{Name: "DP-1", Active: true, X: 0, Y: 0, Width: 3440, Height: 1440}
+
+	tx, ty, needFloat, needOverlay, needResize := computeMangoPlacement(
+		mangoClient{ID: 1, IsFloating: true, Width: 1280, Height: 720},
+		mon,
+		resolution{1280, 720},
+	)
+	if tx != 1080 || ty != 360 || needFloat || needOverlay || needResize {
+		t.Fatalf("1280x720 exact match got (%d,%d float=%t overlay=%t resize=%t)", tx, ty, needFloat, needOverlay, needResize)
+	}
+
+	tx, ty, needFloat, needOverlay, needResize = computeMangoPlacement(
+		mangoClient{ID: 2, IsFloating: true, Width: 2560, Height: 1250, X: 440, Y: 95},
+		mon,
+		resolution{2560, 1440},
+	)
+	if tx != 440 || ty != 0 || needFloat || !needOverlay || !needResize {
+		t.Fatalf("2560x1440 clamped got (%d,%d float=%t overlay=%t resize=%t)", tx, ty, needFloat, needOverlay, needResize)
+	}
+
+	tx, ty, needFloat, needOverlay, needResize = computeMangoPlacement(
+		mangoClient{ID: 3, IsFloating: true, Width: 3096, Height: 1250, X: 172, Y: 95},
+		mon,
+		resolution{3440, 1440},
+	)
+	if tx != 0 || ty != 0 || needFloat || !needOverlay || !needResize {
+		t.Fatalf("3440x1440 clamped got (%d,%d float=%t overlay=%t resize=%t)", tx, ty, needFloat, needOverlay, needResize)
+	}
+}
