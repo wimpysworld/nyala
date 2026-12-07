@@ -459,7 +459,9 @@ func (s *ycbcrSampler) canSampleRow420(wantW, wantH int) bool {
 		len(s.yRowOffsets) == 0 || len(s.chromaColumns) == 0 {
 		return false
 	}
-	return true
+	maxX := (s.src.Rect.Dx() + wantW - 1) / wantW
+	maxY := (s.src.Rect.Dy() + wantH - 1) / wantH
+	return maxX <= (1<<24)/max(maxY, 1)
 }
 
 // sampleRow420 computes one full sub-cell row dy in sequential scanline order
