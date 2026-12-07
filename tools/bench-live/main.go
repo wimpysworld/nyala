@@ -620,7 +620,7 @@ func formatMarkdownReport(r benchReport) string {
 	if r.GeometryWarning != "" {
 		fmt.Fprintf(&b, "- Geometry warning: %s\n", r.GeometryWarning)
 	}
-	b.WriteString("\n| Workload | Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Frames Drawn |\n")
+	b.WriteString("\n| Workload | Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Output Frames |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")
 	b.WriteString(r.MarkdownSummaryRow)
 	b.WriteString("\n")

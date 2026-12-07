@@ -720,7 +720,7 @@ func formatSuiteMarkdown(s suiteReport) string {
 	fmt.Fprintf(&b, "- Matrix: terminals=`%s`, resolutions=`%s`\n\n",
 		strings.Join(s.Terminals, ","), strings.Join(s.Resolutions, ","))
 
-	b.WriteString("| Workload | Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Frames Drawn |\n")
+	b.WriteString("| Workload | Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Output Frames |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range s.Runs {
 		b.WriteString(r.MarkdownSummaryRow)
