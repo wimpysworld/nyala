@@ -225,7 +225,6 @@ func TestRunNyalaTimedWarmupTimeout(t *testing.T) {
 	if os.Getenv("BENCH_LIVE_WARMUP_HELPER") == "1" {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt)
-		defer signal.Stop(sig)
 		select {
 		case <-sig:
 			os.Exit(0)

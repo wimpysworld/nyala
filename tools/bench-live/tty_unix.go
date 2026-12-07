@@ -203,8 +203,11 @@ func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs [
 	}
 	defer func() { _ = logFile.Close() }()
 
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
 	//nolint:gosec // binPath is the configured local nyala executable
-	cmd := exec.CommandContext(ctx, binPath, nyalaArgs...)
+	cmd := exec.CommandContext(runCtx, binPath, nyalaArgs...)
 	cmd.Cancel = func() error {
 		return cmd.Process.Signal(os.Interrupt)
 	}
@@ -226,12 +229,21 @@ func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs [
 		waitDone <- err
 	}()
 
-	// Wait for first frame emitted (or warmupTimeout), then measure for duration,
-	// then send SIGUSR1 so Nyala exits cleanly and writes its fps summary.
+	// Wait for first frame emitted within warmupTimeout, then measure for
+	// duration, then send SIGUSR1 so Nyala exits cleanly and writes its fps
+	// summary. On warmup timeout, cancel the run (SIGINT + WaitDelay) so Nyala
+	// shuts down cleanly and the run fails rather than accepting a short window.
+	var warmupErr error
 	watcherDone := make(chan struct{})
 	go func() {
 		defer close(watcherDone)
-		if !waitForFirstFrame(ctx, childDone, rawLogPath, warmupTimeout) {
+		ready, err := waitForFirstFrame(ctx, childDone, rawLogPath, warmupTimeout)
+		if err != nil {
+			warmupErr = err
+			cancelRun()
+			return
+		}
+		if !ready {
 			return
 		}
 		timer := time.NewTimer(duration)
@@ -246,32 +258,50 @@ func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs [
 
 	waitErr := <-waitDone
 	<-watcherDone
+	if warmupErr != nil {
+		return warmupErr
+	}
 	if waitErr != nil {
 		return fmt.Errorf("nyala exited with error: %w", waitErr)
 	}
 	return nil
 }
 
-func waitForFirstFrame(ctx context.Context, childDone <-chan struct{}, rawLogPath string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+func waitForFirstFrame(ctx context.Context, childDone <-chan struct{}, rawLogPath string, timeout time.Duration) (bool, error) {
+	hasFirstFrame := func() bool {
+		//nolint:gosec // rawLogPath is created by os.CreateTemp inside outDir
+		data, err := os.ReadFile(rawLogPath)
+		return err == nil && bytes.Contains(data, []byte("nyala timing: first frame emitted"))
+	}
+	if hasFirstFrame() {
+		return true, nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		//nolint:gosec // rawLogPath is created by os.CreateTemp inside outDir
-		if data, err := os.ReadFile(rawLogPath); err == nil {
-			if bytes.Contains(data, []byte("nyala timing: first frame emitted")) {
-				return true
-			}
-		}
-		if time.Now().After(deadline) {
-			return true
-		}
 		select {
 		case <-childDone:
-			return false
+			return false, nil
 		case <-ctx.Done():
-			return false
+			return false, nil
+		case <-timer.C:
+			if hasFirstFrame() {
+				return true, nil
+			}
+			select {
+			case <-childDone:
+				return false, nil
+			case <-ctx.Done():
+				return false, nil
+			default:
+				return false, fmt.Errorf("timed out after %s waiting for first frame", timeout)
+			}
 		case <-ticker.C:
+			if hasFirstFrame() {
+				return true, nil
+			}
 		}
 	}
 }
