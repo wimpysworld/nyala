@@ -620,7 +620,7 @@ func TestOpaqueEncoderMatchesGoSixel(t *testing.T) {
 			}
 			// Verify Sixel stream framing parity with go-sixel on identical
 			// pre-paletted input, and verify adaptive quantised output decodes
-			// cleanly with PSNR at least matching go-sixel.
+			// cleanly with PSNR no more than 0.5 dB below go-sixel.
 			var palWant, palGot bytes.Buffer
 			palUpstream := gosixel.NewEncoder(&palWant)
 			palUpstream.Colors = 256
