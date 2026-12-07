@@ -30,37 +30,32 @@ func gridOf(cols, rows int, fill Cell) Grid {
 	return g
 }
 
-// TestGridDiffCUPScratchByteIdentical compares the retained CUP scratch against
-// an independent stack-buffer encoder across every row and column from 0
-// through 999. This covers each decimal-width boundary used by practical grids.
+// TestGridDiffCUPScratchByteIdentical compares appendCUP against an independent
+// strconv encoder across every row and column from 0 through 999. This covers
+// each decimal-width boundary used by practical grids.
 func TestGridDiffCUPScratchByteIdentical(t *testing.T) {
-	var d GridDiff
-	var got bytes.Buffer
+	var buf [16]byte
 	for row := range 1000 {
 		for col := range 1000 {
-			got.Reset()
-			if err := d.writeCUP(&got, row, col); err != nil {
-				t.Fatal(err)
-			}
+			got := appendCUP(buf[:0], row, col)
 			want := legacyCUP(row, col)
-			if !bytes.Equal(got.Bytes(), want) {
-				t.Fatalf("CUP (%d,%d) = %q, want %q", col, row, got.Bytes(), want)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("CUP (%d,%d) = %q, want %q", col, row, got, want)
 			}
 		}
 	}
 }
 
-// TestGridDiffCUPFreshScratchNoAlloc checks that a zero-value differ can emit
-// its first CUP without allocating backing storage for the fixed scratch array.
+// TestGridDiffCUPFreshScratchNoAlloc checks that appendCUP into a stack buffer
+// allocates nothing.
 func TestGridDiffCUPFreshScratchNoAlloc(t *testing.T) {
-	var d GridDiff
-	var writeErr error
+	var buf [16]byte
+	var got []byte
 	allocs := testing.AllocsPerRun(1000, func() {
-		d = GridDiff{}
-		writeErr = d.writeCUP(io.Discard, 85, 239)
+		got = appendCUP(buf[:0], 85, 239)
 	})
-	if writeErr != nil {
-		t.Fatal(writeErr)
+	if len(got) == 0 {
+		t.Fatal("appendCUP returned empty slice")
 	}
 	if allocs != 0 {
 		t.Fatalf("fresh CUP allocations = %v, want 0", allocs)
@@ -261,28 +256,27 @@ func (w *failDiffWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestGridDiffTrueColourErrors checks that combined, FG-only, and BG-only SGR
-// writes return the writer error without advancing to the glyph.
+// TestGridDiffTrueColourErrors checks that a writer error on combined, FG-only,
+// and BG-only frames returns the error without retaining prev, so a retry still
+// emits the frame.
 func TestGridDiffTrueColourErrors(t *testing.T) {
 	for _, cell := range []Cell{
 		{Glyph: 'a', FG: color.RGBA{R: 1}, BG: color.RGBA{B: 2}},
 		{Glyph: 'a', FG: color.RGBA{R: 1}},
 		{Glyph: 'a', BG: color.RGBA{B: 2}},
 	} {
-		for failAt := 1; failAt <= 3; failAt++ {
-			var d GridDiff
-			w := &failDiffWriter{failAt: failAt}
-			err := d.EmitTrueColour(w, gridOf(1, 1, cell))
-			if !errors.Is(err, errDiffWrite) || w.writes != failAt {
-				t.Fatalf("cell %#v failAt %d: error = %v after %d writes", cell, failAt, err, w.writes)
-			}
-			var retry bytes.Buffer
-			if err := d.EmitTrueColour(&retry, gridOf(1, 1, cell)); err != nil {
-				t.Fatalf("cell %#v failAt %d retry: %v", cell, failAt, err)
-			}
-			if retry.Len() == 0 {
-				t.Fatalf("cell %#v failAt %d retry emitted nothing", cell, failAt)
-			}
+		var d GridDiff
+		w := &failDiffWriter{failAt: 1}
+		err := d.EmitTrueColour(w, gridOf(1, 1, cell))
+		if !errors.Is(err, errDiffWrite) || w.writes != 1 {
+			t.Fatalf("cell %#v: error = %v after %d writes", cell, err, w.writes)
+		}
+		var retry bytes.Buffer
+		if err := d.EmitTrueColour(&retry, gridOf(1, 1, cell)); err != nil {
+			t.Fatalf("cell %#v retry: %v", cell, err)
+		}
+		if retry.Len() == 0 {
+			t.Fatalf("cell %#v retry emitted nothing", cell)
 		}
 	}
 }

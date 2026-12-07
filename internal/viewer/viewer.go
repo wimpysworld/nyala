@@ -683,30 +683,27 @@ func (s *State) renderBlock(src image.Image, text []render.GlyphRun, w io.Writer
 	if grid == nil {
 		return nil
 	}
-	bw := s.scratch.writer(w, frameBufferSize(s.Cols, s.Rows))
-	var err error
 	if s.Colour == ColourTrue {
-		err = s.diff.EmitTrueColour(bw, *grid)
-	} else {
-		// The registers must reach the terminal before the cells that name them.
-		// The palette write, the differ reset, and the full repaint therefore go
-		// into this one frame buffer in that order; a palette write in a later
-		// buffer would draw this frame's cells in the previous frame's colours.
-		// The reset makes the repaint full. The differ does not track which
-		// retained cells use a register whose meaning changed.
-		if ctl := s.pendingPaletteWrite(); ctl != nil {
-			if _, werr := bw.Write(ctl); werr != nil {
-				return werr
-			}
-			s.diff.Reset()
-			if s.paletteTiming {
-				s.paletteObservation.paletteFullRepaints = 1
-			}
-		}
-		fg, bg := s.blockSGR()
-		err = s.diff.Emit(bw, *grid, fg, bg)
+		return s.diff.EmitTrueColour(w, *grid)
 	}
-	if err != nil {
+	bw := s.scratch.writer(w, frameBufferSize(s.Cols, s.Rows))
+	// The registers must reach the terminal before the cells that name them.
+	// The palette write, the differ reset, and the full repaint therefore go
+	// into this one frame buffer in that order; a palette write in a later
+	// buffer would draw this frame's cells in the previous frame's colours.
+	// The reset makes the repaint full. The differ does not track which
+	// retained cells use a register whose meaning changed.
+	if ctl := s.pendingPaletteWrite(); ctl != nil {
+		if _, werr := bw.Write(ctl); werr != nil {
+			return werr
+		}
+		s.diff.Reset()
+		if s.paletteTiming {
+			s.paletteObservation.paletteFullRepaints = 1
+		}
+	}
+	fg, bg := s.blockSGR()
+	if err := s.diff.Emit(bw, *grid, fg, bg); err != nil {
 		return err
 	}
 	return bw.Flush()
