@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -94,5 +96,54 @@ func TestCreateRejectsInvalidInput(t *testing.T) {
 	}
 	if _, err := Create(testName(t), 0); err == nil {
 		t.Error("Create(valid, 0) succeeded")
+	}
+}
+
+func TestUnlinkMissingConcurrent(t *testing.T) {
+	missing := fmt.Sprintf("/nyala-miss-%d", os.Getpid())
+	if err := Unlink(missing); err != nil {
+		t.Fatalf("remove stale object: %v", err)
+	}
+
+	stop := make(chan struct{})
+	var sleepers sync.WaitGroup
+	for range 4 {
+		sleepers.Add(1)
+		go func() {
+			defer sleepers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(100 * time.Microsecond):
+				}
+			}
+		}()
+	}
+
+	const workers = 8
+	const iterations = 1000
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range iterations {
+				if err := Unlink(missing); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(stop)
+	sleepers.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("Unlink(missing) under concurrency = %v, want nil (ENOENT)", err)
 	}
 }
