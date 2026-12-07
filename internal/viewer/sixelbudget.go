@@ -212,10 +212,11 @@ type sixelBudget struct {
 	// Consuming it clears it.
 	resumeIdx int
 
-	buf    bytes.Buffer // reused whole-frame encode buffer the budget measures
-	small  *image.RGBA  // reused downscale destination for generic image fallback
-	fitted *image.RGBA  // reused bucket-blur destination for RGBA inputs
-	ycbcr  *image.YCbCr // reused bucket-blur destination for 4:2:0 YCbCr inputs
+	buf       bytes.Buffer // reused whole-frame encode buffer the budget measures
+	small     *image.RGBA  // reused downscale destination for generic image fallback
+	fitted    *image.RGBA  // reused bucket-blur destination for RGBA inputs
+	ycbcr     *image.YCbCr // reused bucket-blur destination for 4:2:0 YCbCr inputs
+	settleImg *image.RGBA  // reused copy buffer for pooled or scratch-backed settle sources
 
 	// lastImg retains the source of the last emitted frame if it was blurred.
 	// A rejected frame does not replace the image on screen.
@@ -459,17 +460,24 @@ func (s *State) renderSixelBudgeted(img image.Image, pooled bool, w io.Writer) e
 	if idx == 0 {
 		b.lastImg = nil
 	} else {
-		// A grid fit reuses scratch pixels, even when the next frame is
-		// rejected. A pooled frame returns its pixels after this render.
-		if pooled || img == s.scratch.dst {
-			bounds := img.Bounds()
-			owned := image.NewRGBA(bounds)
-			draw.Draw(owned, bounds, img, bounds.Min, draw.Src)
-			img = owned
-		}
-		b.lastImg = img
+		b.lastImg = s.retainSettleSource(img, pooled)
 	}
 	return nil
+}
+
+// retainSettleSource keeps a stable copy of img for idle settle re-encoding.
+// Non-pooled decoded frames (such as live JPEG YCbCr) are retained directly;
+// pooled or scratch-backed frames copy into a reused RGBA buffer so zoomed
+// motion avoids per-frame full-frame heap allocations.
+func (s *State) retainSettleSource(img image.Image, pooled bool) image.Image {
+	if !pooled && img != s.scratch.dst {
+		return img
+	}
+	bounds := img.Bounds()
+	dst := reuseRGBA(s.sixelBudget.settleImg, bounds.Dx(), bounds.Dy())
+	s.sixelBudget.settleImg = dst
+	draw.Draw(dst, dst.Bounds(), img, bounds.Min, draw.Src)
+	return dst
 }
 
 // renderSixelDirectAdaptive encodes one direct-terminal Sixel frame at the
@@ -503,13 +511,7 @@ func (s *State) renderSixelDirectAdaptive(img image.Image, pooled bool, w io.Wri
 		b.lastImg = nil
 		return nil
 	}
-	if pooled || img == s.scratch.dst {
-		bounds := img.Bounds()
-		owned := image.NewRGBA(bounds)
-		draw.Draw(owned, bounds, img, bounds.Min, draw.Src)
-		img = owned
-	}
-	b.lastImg = img
+	b.lastImg = s.retainSettleSource(img, pooled)
 	return nil
 }
 
