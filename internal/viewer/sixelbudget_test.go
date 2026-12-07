@@ -1231,7 +1231,7 @@ func TestTmuxSixelHardLimit(t *testing.T) {
 
 func TestSixelSettleKeepsLastFrameAfterHardLimitSkip(t *testing.T) {
 	st := tmuxSixelState()
-	st.sixelBudget.hardLimit = 20_000
+	st.sixelBudget.hardLimit = 10_000
 	s := &streamSession{st: &st}
 	// Both frames require fitting to the grid, so encoding the rejected frame
 	// overwrites the scratch pixels that the displayed frame used.

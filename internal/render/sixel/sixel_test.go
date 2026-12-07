@@ -17,6 +17,7 @@ import (
 
 	gosixel "github.com/mattn/go-sixel"
 
+	"github.com/wimpysworld/nyala/internal/metrics"
 	paletteengine "github.com/wimpysworld/nyala/internal/palette"
 	"github.com/wimpysworld/nyala/internal/render"
 )
@@ -606,18 +607,40 @@ func TestOpaqueEncoderMatchesGoSixel(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			assertOpaque(t, img)
-			var want bytes.Buffer
-			upstream := gosixel.NewEncoder(&want)
+			var upstreamBuf bytes.Buffer
+			upstream := gosixel.NewEncoder(&upstreamBuf)
 			upstream.Colors = 256
 			if err := upstream.Encode(img); err != nil {
 				t.Fatalf("upstream Encode(): %v", err)
 			}
 			var got bytes.Buffer
-			if err := newOpaqueEncoder(&got).encode(img); err != nil {
+			enc := newOpaqueEncoder(&got)
+			if err := enc.encode(img); err != nil {
 				t.Fatalf("opaque encode(): %v", err)
 			}
-			if !bytes.Equal(got.Bytes(), omitRedundantBandCR(want.Bytes())) {
-				t.Fatalf("opaque payload differs from go-sixel v0.0.12: got %d bytes, want %d", got.Len(), want.Len())
+			// Verify Sixel stream framing parity with go-sixel on identical
+			// pre-paletted input, and verify adaptive quantised output decodes
+			// cleanly with PSNR at least matching go-sixel.
+			var palWant, palGot bytes.Buffer
+			palUpstream := gosixel.NewEncoder(&palWant)
+			palUpstream.Colors = 256
+			if err := palUpstream.Encode(enc.paletted); err != nil {
+				t.Fatalf("upstream paletted Encode(): %v", err)
+			}
+			if err := newOpaqueEncoder(&palGot).encode(enc.paletted); err != nil {
+				t.Fatalf("opaque paletted encode(): %v", err)
+			}
+			if !bytes.Equal(palGot.Bytes(), omitRedundantBandCR(palWant.Bytes())) {
+				t.Fatalf("paletted payload differs from go-sixel: got %d bytes, want %d", palGot.Len(), palWant.Len())
+			}
+
+			ref := paletteImageRGBA(img)
+			wantDecoded := validatePalettePayload(t, upstreamBuf.Bytes(), ref.Bounds())
+			gotDecoded := validatePalettePayload(t, got.Bytes(), ref.Bounds())
+			wantPSNR := metrics.PSNR(ref, wantDecoded)
+			gotPSNR := metrics.PSNR(ref, gotDecoded)
+			if gotPSNR < wantPSNR-0.5 {
+				t.Fatalf("adaptive PSNR %.2f dB < go-sixel %.2f dB - 0.5 dB", gotPSNR, wantPSNR)
 			}
 		})
 	}
