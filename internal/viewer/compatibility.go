@@ -10,9 +10,10 @@ import (
 // startup. XTVERSION is authoritative when present; environment identity is a
 // conservative fallback for terminals that do not answer the query.
 type terminalCompatibility struct {
-	rio04                    bool
-	sixelSyncUpdatesDisabled bool
-	titlePopIgnored          bool
+	rio04                     bool
+	sixelSyncUpdatesDisabled  bool
+	iterm2SyncUpdatesDisabled bool
+	titlePopIgnored           bool
 }
 
 // resolveTerminalCompatibility derives the compatibility policy for one
@@ -21,8 +22,9 @@ type terminalCompatibility struct {
 // applies the policy conservatively, including behind a multiplexer.
 func resolveTerminalCompatibility(termID string, environ []string) terminalCompatibility {
 	compat := terminalCompatibility{
-		sixelSyncUpdatesDisabled: disableSixelSyncUpdates(termID),
-		titlePopIgnored:          titlePopIgnoredTerminal(termID),
+		sixelSyncUpdatesDisabled:  disableSixelSyncUpdates(termID),
+		iterm2SyncUpdatesDisabled: disableITerm2SyncUpdates(termID, environ),
+		titlePopIgnored:           titlePopIgnoredTerminal(termID),
 	}
 	if strings.TrimSpace(termID) != "" {
 		compat.rio04 = rio04XTVERSION(termID)
@@ -40,6 +42,32 @@ func resolveTerminalCompatibility(termID string, environ []string) terminalCompa
 func disableSixelSyncUpdates(termID string) bool {
 	name := terminalNameToken(termID)
 	return name == "foot" || strings.HasPrefix(name, "foot(")
+}
+
+// disableITerm2SyncUpdates reports whether the terminal needs live iTerm2
+// OSC 1337 frames without DEC 2026 fencing. Under DEC 2026, iTerm2 freezes
+// Metal onto temporaryDoubleBuffer.savedState while the incoming File= sync
+// runs releaseOverwrittenImagesIn: against the live grid only, freeing the
+// previous image code while Metal still draws it (producing solid brown
+// placeholder flashes). XTVERSION ("iTerm2 <version>") is authoritative when
+// present; TERM_PROGRAM=iTerm.app and LC_TERMINAL=iTerm2 serve as fallbacks.
+func disableITerm2SyncUpdates(termID string, environ []string) bool {
+	if strings.TrimSpace(termID) != "" {
+		return terminalNameToken(termID) == "iterm2"
+	}
+	for _, kv := range environ {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if name == "TERM_PROGRAM" && strings.EqualFold(value, "iTerm.app") {
+			return true
+		}
+		if name == "LC_TERMINAL" && strings.EqualFold(value, "iTerm2") {
+			return true
+		}
+	}
+	return false
 }
 
 // titlePopIgnoredTerminal reports whether the terminal parses the XTWINOPS
@@ -60,11 +88,17 @@ func (s *State) setTerminalCompatibility(termID string, environ []string) {
 }
 
 // syncUpdatesEnabled reports whether the active backend keeps DEC 2026 around
-// its live frame. The Foot and tmux compatibility policies are scoped to Sixel,
-// so a backend cycle to Block or Kitty restores the normal fence without
-// changing detection.
+// its live frame. The Foot and tmux compatibility policies scope to Sixel and
+// the iTerm2 policy scopes to BackendITerm2, so cycling to Block or Kitty
+// restores the normal fence without changing detection.
 func (s *State) syncUpdatesEnabled() bool {
-	return s.Backend != BackendSixel || !s.compat.sixelSyncUpdatesDisabled
+	if s.Backend == BackendSixel && s.compat.sixelSyncUpdatesDisabled {
+		return false
+	}
+	if s.Backend == BackendITerm2 && s.compat.iterm2SyncUpdatesDisabled {
+		return false
+	}
+	return true
 }
 
 // rio04XTVERSION reports whether identity names an affected Rio 0.4.x release.

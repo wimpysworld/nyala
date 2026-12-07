@@ -103,8 +103,7 @@ The format policy follows the consumer:
 - **Sixel** requests JPEG q90; it decodes every frame, so no pass-through
   constraint applies.
 - **iTerm2** requests JPEG q90 and passes Chromium's base64 payload verbatim
-  inside `OSC 1337 File=` without decoding pixels, paced by a write-scaled
-  post-write settle window (`34 ms` floor, `4x` write duration, `250 ms` cap).
+  inside `OSC 1337 File=` without decoding pixels.
 - **Kitty** requests PNG on the direct transport and JPEG q90 on the
   shared-memory fast path; both transports are described under Graphics
   backends.
@@ -1841,13 +1840,12 @@ wraps Chromium's base64 JPEG q90 payload verbatim with cell-sized `width`,
 `height`, and `preserveAspectRatio=0` parameters and zero pixel decode or
 re-encode. Before writing any bytes, it validates strict standard base64 framing
 and the container magic/trailer bytes in bounded 64 KiB chunks through pooled
-scratch and `emmansun/base64`. Live iTerm2 emission runs behind a single-in-flight
-post-write settle gate (`34 ms` floor, `4x` measured write duration, `250 ms`
-cap) in `internal/viewer/stream.go` so iTerm2's Metal
-renderer finishes reading `GetImageInfo` before `releaseOverwrittenImagesIn:`
-frees the overwritten `iTermImageMark` (preventing iTerm2's brown placeholder
-flash). An offline `Renderer` encodes `render.Frame` images for the
-browser-free harness and `internal/iterm2interop` protocol gate.
+scratch and `emmansun/base64`. `internal/viewer/compatibility.go` disables DEC 2026 synchronised updates for
+`BackendITerm2` on iTerm2 itself, because iTerm2's `temporaryDoubleBuffer`
+freezes Metal on the previous grid across BSU/ESU while the incoming `File=`
+sync runs `releaseOverwrittenImagesIn:` against the live grid only. An offline
+`Renderer` encodes `render.Frame` images for the browser-free harness and
+`internal/iterm2interop` protocol gate.
 
 ### Sixel
 

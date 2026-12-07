@@ -35,6 +35,67 @@ func TestFootSixelSyncUpdateCompatibility(t *testing.T) {
 	}
 }
 
+// TestITerm2SyncUpdateCompatibility catches DEC 2026 staying enabled on iTerm2
+// for BackendITerm2 (where temporaryDoubleBuffer.savedState races with
+// releaseOverwrittenImagesIn and flashes brown placeholders) or leaking onto
+// other backends or non-iTerm2 terminals.
+func TestITerm2SyncUpdateCompatibility(t *testing.T) {
+	cases := []struct {
+		name    string
+		termID  string
+		environ []string
+		want    bool
+	}{
+		{"XTVERSION iTerm2", "iTerm2 3.6.10", nil, true},
+		{"XTVERSION overrides env", "WezTerm 20240203", []string{"TERM_PROGRAM=iTerm.app"}, false},
+		{"TERM_PROGRAM fallback", "", []string{"TERM_PROGRAM=iTerm.app"}, true},
+		{"LC_TERMINAL fallback", "", []string{"LC_TERMINAL=iTerm2"}, true},
+		{"unrelated terminal", "", []string{"TERM_PROGRAM=ghostty"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			compat := resolveTerminalCompatibility(tc.termID, tc.environ)
+			if compat.iterm2SyncUpdatesDisabled != tc.want {
+				t.Fatalf("iterm2SyncUpdatesDisabled = %v, want %v", compat.iterm2SyncUpdatesDisabled, tc.want)
+			}
+			st := NewState(40, 12)
+			st.compat = compat
+			st.Backend = BackendITerm2
+			if st.syncUpdatesEnabled() == tc.want {
+				t.Fatalf("BackendITerm2 syncUpdatesEnabled() = %v, want %v", st.syncUpdatesEnabled(), !tc.want)
+			}
+			st.Backend = BackendBlock
+			if !st.syncUpdatesEnabled() {
+				t.Fatal("BackendBlock must retain DEC 2026 on iTerm2")
+			}
+			st.Backend = BackendKitty
+			if !st.syncUpdatesEnabled() {
+				t.Fatal("BackendKitty must retain DEC 2026 on iTerm2")
+			}
+		})
+	}
+
+	// Verify assembled iTerm2 frames on iTerm2 omit DEC 2026 markers while
+	// keeping cursorHome and the OSC 1337 payload intact.
+	st := NewState(40, 12)
+	st.Backend = BackendITerm2
+	st.setTerminalCompatibility("iTerm2 3.6.10", nil)
+	sess := &streamSession{st: &st}
+	sess.firstDrawn.Store(true)
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	if _, err := sess.assemble(&buf, render.Frame{EncodedPNG: encodedJPEG(t, img)}); err != nil {
+		t.Fatalf("assemble() error = %v", err)
+	}
+	out := buf.Bytes()
+	if bytes.Contains(out, []byte(beginSyncUpdate)) || bytes.Contains(out, []byte(endSyncUpdate)) {
+		t.Fatalf("iTerm2 frame on iTerm2 carried DEC 2026 markers: %q", out[:min(len(out), 32)])
+	}
+	if !bytes.HasPrefix(out, []byte(cursorHome+"\x1b]1337;File=")) {
+		t.Fatalf("iTerm2 frame prefix = %q, want cursorHome + OSC 1337", out[:min(len(out), 32)])
+	}
+}
+
 func TestRio04XTVERSIONRange(t *testing.T) {
 	cases := []struct {
 		identity string
