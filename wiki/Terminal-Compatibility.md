@@ -4,7 +4,7 @@ Nyala detects terminal capabilities at startup and selects the highest-fidelity 
 
 ## Terminals
 
-Block shows the glyph mode that Nyala auto-selects; `--blocks` overrides it. Yes under Sixel, iTerm2, or Kitty means the protocol works in that terminal. No can also mean that Nyala disables a protocol to avoid a terminal-side limit. Terminals disagree on the cell-pixel units they report, but Nyala normalises layout density, so every terminal lays out the same page at the same text size.
+Block shows the glyph mode that Nyala auto-selects, and `--blocks` overrides it. Yes under Sixel, iTerm2, or Kitty means the protocol has a recorded working run in that terminal. Allow-listed (unverified) and Probe or allow-listed (unverified) mean Nyala enables the protocol by probe or allow-list with no recorded live run yet. No can also mean that Nyala disables a protocol to avoid a terminal-side limit. Terminals disagree on the cell-pixel units they report, but Nyala normalises layout density, so every terminal lays out the same page at the same text size.
 
 | Terminal | Block | Sixel | iTerm2 | Kitty | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -12,14 +12,14 @@ Block shows the glyph mode that Nyala auto-selects; `--blocks` overrides it. Yes
 | Contour | Sextant | Yes | No | Yes | Kitty graphics need Contour 0.7 or newer. |
 | Foot | Sextant | Yes | No | No | |
 | Ghostty | Sextant | No | No | Yes | No Sixel support. |
-| iTerm2 | Quadrant | No | Yes | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. |
+| iTerm2 | Quadrant | No | Probe or allow-listed (unverified) | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. |
 | Kitty | Sextant | No | No | Yes | Native protocol. Shared-memory fast path where available, direct PNG fallback. |
 | mlterm | Quadrant | Yes | No | No | High-cardinality Block colours can be sparse in the compact-truecolour build; use `--color=256`. |
 | Rio | Sextant | No | No | Yes | See the Rio 0.4.x note below. |
-| Warp | Quadrant | No | Yes | No | Direct-terminal `TERM_PROGRAM=WarpTerminal` allow-list. |
-| WezTerm | Sextant | Yes | Yes | Yes | Kitty takes precedence over iTerm2 and Sixel in `auto` mode. Sixel is documented as preliminary. |
+| Warp | Quadrant | No | Allow-listed (unverified) | No | Direct-terminal `TERM_PROGRAM=WarpTerminal` allow-list. |
+| WezTerm | Sextant | Yes | Allow-listed (unverified) | Yes | Direct-terminal `TERM_PROGRAM=WezTerm` allow-list for iTerm2. Kitty takes precedence over iTerm2 and Sixel in `auto` mode. Sixel is documented as preliminary. |
 
-Direct-terminal iTerm2 (`OSC 1337 File=`) is enabled when the terminal answers `OSC 1337 ReportCellSize` during the full handshake or matches the direct-terminal environment allow-list (`TERM_PROGRAM` in `iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`, or `vscode`, `LC_TERMINAL` containing `iTerm2`, or non-empty `KONSOLE_VERSION`).
+Direct-terminal iTerm2 (`OSC 1337 File=`) is enabled when the terminal answers `OSC 1337 ReportCellSize` during the full handshake or matches the direct-terminal environment allow-list (`TERM_PROGRAM` in `iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`, or `vscode`, `LC_TERMINAL` containing `iTerm2`, or non-empty `KONSOLE_VERSION`). None of those terminals has a recorded live iTerm2 run yet. The table above omits Konsole, VS Code, and mintty, and marks the listed iTerm2 cells as unverified. `just iterm2-interop` and `just cdp-interop` currently gate protocol framing and decoding offline.
 
 Sixel frame rates vary widely across terminals because the emulator parser sets the rate rather than Nyala. In an earlier 2560x1600 run before direct Sixel motion adaptation, Nyala's own cost held constant (decode 13.0 to 13.7 ms, encode 28.3 to 30.3 ms) while delivered frames ranged 13x: mlterm 22.9 fps, Alacritty 17.5, foot 8.1, Contour 4.0, WezTerm 1.8. See [Benchmarks and Comparison](Benchmarks-and-Comparison) and [Evolution](Evolution) for the full measurement record.
 
@@ -84,6 +84,15 @@ See [Block and Colour Modes](Block-and-Colour-Modes) for the OSC 4 probe, adapti
 | --- | --- | --- | --- | --- | --- |
 
 The table is empty because no terminal is recorded yet. The table records evidence for a behaviour that ships, not a gate on it.
+
+### iTerm2 inline images
+
+The direct-terminal `OSC 1337 File=` backend uses the `OSC 1337 ReportCellSize` probe and the environment allow-list in [`internal/viewer/detect.go`](https://github.com/wimpysworld/nyala/blob/main/internal/viewer/detect.go).
+
+| Terminal | Version | Font path | Multiplexer | Mode | Result |
+| --- | --- | --- | --- | --- | --- |
+
+The table is empty because no live terminal run is recorded yet. The table records evidence for a backend that ships, not a gate on it.
 
 ### Kitty graphics passthrough in tmux
 
