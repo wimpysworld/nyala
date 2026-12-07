@@ -1210,7 +1210,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 				s.recordDirectSixelWrite(fi.writeDur)
 			}
 			if fi.iterm2 {
-				s.recordITerm2WriteDone()
+				s.recordITerm2WriteDone(fi.writeDur)
 			}
 			s.observeWritePressure(fi)
 			avail = append(avail, fi.buf)
@@ -1550,13 +1550,22 @@ func (s *streamSession) markTmuxSixelHandoff() {
 	s.lastTmuxSixel = time.Now()
 }
 
-// iterm2SettleInterval is the minimum quiet window after an iTerm2 OSC 1337
-// frame write completes before the next frame is sent. Every inline image
+// iTerm2 post-write settle bounds. Every OSC 1337 File=inline=1 frame
 // allocates a fresh iTermImageMark whose dealloc calls ReleaseImage(code)
-// immediately when the next frame overwrites the viewport; two 60 Hz display
-// ticks (34 ms) let Metal finish reading the previous frame's iTermImageInfo
-// before it is freed, avoiding iTerm2's brown missing-image placeholder.
-const iterm2SettleInterval = 34 * time.Millisecond
+// immediately when the next frame overwrites the viewport. Waiting at least
+// two 60 Hz display ticks (34 ms) after the TTY write finishes, scaled by the
+// measured write duration (4x, capped at 250 ms) for larger surfaces whose
+// out-of-process decode and Metal upload take longer, lets Metal finish
+// reading GetImageInfo before the overwritten code is freed.
+const (
+	iterm2MinSettle  = 34 * time.Millisecond
+	iterm2MaxSettle  = 250 * time.Millisecond
+	iterm2WriteScale = 4
+)
+
+func iterm2SettleDelay(writeDur time.Duration) time.Duration {
+	return min(max(iterm2MinSettle, writeDur*iterm2WriteScale), iterm2MaxSettle)
+}
 
 // iterm2Gated reports whether the iTerm2 post-write settle gate holds the next
 // frame back. Producer goroutine only.
@@ -1581,10 +1590,11 @@ func (s *streamSession) markITerm2Handoff() {
 }
 
 // recordITerm2WriteDone clears the in-flight guard when the writer finishes an
-// iTerm2 frame and opens the post-write settle window. Producer goroutine only.
-func (s *streamSession) recordITerm2WriteDone() {
+// iTerm2 frame and opens the post-write settle window scaled by writeDur.
+// Producer goroutine only.
+func (s *streamSession) recordITerm2WriteDone(writeDur time.Duration) {
 	s.iterm2InFlight = false
-	s.iterm2NextEmit = time.Now().Add(iterm2SettleInterval)
+	s.iterm2NextEmit = time.Now().Add(iterm2SettleDelay(writeDur))
 }
 
 // tmuxSixelSettleIntervals is how many effective pacing intervals the tmux

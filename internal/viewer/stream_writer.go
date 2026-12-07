@@ -120,7 +120,7 @@ func (w *streamWriter) run() {
 		var writeMS float64
 		var writeDur time.Duration
 		if !failed {
-			clocked := item.timed || item.tmuxSixel || item.directSixel || item.pressureSample
+			clocked := item.timed || item.tmuxSixel || item.directSixel || item.iterm2 || item.pressureSample
 			var start time.Time
 			if clocked {
 				start = w.now()

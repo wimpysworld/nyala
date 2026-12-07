@@ -39,7 +39,7 @@ func (w *iterm2TimestampWriter) Write(p []byte) (int, error) {
 // frame writes that trigger iTerm2's releaseOverwrittenImagesIn Metal race
 // (brown placeholder flashes). It exercises streamSession.loop with real JPEG
 // frames and asserts that a burst arriving right after frame 1 waits out
-// iterm2SettleInterval after frame 1's write completes before emitting frame 2.
+// iterm2MinSettle after frame 1's write completes before emitting frame 2.
 func TestITerm2PostWritePacingGate(t *testing.T) {
 	st := NewState(40, 12)
 	st.Backend = BackendITerm2
@@ -76,7 +76,7 @@ func TestITerm2PostWritePacingGate(t *testing.T) {
 	}
 
 	// Send two rapid frames immediately after frame 1; the gate must hold them
-	// back until iterm2SettleInterval elapses after frame 1's write completed
+	// back until iterm2MinSettle elapses after frame 1's write completed
 	// and coalesce them into one follow-up emit.
 	frames <- render.Frame{EncodedPNG: jpegPayload}
 	frames <- render.Frame{EncodedPNG: jpegPayload}
@@ -100,11 +100,23 @@ func TestITerm2PostWritePacingGate(t *testing.T) {
 		t.Fatalf("OSC 1337 frame writes = %d, want 2 (burst must coalesce while gated)", len(tw.starts))
 	}
 	gap := tw.starts[1].Sub(tw.ends[0])
-	// Allow a small timer-jitter slack below iterm2SettleInterval while still
+	// Allow a small timer-jitter slack below iterm2MinSettle while still
 	// failing decisively if the post-write settle gate is removed.
-	minGap := iterm2SettleInterval - 5*time.Millisecond
+	minGap := iterm2MinSettle - 5*time.Millisecond
 	if gap < minGap {
 		t.Fatalf("gap between iTerm2 frame 1 end and frame 2 start = %s, want >= %s", gap, minGap)
+	}
+
+	// Larger writes scale the settle window linearly up to iterm2MaxSettle so
+	// high-resolution frames keep iTerm2's Metal decode race closed.
+	if got := iterm2SettleDelay(7 * time.Millisecond); got != iterm2MinSettle {
+		t.Fatalf("iterm2SettleDelay(7ms) = %s, want %s", got, iterm2MinSettle)
+	}
+	if got := iterm2SettleDelay(17 * time.Millisecond); got != 68*time.Millisecond {
+		t.Fatalf("iterm2SettleDelay(17ms) = %s, want 68ms", got)
+	}
+	if got := iterm2SettleDelay(time.Second); got != iterm2MaxSettle {
+		t.Fatalf("iterm2SettleDelay(1s) = %s, want %s", got, iterm2MaxSettle)
 	}
 
 	// Switching away from BackendITerm2 must never leave another backend gated.
