@@ -12,6 +12,170 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// maxPersistentSHMSlots matches Kitty's double-buffer image ID pair so steady
+// live frames reuse two resident mmap slots without accumulating mappings for
+// arbitrary IDs.
+const maxPersistentSHMSlots = 2
+
+// persistentSHMSlot holds one resident tmpfs mapping and its backing /dev/shm
+// anchor path. Because Kitty unlinks each transmitted SHM name upon opening
+// it, each frame copies pixels into data and exposes the same inode via a
+// fresh hard link (unix.Link). When Kitty unlinks the frame link, the anchor
+// keeps nlink == 1 so the tmpfs pages stay allocated and resident across
+// frames. Geometry changes allocate a new anchor inode and unmap/unlink the
+// old one rather than truncating in place, preventing SIGBUS in any lagging
+// reader.
+type persistentSHMSlot struct {
+	anchorName string
+	anchorPath string
+	data       []byte
+}
+
+func (s *persistentSHMSlot) close() error {
+	var errs []error
+	if s.data != nil {
+		if err := unix.Munmap(s.data); err != nil {
+			errs = append(errs, fmt.Errorf("kitty: unmap persistent shm slot %s: %w", s.anchorName, err))
+		}
+		s.data = nil
+	}
+	if s.anchorName != "" {
+		if err := unlinkSHM(s.anchorName); err != nil {
+			errs = append(errs, err)
+		}
+		s.anchorName = ""
+		s.anchorPath = ""
+	}
+	return errors.Join(errs...)
+}
+
+type shmSlots struct {
+	slots        map[int]*persistentSHMSlot
+	linkDisabled bool
+}
+
+func linuxSHMAnchorName(pid int, seq uint64) string {
+	var buf [48]byte
+	b := append(buf[:0], "/nyala-"...)
+	b = strconv.AppendInt(b, int64(pid), 10)
+	b = append(b, "-s-"...)
+	b = strconv.AppendUint(b, seq, 10)
+	return string(b)
+}
+
+func openPersistentSHMSlot(size int) (*persistentSHMSlot, error) {
+	pid := os.Getpid()
+	for range 100 {
+		name := linuxSHMAnchorName(pid, shmSeq.Add(1))
+		path := shmDir + name[1:]
+		fd, err := unix.Open(path,
+			unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o600)
+		if errors.Is(err, unix.EEXIST) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("kitty: create persistent shm slot %s: %w", name, err)
+		}
+		if err := unix.Ftruncate(fd, int64(size)); err != nil {
+			err = fmt.Errorf("kitty: size persistent shm slot %s: %w", name, err)
+			return nil, errors.Join(err, closeFD(fd, name), unlinkSHM(name))
+		}
+		data, err := unix.Mmap(fd, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+		if err != nil {
+			err = fmt.Errorf("kitty: map persistent shm slot %s: %w", name, err)
+			return nil, errors.Join(err, closeFD(fd, name), unlinkSHM(name))
+		}
+		if err := closeFD(fd, name); err != nil {
+			return nil, errors.Join(err, unix.Munmap(data), unlinkSHM(name))
+		}
+		return &persistentSHMSlot{
+			anchorName: name,
+			anchorPath: path,
+			data:       data,
+		}, nil
+	}
+	return nil, errors.New("kitty: no free persistent shm slot name after 100 attempts")
+}
+
+func linuxSHMPath(pid int, seq uint64) string {
+	var buf [64]byte
+	b := append(buf[:0], shmDir...)
+	b = append(b, "nyala-"...)
+	b = strconv.AppendInt(b, int64(pid), 10)
+	b = append(b, '-')
+	b = strconv.AppendUint(b, seq, 10)
+	return string(b)
+}
+
+// writePersistent copies data into a persistent mmap slot for id and exposes
+// it under a fresh unique /dev/shm hard link. It returns ok == false when the
+// id exceeds the double-buffer slot cap or when hard-linking is disallowed by
+// the environment, allowing Write to fall back cleanly to writeSHMObject.
+func (w *SHMWriter) writePersistent(id int, data []byte) (name string, ok bool, err error) {
+	if w.linkDisabled {
+		return "", false, nil
+	}
+	slot := w.slots[id]
+	if slot == nil && len(w.slots) >= maxPersistentSHMSlots {
+		return "", false, nil
+	}
+	if prev, hasPrev := w.last[id]; hasPrev {
+		if uerr := unlinkSHM(prev); uerr != nil {
+			return "", true, uerr
+		}
+		delete(w.last, id)
+	}
+	if slot == nil || len(slot.data) != len(data) {
+		fresh, serr := openPersistentSHMSlot(len(data))
+		if serr != nil {
+			return "", true, serr
+		}
+		if slot != nil {
+			if cerr := slot.close(); cerr != nil {
+				return "", true, errors.Join(cerr, fresh.close())
+			}
+		}
+		if w.slots == nil {
+			w.slots = make(map[int]*persistentSHMSlot, maxPersistentSHMSlots)
+		}
+		w.slots[id] = fresh
+		slot = fresh
+	}
+	copy(slot.data, data)
+
+	pid := os.Getpid()
+	for range 100 {
+		path := linuxSHMPath(pid, shmSeq.Add(1))
+		lerr := unix.Link(slot.anchorPath, path)
+		if errors.Is(lerr, unix.EEXIST) {
+			continue
+		}
+		if lerr != nil {
+			// Hard-linking in /dev/shm is unavailable (for example under a
+			// restrictive seccomp profile). Tear down persistent slots and let
+			// Write fall back to per-frame writeSHMObject.
+			w.linkDisabled = true
+			_ = w.closeSlots()
+			return "", false, nil
+		}
+		cand := path[len(shmDir)-1:]
+		w.last[id] = cand
+		return cand, true, nil
+	}
+	return "", true, errors.New("kitty: no free shm object link name after 100 attempts")
+}
+
+func (w *SHMWriter) closeSlots() error {
+	var errs []error
+	for id, slot := range w.slots {
+		if err := slot.close(); err != nil {
+			errs = append(errs, err)
+		}
+		delete(w.slots, id)
+	}
+	return errors.Join(errs...)
+}
+
 // shmDir is the tmpfs directory backing POSIX shared-memory objects on Linux.
 // golang.org/x/sys/unix exposes no ShmOpen wrapper for Linux because glibc's
 // shm_open is open(2) on this directory with O_CLOEXEC and O_NOFOLLOW, so the

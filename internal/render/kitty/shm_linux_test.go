@@ -192,3 +192,81 @@ func TestSHMWriterRejectsEmptyPayload(t *testing.T) {
 		t.Errorf("entries created for rejected payload: %v", entries)
 	}
 }
+
+// TestSHMWriterPersistentDoubleBufferReuse verifies that Linux Write reuses two
+// persistent mmap slots across frames on alternating double-buffer IDs even
+// when the terminal unlinks each transmitted name, replaces slots cleanly on
+// resize without leaking old anchors, and leaves zero /dev/shm entries on Close.
+func TestSHMWriterPersistentDoubleBufferReuse(t *testing.T) {
+	cleanSHMEntries(t)
+	w := NewSHMWriter()
+
+	frameA := bytes.Repeat([]byte{0x11, 0x22, 0x33, 0xff}, 1024)
+	frameB := bytes.Repeat([]byte{0x44, 0x55, 0x66, 0xff}, 1024)
+	frameA2 := bytes.Repeat([]byte{0x77, 0x88, 0x99, 0xff}, 1024)
+
+	name1, err := w.Write(1, frameA)
+	if err != nil {
+		t.Fatalf("Write(1, frameA) = %v", err)
+	}
+	got1, err := os.ReadFile(shmPath(name1))
+	if err != nil || !bytes.Equal(got1, frameA) {
+		t.Fatalf("frameA mismatch: err=%v equal=%v", err, bytes.Equal(got1, frameA))
+	}
+	if err := os.Remove(shmPath(name1)); err != nil {
+		t.Fatalf("simulate Kitty unlink name1: %v", err)
+	}
+
+	name2, err := w.Write(2, frameB)
+	if err != nil {
+		t.Fatalf("Write(2, frameB) = %v", err)
+	}
+	got2, err := os.ReadFile(shmPath(name2))
+	if err != nil || !bytes.Equal(got2, frameB) {
+		t.Fatalf("frameB mismatch: err=%v equal=%v", err, bytes.Equal(got2, frameB))
+	}
+	if err := os.Remove(shmPath(name2)); err != nil {
+		t.Fatalf("simulate Kitty unlink name2: %v", err)
+	}
+
+	// Second write on ID 1 at the same size must reuse the existing anchor slot.
+	anchorBefore := w.slots[1].anchorPath
+	name3, err := w.Write(1, frameA2)
+	if err != nil {
+		t.Fatalf("Write(1, frameA2) = %v", err)
+	}
+	if w.slots[1].anchorPath != anchorBefore {
+		t.Fatalf("same-size Write(1) replaced anchor %q with %q", anchorBefore, w.slots[1].anchorPath)
+	}
+	got3, err := os.ReadFile(shmPath(name3))
+	if err != nil || !bytes.Equal(got3, frameA2) {
+		t.Fatalf("frameA2 mismatch: err=%v equal=%v", err, bytes.Equal(got3, frameA2))
+	}
+	if err := os.Remove(shmPath(name3)); err != nil {
+		t.Fatalf("simulate Kitty unlink name3: %v", err)
+	}
+
+	// Geometry resize on ID 1 must allocate a fresh anchor and unlink the old one.
+	resized := bytes.Repeat([]byte{0xaa, 0xbb, 0xcc, 0xff}, 2048)
+	name4, err := w.Write(1, resized)
+	if err != nil {
+		t.Fatalf("Write(1, resized) = %v", err)
+	}
+	if w.slots[1].anchorPath == anchorBefore {
+		t.Fatal("resized Write(1) reused the old-size anchor")
+	}
+	if _, err := os.Stat(anchorBefore); !os.IsNotExist(err) {
+		t.Errorf("old anchor %s survived resize: stat err=%v", anchorBefore, err)
+	}
+	got4, err := os.ReadFile(shmPath(name4))
+	if err != nil || !bytes.Equal(got4, resized) {
+		t.Fatalf("resized mismatch: err=%v equal=%v", err, bytes.Equal(got4, resized))
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close() = %v", err)
+	}
+	if entries := listSHMEntries(t); len(entries) != 0 {
+		t.Errorf("orphaned /dev/shm entries after Close: %v", entries)
+	}
+}
