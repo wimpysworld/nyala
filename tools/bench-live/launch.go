@@ -61,9 +61,9 @@ func parseResolution(spec string) (resolution, error) {
 	return resolution{W: w, H: h}, nil
 }
 
-func parseResolutions(spec string) ([]resolution, error) {
-	if strings.TrimSpace(spec) == "" {
-		spec = defaultResolutionsSpec
+func parseResolutions(spec, goos string) ([]resolution, error) {
+	if s := strings.TrimSpace(spec); s == "" || strings.EqualFold(s, "auto") {
+		spec = defaultResolutionsForOS(goos)
 	}
 	var out []resolution
 	for part := range strings.SplitSeq(spec, ",") {
@@ -94,6 +94,18 @@ func resolveTerminalMatrix(terminalsSpec, backendFlag, goos string) []string {
 		}
 		if len(out) > 0 {
 			return out
+		}
+	}
+	if goos == "darwin" {
+		switch strings.ToLower(strings.TrimSpace(backendFlag)) {
+		case "iterm2":
+			return []string{"iterm2"}
+		case "kitty":
+			return []string{"ghostty"}
+		case "block":
+			return []string{"iterm2", "ghostty"}
+		default:
+			return []string{"current"}
 		}
 	}
 	if goos != "linux" {
@@ -372,7 +384,7 @@ func buildAllPlan(goos, terminalsSpec string, resolutions []resolution, baseExtr
 		return append(f, cleanBase...)
 	}
 
-	if goos != "linux" || strings.EqualFold(strings.TrimSpace(terminalsSpec), "current") {
+	if strings.EqualFold(strings.TrimSpace(terminalsSpec), "current") || (goos != "linux" && goos != "darwin") {
 		backends := detectCurrentAllBackends(environ)
 		plan := make([]matrixRun, 0, len(backends))
 		for _, b := range backends {
@@ -390,10 +402,19 @@ func buildAllPlan(goos, terminalsSpec string, resolutions []resolution, baseExtr
 		uncapped  bool
 		terminals []string
 	}
-	legs := []leg{
-		{backend: "kitty", uncapped: true, terminals: filterTerminals([]string{"kitty", "ghostty"}, terminalsSpec)},
-		{backend: "block", uncapped: true, terminals: filterTerminals([]string{"kitty", "ghostty", "alacritty"}, terminalsSpec)},
-		{backend: "sixel", uncapped: false, terminals: filterTerminals([]string{"alacritty"}, terminalsSpec)},
+	var legs []leg
+	if goos == "darwin" {
+		legs = []leg{
+			{backend: "iterm2", uncapped: true, terminals: filterTerminals([]string{"iterm2"}, terminalsSpec)},
+			{backend: "kitty", uncapped: true, terminals: filterTerminals([]string{"ghostty"}, terminalsSpec)},
+			{backend: "block", uncapped: true, terminals: filterTerminals([]string{"iterm2", "ghostty"}, terminalsSpec)},
+		}
+	} else {
+		legs = []leg{
+			{backend: "kitty", uncapped: true, terminals: filterTerminals([]string{"kitty", "ghostty"}, terminalsSpec)},
+			{backend: "block", uncapped: true, terminals: filterTerminals([]string{"kitty", "ghostty", "alacritty"}, terminalsSpec)},
+			{backend: "sixel", uncapped: false, terminals: filterTerminals([]string{"alacritty"}, terminalsSpec)},
+		}
 	}
 	var plan []matrixRun
 	for _, l := range legs {
@@ -488,6 +509,21 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 		if item.Terminal == "current" {
 			continue
 		}
+		if runtime.GOOS == "darwin" {
+			switch item.Terminal {
+			case "iterm2":
+				if _, err := exec.LookPath("osascript"); err != nil {
+					return fmt.Errorf("osascript required to launch iTerm2: %w", err)
+				}
+			case "ghostty":
+				if _, err := resolveDarwinGhosttyBin(); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, current)", item.Terminal)
+			}
+			continue
+		}
 		if _, ok := termPaths[item.Terminal]; ok {
 			continue
 		}
@@ -544,6 +580,15 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 			errPath := errFile.Name()
 			_ = errFile.Close()
 
+			doneFile, err := os.CreateTemp(absOutDir, "child-done-*")
+			if err != nil {
+				_ = os.Remove(resPath)
+				_ = os.Remove(errPath)
+				return fmt.Errorf("create child done sentinel: %w", err)
+			}
+			donePath := doneFile.Name()
+			_ = doneFile.Close()
+
 			childArgs := []string{
 				selfExe,
 				"-child",
@@ -556,6 +601,7 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 				"-expect-size", item.Resolution.String(),
 				"-result-json", resPath,
 				"-error-log", errPath,
+				"-done-file", donePath,
 			}
 			if opts.label != "" {
 				childArgs = append(childArgs, "-label", opts.label)
@@ -565,20 +611,25 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 				childArgs = append(childArgs, item.ExtraFlags...)
 			}
 
-			_, termArgs, err := terminalCommand(item.Terminal, item.Resolution, workDir, childArgs)
-			if err != nil {
-				_ = os.Remove(resPath)
-				_ = os.Remove(errPath)
-				return err
+			var runErr error
+			if runtime.GOOS == "darwin" {
+				runErr = launchDarwinTerminal(ctx, item.Terminal, item.Resolution, workDir, childEnv, childArgs, donePath)
+			} else {
+				_, termArgs, cerr := terminalCommand(item.Terminal, item.Resolution, workDir, childArgs)
+				if cerr != nil {
+					_ = os.Remove(resPath)
+					_ = os.Remove(errPath)
+					_ = os.Remove(donePath)
+					return cerr
+				}
+				//nolint:gosec // termPaths[item.Terminal] is resolved via exec.LookPath from an allow-listed terminal name
+				cmd := exec.CommandContext(ctx, termPaths[item.Terminal], termArgs...)
+				cmd.Dir = workDir
+				cmd.Env = childEnv
+				cmd.Stdout = os.Stdout
+				cmd.Stderr = os.Stderr
+				runErr = cmd.Run()
 			}
-
-			//nolint:gosec // termPaths[item.Terminal] is resolved via exec.LookPath from an allow-listed terminal name
-			cmd := exec.CommandContext(ctx, termPaths[item.Terminal], termArgs...)
-			cmd.Dir = workDir
-			cmd.Env = childEnv
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			runErr := cmd.Run()
 
 			//nolint:gosec // resPath and errPath are created by os.CreateTemp inside absOutDir
 			data, readErr := os.ReadFile(resPath)
@@ -586,6 +637,7 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 			childErrBytes, _ := os.ReadFile(errPath)
 			_ = os.Remove(resPath)
 			_ = os.Remove(errPath)
+			_ = os.Remove(donePath)
 			childErrText := strings.TrimSpace(string(childErrBytes))
 			if runErr != nil {
 				if childErrText != "" {
@@ -621,7 +673,7 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 	capMode := "default (60 fps)"
 	if opts.backendFlag == "all" {
 		capMode = "per-backend (kitty/block/iterm2 uncapped, sixel default 60 fps)"
-	} else if hasFlag(opts.extraFlags, "--disable-frame-rate-limit") {
+	} else if isUncapped(opts.extraFlags) {
 		capMode = "uncapped"
 	}
 

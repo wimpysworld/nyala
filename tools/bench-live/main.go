@@ -107,15 +107,22 @@ func run(args []string) error {
 	warmupTimeout := fs.Duration("warmup-timeout", 20*time.Second, "maximum wait for first frame")
 	outDir := fs.String("out-dir", "testdata/benchmarks", "directory for JSON and Markdown reports")
 	label := fs.String("label", "", "optional tag included in report filename and metadata")
-	terminalsSpec := fs.String("terminals", "auto", "comma-separated terminals (kitty,ghostty,alacritty,current, or auto)")
-	resolutionsSpec := fs.String("resolutions", defaultResolutionsSpec, "comma-separated WxH window resolutions when launching terminals")
+	terminalsSpec := fs.String("terminals", "auto", "comma-separated terminals (kitty,ghostty,alacritty,iterm2,current, or auto)")
+	resolutionsSpec := fs.String("resolutions", "auto", "comma-separated WxH window resolutions (default: 1280x720,1920x1200,2560x1440,3440x1440 on Linux; 1280x720,1920x1200 on macOS)")
 	printMango := fs.Bool("print-mango-rules", false, "print MangoWM window rules for the selected resolutions and exit")
 	childMode := fs.Bool("child", false, "internal: run directly inside a launched terminal window")
 	expectSize := fs.String("expect-size", "", "internal: expected WxH pixel surface for geometry validation")
 	resultJSONPath := fs.String("result-json", "", "internal: write report JSON to this path for matrix aggregation")
 	errorLogPath := fs.String("error-log", "", "internal: write fatal child error text to this path")
+	doneFilePath := fs.String("done-file", "", "internal: write completion sentinel when child finishes")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *doneFilePath != "" {
+		defer func() {
+			//nolint:gosec // doneFilePath is created by the parent orchestrator inside outDir
+			_ = os.WriteFile(*doneFilePath, []byte("done\n"), 0o644)
+		}()
 	}
 	reportErr := func(err error) error {
 		if err != nil && *errorLogPath != "" {
@@ -124,7 +131,7 @@ func run(args []string) error {
 		}
 		return err
 	}
-	resolutions, err := parseResolutions(*resolutionsSpec)
+	resolutions, err := parseResolutions(*resolutionsSpec, runtime.GOOS)
 	if err != nil {
 		return err
 	}
@@ -257,7 +264,7 @@ func executeDirectRun(ctx context.Context, opts directRunOptions) (benchReport, 
 	commit, dirty := gitHeadInfo(ctx)
 	backendFlag := detectFlagValue(opts.extraFlags, "--backend", "auto")
 	capMode := "default (60 fps)"
-	if hasFlag(opts.extraFlags, "--disable-frame-rate-limit") {
+	if isUncapped(opts.extraFlags) {
 		capMode = "uncapped"
 	}
 
@@ -540,9 +547,9 @@ func detectFlagValue(args []string, name, fallback string) string {
 	return fallback
 }
 
-func hasFlag(args []string, name string) bool {
+func isUncapped(args []string) bool {
 	for _, arg := range args {
-		if arg == name || strings.HasPrefix(arg, name+"=") {
+		if arg == "--disable-frame-rate-limit" || strings.HasPrefix(arg, "--disable-frame-rate-limit=") {
 			return true
 		}
 	}

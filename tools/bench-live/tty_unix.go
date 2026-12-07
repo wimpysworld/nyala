@@ -81,7 +81,7 @@ func readSettledWinsize(fd int, waitSettle bool, expect resolution) (*unix.Winsi
 		return ws, err
 	}
 	start := time.Now()
-	deadline := start.Add(1500 * time.Millisecond)
+	deadline := start.Add(2500 * time.Millisecond)
 	prev := *ws
 	stable := 0
 	for time.Now().Before(deadline) {

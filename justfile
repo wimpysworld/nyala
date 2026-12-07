@@ -129,11 +129,11 @@ fps url="https://wimpys.world" *flags:
 
 # Run a fixed-duration live host-terminal benchmark with no PTY proxy and save
 # JSON and Markdown reports to testdata/benchmarks/. On Linux, backend=all runs
-# the full 24-run suite (kitty uncapped on kitty+ghostty, block uncapped on
+# the 24-run suite (kitty uncapped on kitty+ghostty, block uncapped on
 # kitty+ghostty+alacritty, sixel capped on alacritty) across 1280x720, 1920x1200,
-# 2560x1440, and 3440x1440 using Wayland app_ids (nyala.bench.rWxH) so MangoWM
-# window rules can float and size them cleanly. On macOS, backend=all runs the
-# active terminal's graphics backend plus block uncapped in the current window.
+# 2560x1440, and 3440x1440 using Wayland app_ids (nyala.bench.rWxH). On macOS,
+# backend=all launches and sizes iTerm2 and Ghostty across 1280x720 and 1920x1200
+# (iterm2 uncapped on iTerm2, kitty uncapped on Ghostty, block uncapped on both).
 [positional-arguments]
 bench-live workload="aquarium" *flags: build
     #!/usr/bin/env bash
@@ -161,7 +161,7 @@ bench-live workload="aquarium" *flags: build
     out_dir="testdata/benchmarks"
     label=""
     terminals="auto"
-    resolutions="1280x720,1920x1200,2560x1440,3440x1440"
+    resolutions="auto"
     cell_override="{{ cell }}"
     nyala_flags=()
     for arg in "${args[@]}"; do

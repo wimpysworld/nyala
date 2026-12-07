@@ -67,9 +67,17 @@ func TestResolveTerminalMatrix(t *testing.T) {
 	if strings.Join(gotSixel, ",") != "alacritty" {
 		t.Fatalf("linux sixel matrix = %v, want [alacritty]", gotSixel)
 	}
-	gotDarwin := resolveTerminalMatrix("auto", "kitty", "darwin")
-	if strings.Join(gotDarwin, ",") != "current" {
-		t.Fatalf("darwin auto matrix = %v, want [current]", gotDarwin)
+	gotDarwinKitty := resolveTerminalMatrix("auto", "kitty", "darwin")
+	if strings.Join(gotDarwinKitty, ",") != "ghostty" {
+		t.Fatalf("darwin kitty matrix = %v, want [ghostty]", gotDarwinKitty)
+	}
+	gotDarwinITerm := resolveTerminalMatrix("auto", "iterm2", "darwin")
+	if strings.Join(gotDarwinITerm, ",") != "iterm2" {
+		t.Fatalf("darwin iterm2 matrix = %v, want [iterm2]", gotDarwinITerm)
+	}
+	gotDarwinBlock := resolveTerminalMatrix("auto", "block", "darwin")
+	if strings.Join(gotDarwinBlock, ",") != "iterm2,ghostty" {
+		t.Fatalf("darwin block matrix = %v, want [iterm2 ghostty]", gotDarwinBlock)
 	}
 }
 
@@ -108,7 +116,7 @@ func TestBuildAllPlan(t *testing.T) {
 		t.Fatalf("linux backend=all plan len = %d, want 24", len(linuxPlan))
 	}
 	for _, run := range linuxPlan {
-		uncapped := hasFlag(run.ExtraFlags, "--disable-frame-rate-limit")
+		uncapped := isUncapped(run.ExtraFlags)
 		if run.Backend == "sixel" && uncapped {
 			t.Fatalf("sixel run must keep default 60 fps cap, got flags %v", run.ExtraFlags)
 		}
@@ -117,12 +125,25 @@ func TestBuildAllPlan(t *testing.T) {
 		}
 	}
 
-	macITerm := buildAllPlan("darwin", "auto", res, []string{"--backend=all"}, []string{"TERM_PROGRAM=iTerm.app"})
-	if len(macITerm) != 2 || macITerm[0].Backend != "iterm2" || macITerm[1].Backend != "block" || macITerm[0].Terminal != "current" {
-		t.Fatalf("darwin iTerm2 backend=all plan = %+v", macITerm)
+	macRes := []resolution{{1280, 720}, {1920, 1200}}
+	macPlan := buildAllPlan("darwin", "auto", macRes, []string{"--backend=all"}, nil)
+	if len(macPlan) != 8 {
+		t.Fatalf("darwin backend=all plan len = %d, want 8 (iterm2x2 + ghostty-kittyx2 + iterm2/ghostty-blockx4)", len(macPlan))
 	}
-	macGhostty := buildAllPlan("darwin", "auto", res, []string{"--backend=all"}, []string{"TERM_PROGRAM=ghostty"})
-	if len(macGhostty) != 2 || macGhostty[0].Backend != "kitty" || macGhostty[1].Backend != "block" {
-		t.Fatalf("darwin Ghostty backend=all plan = %+v", macGhostty)
+	for _, run := range macPlan {
+		if run.Terminal != "iterm2" && run.Terminal != "ghostty" {
+			t.Fatalf("unexpected darwin terminal %q in %+v", run.Terminal, run)
+		}
+		if !isUncapped(run.ExtraFlags) {
+			t.Fatalf("darwin %s run must be uncapped, got %v", run.Backend, run.ExtraFlags)
+		}
+	}
+	itermScript := buildITerm2AppleScript(resolution{1920, 1200}, "cd '/tmp' && exec /bin/bench-live")
+	if !strings.Contains(itermScript, `tell application "iTerm2"`) || !strings.Contains(itermScript, "{0, 25, 1920, 1253}") {
+		t.Fatalf("unexpected iTerm2 AppleScript:\n%s", itermScript)
+	}
+	ghosttyScript := buildGhosttyResizeAppleScript("nyala.bench.r1920x1200", resolution{1920, 1200})
+	if !strings.Contains(ghosttyScript, `tell process "Ghostty"`) || !strings.Contains(ghosttyScript, "{1920, 1200}") {
+		t.Fatalf("unexpected Ghostty resize AppleScript:\n%s", ghosttyScript)
 	}
 }
