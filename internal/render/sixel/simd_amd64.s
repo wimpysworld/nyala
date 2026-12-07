@@ -91,13 +91,13 @@ loop:
 	VPMAXSD Y7, Y1, Y1
 	VPMINSD Y8, Y1, Y1
 	VPSLLD  $5, Y1, Y1
-	VPORD   Y1, Y0, Y0
+	VPOR    Y1, Y0, Y0
 
 	VPADDD  Y4, Y5, Y1
 	VPSRAD  $19, Y1, Y1
 	VPMAXSD Y7, Y1, Y1
 	VPMINSD Y8, Y1, Y1
-	VPORD   Y1, Y0, Y0
+	VPOR    Y1, Y0, Y0
 
 	// Row 1: 8 luma pixels -> 8 RGB555 keys in Y6.
 	VPMOVZXBD (R9), Y5
@@ -114,13 +114,13 @@ loop:
 	VPMAXSD Y7, Y1, Y1
 	VPMINSD Y8, Y1, Y1
 	VPSLLD  $5, Y1, Y1
-	VPORD   Y1, Y6, Y6
+	VPOR    Y1, Y6, Y6
 
 	VPADDD  Y4, Y5, Y1
 	VPSRAD  $19, Y1, Y1
 	VPMAXSD Y7, Y1, Y1
 	VPMINSD Y8, Y1, Y1
-	VPORD   Y1, Y6, Y6
+	VPOR    Y1, Y6, Y6
 
 	// Lookup 8 pixels for row 0.
 	VMOVQ         X0, AX
