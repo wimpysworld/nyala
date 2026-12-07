@@ -13,11 +13,13 @@ import (
 // sampleRow420 kernels and the pure-Go scalar fallback across step 4/5/8 and
 // non-uniform steps, edge cell widths (1..33, 64, 384, 688), odd and unaligned
 // widths, non-zero sub-rectangles (even and odd origins), with and without a
-// sample RGBA output plane, and across boundary Y/Cb/Cr values (0, 128, 255).
+// sample RGBA output plane, and across boundary Y/Cb/Cr values.
 func TestSampleRow420SIMDMatchesScalar(t *testing.T) {
 	if !useBlockSIMD {
 		t.Skip("SIMD path inactive on this CPU/target")
 	}
+	origSIMD := useBlockSIMD
+	t.Cleanup(func() { useBlockSIMD = origSIMD })
 
 	runCompare := func(t *testing.T, src *image.YCbCr, dstW, dstH int, withSample bool) {
 		t.Helper()
@@ -101,7 +103,7 @@ func TestSampleRow420SIMDMatchesScalar(t *testing.T) {
 		})
 	}
 
-	// 3. Exhaustive boundary Y/Cb/Cr triples across (0, 128, 255) for step 4, 5, 8.
+	// 3. Boundary Y/Cb/Cr sample values (0, 1, 127, 128, 129, 254, 255) for step 4, 5, 8.
 	vals := []uint8{0, 1, 127, 128, 129, 254, 255}
 	for _, step := range []int{4, 5, 8} {
 		t.Run(fmt.Sprintf("boundary_step%d", step), func(t *testing.T) {
