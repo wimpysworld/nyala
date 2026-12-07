@@ -12,19 +12,22 @@ Block shows the glyph mode that Nyala auto-selects, and `--blocks` overrides it.
 | Contour | Sextant | Yes | No | Yes | Kitty graphics need Contour 0.7 or newer. |
 | Foot | Sextant | Yes | No | No | |
 | Ghostty | Sextant | No | No | Yes | No Sixel support. |
-| iTerm2 | Quadrant | No | Probe or allow-listed (unverified) | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. |
+| iTerm2 | Quadrant | No | Yes | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. See the iTerm2 3.6.x note below. |
 | Kitty | Sextant | No | No | Yes | Native protocol. Shared-memory fast path where available, direct PNG fallback. |
 | mlterm | Quadrant | Yes | No | No | High-cardinality Block colours can be sparse in the compact-truecolour build; use `--color=256`. |
 | Rio | Sextant | No | No | Yes | See the Rio 0.4.x note below. |
 | Warp | Quadrant | No | Allow-listed (unverified) | No | Direct-terminal `TERM_PROGRAM=WarpTerminal` allow-list. |
 | WezTerm | Sextant | Yes | Allow-listed (unverified) | Yes | Direct-terminal `TERM_PROGRAM=WezTerm` allow-list for iTerm2. Kitty takes precedence over iTerm2 and Sixel in `auto` mode. Sixel is documented as preliminary. |
 
-Direct-terminal iTerm2 (`OSC 1337 File=`) is enabled when the terminal answers `OSC 1337 ReportCellSize` during the full handshake or matches the direct-terminal environment allow-list (`TERM_PROGRAM` in `iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`, or `vscode`, `LC_TERMINAL` containing `iTerm2`, or non-empty `KONSOLE_VERSION`). None of those terminals has a recorded live iTerm2 run yet. The table above omits Konsole, VS Code, and mintty, and marks the listed iTerm2 cells as unverified. `just iterm2-interop` and `just cdp-interop` currently gate protocol framing and decoding offline.
+Direct-terminal iTerm2 (`OSC 1337 File=`) is enabled when the terminal answers `OSC 1337 ReportCellSize` during the full handshake or matches the direct-terminal environment allow-list (`TERM_PROGRAM` in `iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`, or `vscode`, `LC_TERMINAL` containing `iTerm2`, or non-empty `KONSOLE_VERSION`). iTerm2 3.6.10 has a recorded live run below. Warp and WezTerm remain marked as unverified, and the table above omits Konsole, VS Code, and mintty. `just iterm2-interop` and `just cdp-interop` gate protocol framing and decoding offline.
 
 Sixel frame rates vary widely across terminals because the emulator parser sets the rate rather than Nyala. In an earlier 2560x1600 run before direct Sixel motion adaptation, Nyala's own cost held constant (decode 13.0 to 13.7 ms, encode 28.3 to 30.3 ms) while delivered frames ranged 13x: mlterm 22.9 fps, Alacritty 17.5, foot 8.1, Contour 4.0, WezTerm 1.8. See [Benchmarks and Comparison](Benchmarks-and-Comparison) and [Evolution](Evolution) for the full measurement record.
 
 > [!NOTE]
 > **Rio 0.4.x.** Rio advertises Sixel but does not render it, so Nyala excludes Sixel from auto backend selection. Rio's style table caps truecolour, so auto colour uses the xterm-256 palette. `--color=256` and `--color=grey` remain available. `--color=truecolor` is rejected. Kitty graphics work, with the live fps badge omitted.
+
+> [!NOTE]
+> **iTerm2 3.6.x.** Nyala omits DEC 2026 synchronised updates on `BackendITerm2` when running in iTerm2 so `temporaryDoubleBuffer` does not hold an overwritten grid for Metal. Normal browsing renders cleanly over `OSC 1337 File=` JPEG q90. Rapid 60 fps full-viewport animation triggers upstream iTerm2 3.6.x brown placeholder flashes (`[NSColor brownColor]` in `iTermImageRenderer.m`) when `releaseOverwrittenImagesIn:` frees an overwritten `iTermImageMark` while Metal still has frames in flight. Nyala leaves `BackendITerm2` unthrottled rather than adding an artificial frame-rate cap.
 
 ## Multiplexers
 
@@ -91,8 +94,7 @@ The direct-terminal `OSC 1337 File=` backend uses the `OSC 1337 ReportCellSize` 
 
 | Terminal | Version | Font path | Multiplexer | Mode | Result |
 | --- | --- | --- | --- | --- | --- |
-
-The table is empty because no live terminal run is recorded yet. The table records evidence for a backend that ships, not a gate on it.
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) renders cleanly. WebGL Aquarium runs at 59.6 fps (`1250x700`) and 27.8 fps (`1890x1180`) with upstream iTerm2 3.6.x brown placeholder flashes on rapid full-viewport overwrites. Owner-tested 2026-12-07 |
 
 ### Kitty graphics passthrough in tmux
 
