@@ -4,7 +4,7 @@ Nyala detects terminal capabilities at startup and selects the highest-fidelity 
 
 ## Terminals
 
-Block shows the glyph mode that Nyala auto-selects, and `--blocks` overrides it. Yes under Sixel, iTerm2, or Kitty means the protocol has a recorded working run in that terminal. Allow-listed (unverified) and Probe or allow-listed (unverified) mean Nyala enables the protocol by probe or allow-list with no recorded live run yet. No can also mean that Nyala disables a protocol to avoid a terminal-side limit. Terminals disagree on the cell-pixel units they report, but Nyala normalises layout density, so every terminal lays out the same page at the same text size.
+Block shows the glyph mode that Nyala auto-selects, and `--blocks` overrides it. Yes under Sixel, iTerm2, or Kitty means the protocol works in that terminal, with any build or version requirement noted. Allow-listed (unverified) and Probe or allow-listed (unverified) mean Nyala enables the protocol by probe or allow-list with no recorded live run yet. No can also mean that Nyala disables a protocol to avoid a terminal-side limit. Terminals disagree on the cell-pixel units they report, but Nyala normalises layout density, so every terminal lays out the same page at the same text size.
 
 | Terminal | Block | Sixel | iTerm2 | Kitty | Notes |
 | --- | --- | --- | --- | --- | --- |
