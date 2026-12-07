@@ -51,7 +51,7 @@ func tmuxKittyGridFits(cols, rows int) bool {
 	return cols > 0 && cols <= limit && rows > 0 && rows <= limit
 }
 
-func (s *State) encodeTmuxKittyPNG(data string, w io.Writer) error {
+func (s *State) encodeTmuxKittyPNG(data string, validated bool, w io.Writer) error {
 	cols, rows := s.Cols, engineRows(s.Rows)
 	if cols <= 0 || rows <= 0 {
 		return nil
@@ -68,7 +68,13 @@ func (s *State) encodeTmuxKittyPNG(data string, w io.Writer) error {
 	if s.kittyID == next {
 		next = p.ids[1]
 	}
-	if err := s.kittyEnc.EncodeTmuxPNGID(data, next, cols, rows, w); err != nil {
+	var err error
+	if validated {
+		err = s.kittyEnc.EncodeValidatedTmuxPNGID(data, next, cols, rows, w)
+	} else {
+		err = s.kittyEnc.EncodeTmuxPNGID(data, next, cols, rows, w)
+	}
+	if err != nil {
 		return err
 	}
 	p.cells = appendTmuxKittyCells(p.cells[:0], next, cols, rows)

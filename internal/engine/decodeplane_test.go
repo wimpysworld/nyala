@@ -72,6 +72,9 @@ func TestKittyShmDecodeOffKeepsDirectPath(t *testing.T) {
 	if got.EncodedPNG != payload {
 		t.Fatal("direct Kitty payload changed with the shm mode off")
 	}
+	if !got.DirectValidated {
+		t.Fatal("direct Kitty PNG frame did not mark DirectValidated")
+	}
 	if got.Img != nil || got.Release != nil {
 		t.Fatal("direct Kitty frame gained a plane or a Release hook")
 	}
@@ -395,6 +398,9 @@ func TestITerm2DirectPassthroughAndDrops(t *testing.T) {
 		got := recvFrame(t, frames)
 		if got.EncodedPNG != jpegData {
 			t.Fatal("iTerm2 direct JPEG payload differs from input")
+		}
+		if got.DirectValidated {
+			t.Fatal("iTerm2 direct JPEG frame unexpectedly marked DirectValidated (PNG-only)")
 		}
 		if got.Img != nil || got.Release != nil {
 			t.Fatalf("iTerm2 direct JPEG frame decoded pixels (%T) or attached Release", got.Img)

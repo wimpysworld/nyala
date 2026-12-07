@@ -36,6 +36,18 @@ func createSHMObject(size int) (*SHMObject, error) {
 	return nil, errors.New("kitty: no free shm object name after 100 attempts")
 }
 
+func writeSHMObject(data []byte) (string, error) {
+	obj, err := createSHMObject(len(data))
+	if err != nil {
+		return "", err
+	}
+	copy(obj.Data(), data)
+	if err := obj.Close(); err != nil {
+		return "", errors.Join(err, unlinkSHM(obj.Name()))
+	}
+	return obj.Name(), nil
+}
+
 func unlinkSHM(name string) error {
 	if err := posixshm.Unlink(name); err != nil {
 		return fmt.Errorf("kitty: unlink shm object %s: %w", name, err)

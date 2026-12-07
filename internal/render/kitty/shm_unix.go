@@ -88,6 +88,24 @@ func (w *SHMWriter) Create(id, size int) (*SHMObject, error) {
 	return obj, nil
 }
 
+// Write creates a new shared-memory object holding data for the given
+// double-buffer image id, unlinks any unconsumed predecessor tracked under id,
+// and returns the new POSIX object name. Data must be non-empty. A write
+// failure leaves nothing behind.
+func (w *SHMWriter) Write(id int, data []byte) (string, error) {
+	name, err := writeSHMObject(data)
+	if err != nil {
+		return "", err
+	}
+	if prev, ok := w.last[id]; ok {
+		if err := unlinkSHM(prev); err != nil {
+			return "", errors.Join(err, unlinkSHM(name))
+		}
+	}
+	w.last[id] = name
+	return name, nil
+}
+
 // Close unlinks every tracked object the terminal never consumed and clears
 // the tracking, so no orphaned shared-memory entries outlive the session.
 // Objects the terminal already unlinked are skipped silently.

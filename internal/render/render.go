@@ -202,6 +202,11 @@ type Frame struct {
 	// unaffected.
 	Release func()
 
+	// DirectValidated reports that the engine already validated EncodedPNG
+	// for direct transmission, so the viewer can frame it without repeating
+	// full base64 and chunk CRC validation.
+	DirectValidated bool
+
 	// AfterFCP reports that this frame arrived after the main frame's first
 	// contentful paint lifecycle event. The viewer uses it as the backend-neutral
 	// FPS warm-up gate, including for text-free pages and direct-payload frames.

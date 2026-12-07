@@ -1759,9 +1759,13 @@ Linux opens the POSIX objects through `/dev/shm`; Darwin binds `shm_open` and
 `shm_unlink` from libSystem through purego, so the binary remains cgo-free.
 Both implementations use a fresh object for each frame. Names have one leading
 slash and no other slash. Creation is exclusive and read-write with mode
-`0600`; each object is sized once, mapped shared and read-write, filled through
-the mapping, unmapped, and closed. Darwin validates its 31-byte name limit
-before the libSystem call and never writes through the descriptor.
+`0600`. On Linux, tightly packed live RGBA frames write straight through the
+`/dev/shm` descriptor and close it, avoiding per-frame `ftruncate`, `mmap`,
+minor page faults, and `munmap` TLB shootdowns; the mapped `Create` path stays
+available for non-packed callers and tests. Darwin validates its 31-byte name
+limit before the libSystem call, sizes and maps each object shared and
+read-write, fills it through the mapping, unmaps, and closes it because Darwin
+forbids writing through a `shm_open` descriptor.
 
 Transport policy is common across the platforms. Seeds allow WezTerm on Linux
 (it supports `t=s` but never acks the probe) and deny WezTerm on macOS (it

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,7 +254,7 @@ type LiveEncoder struct {
 // non-positive pair omits both keys. A malformed or incomplete payload returns
 // ErrInvalidPNGData before writing.
 func (e *LiveEncoder) EncodePNGID(data string, id, cols, rows int, w io.Writer) error {
-	return e.encodePNGID(data, id, 0, 0, false, cols, rows, w)
+	return e.encodePNGID(data, id, 0, 0, false, cols, rows, true, w)
 }
 
 // EncodePNGIDAtZ is EncodePNGID with an explicit Kitty placement z-index. The
@@ -261,56 +262,94 @@ func (e *LiveEncoder) EncodePNGID(data string, id, cols, rows int, w io.Writer) 
 // their protocol-only m control. The viewer uses this live-only variant when a
 // terminal text badge must remain above the page image.
 func (e *LiveEncoder) EncodePNGIDAtZ(data string, id, z, cols, rows int, w io.Writer) error {
-	return e.encodePNGID(data, id, 0, z, true, cols, rows, w)
+	return e.encodePNGID(data, id, 0, z, true, cols, rows, true, w)
 }
 
 // EncodePNGPlacement is EncodePNGID with an explicit placement ID on the
 // first APC chunk. A zero z leaves the terminal's default z-index unchanged.
 func (e *LiveEncoder) EncodePNGPlacement(data string, id, placement, z, cols, rows int, w io.Writer) error {
-	return e.encodePNGID(data, id, placement, z, z != 0, cols, rows, w)
+	return e.encodePNGID(data, id, placement, z, z != 0, cols, rows, true, w)
 }
 
-func (e *LiveEncoder) encodePNGID(data string, id, placement, z int, withZ bool, cols, rows int, w io.Writer) error {
-	control := "f=100,t=d,a=T,q=2,C=1"
+// EncodeValidatedPNG frames a base64 PNG payload that the caller already
+// validated with ValidDirectPNGData. It emits the same APC sequence as
+// EncodePNGID, EncodePNGIDAtZ, or EncodePNGPlacement without repeating base64
+// and chunk CRC validation.
+func (e *LiveEncoder) EncodeValidatedPNG(data string, id, placement, z int, withZ bool, cols, rows int, w io.Writer) error {
+	return e.encodePNGID(data, id, placement, z, withZ, cols, rows, false, w)
+}
+
+func (e *LiveEncoder) encodePNGID(data string, id, placement, z int, withZ bool, cols, rows int, validate bool, w io.Writer) error {
+	var ctrlBuf [96]byte
+	control := append(ctrlBuf[:0], "f=100,t=d,a=T,q=2,C=1"...)
 	if cols > 0 && rows > 0 {
-		control += fmt.Sprintf(",c=%d,r=%d", cols, rows)
+		control = append(control, ",c="...)
+		control = strconv.AppendInt(control, int64(cols), 10)
+		control = append(control, ",r="...)
+		control = strconv.AppendInt(control, int64(rows), 10)
 	}
 	if id > 0 {
-		control += fmt.Sprintf(",i=%d", id)
+		control = append(control, ",i="...)
+		control = strconv.AppendInt(control, int64(id), 10)
 	}
 	if placement > 0 {
-		control += fmt.Sprintf(",p=%d", placement)
+		control = append(control, ",p="...)
+		control = strconv.AppendInt(control, int64(placement), 10)
 	}
 	if withZ {
-		control += fmt.Sprintf(",z=%d", z)
+		control = append(control, ",z="...)
+		control = strconv.AppendInt(control, int64(z), 10)
 	}
-	return e.writePNG(data, control, false, w)
+	return e.writePNG(data, control, false, validate, w)
 }
 
 // EncodeTmuxPNGID sends a virtual placement for the given image and cell grid.
 // Each Kitty APC has its own tmux passthrough envelope. The caller displays the
 // image with Unicode placeholder cells outside those envelopes.
 func (e *LiveEncoder) EncodeTmuxPNGID(data string, id, cols, rows int, w io.Writer) error {
-	control := fmt.Sprintf("f=100,t=d,a=T,q=2,U=1,c=%d,r=%d,i=%d", cols, rows, id)
-	return e.writePNG(data, control, true, w)
+	return e.encodeTmuxPNGID(data, id, cols, rows, true, w)
 }
 
-func (e *LiveEncoder) writePNG(data, control string, tmux bool, w io.Writer) error {
-	if !ValidDirectPNGData(data) {
+// EncodeValidatedTmuxPNGID is EncodeTmuxPNGID for a base64 PNG payload that the
+// caller already validated with ValidDirectPNGData.
+func (e *LiveEncoder) EncodeValidatedTmuxPNGID(data string, id, cols, rows int, w io.Writer) error {
+	return e.encodeTmuxPNGID(data, id, cols, rows, false, w)
+}
+
+func (e *LiveEncoder) encodeTmuxPNGID(data string, id, cols, rows int, validate bool, w io.Writer) error {
+	var ctrlBuf [96]byte
+	control := append(ctrlBuf[:0], "f=100,t=d,a=T,q=2,U=1,c="...)
+	control = strconv.AppendInt(control, int64(cols), 10)
+	control = append(control, ",r="...)
+	control = strconv.AppendInt(control, int64(rows), 10)
+	control = append(control, ",i="...)
+	control = strconv.AppendInt(control, int64(id), 10)
+	return e.writePNG(data, control, true, validate, w)
+}
+
+func (e *LiveEncoder) writePNG(data string, control []byte, tmux, validate bool, w io.Writer) error {
+	if validate && !ValidDirectPNGData(data) {
 		return ErrInvalidPNGData
 	}
 
-	e.frame = e.frame[:0]
+	chunks := max(1, (len(data)+kitty.MaxChunkSize-1)/kitty.MaxChunkSize)
+	perChunk := len(apcIntro) + len(chunkMore) + 1 + len(st)
+	if tmux {
+		perChunk += len(tmuxDCSIntro) + 2 + len(st)
+	}
+	need := len(data) + len(control) + 4 + chunks*perChunk
+	e.frame = slices.Grow(e.frame[:0], need)
 	if len(data) <= kitty.MaxChunkSize {
 		e.frame = appendPNGChunk(e.frame, control, data, tmux)
 	} else {
-		first := control + "," + chunkMore
+		control = append(control, ',', 'm', '=', '1')
+		e.frame = appendPNGChunk(e.frame, control, data[:kitty.MaxChunkSize], tmux)
+		data = data[kitty.MaxChunkSize:]
 		for len(data) > kitty.MaxChunkSize {
-			e.frame = appendPNGChunk(e.frame, first, data[:kitty.MaxChunkSize], tmux)
+			e.frame = appendPNGChunkStr(e.frame, chunkMore, data[:kitty.MaxChunkSize], tmux)
 			data = data[kitty.MaxChunkSize:]
-			first = chunkMore
 		}
-		e.frame = appendPNGChunk(e.frame, chunkLast, data, tmux)
+		e.frame = appendPNGChunkStr(e.frame, chunkLast, data, tmux)
 	}
 	if _, err := w.Write(e.frame); err != nil {
 		return fmt.Errorf("kitty: write APC payload: %w", err)
@@ -367,7 +406,9 @@ func (e *LiveEncoder) encodeSHMID(name string, width, height, id, z int, withZ b
 	// end of the reused frame buffer; the zero-copy string view mirrors
 	// ValidDirectPNGData, so the steady state allocates nothing per frame.
 	off := len(e.frame)
-	e.frame = append(e.frame, make([]byte, emmb64.StdEncoding.EncodedLen(len(name)))...)
+	encLen := emmb64.StdEncoding.EncodedLen(len(name))
+	e.frame = slices.Grow(e.frame, encLen+len(st))
+	e.frame = e.frame[:off+encLen]
 	emmb64.StdEncoding.Encode(e.frame[off:], unsafe.Slice(unsafe.StringData(name), len(name)))
 	e.frame = append(e.frame, st...)
 	if _, err := w.Write(e.frame); err != nil {
@@ -386,7 +427,24 @@ func WrapTmuxAPC(command string) string {
 // appendPNGChunk copies the base64 string straight into the reused APC buffer.
 // The control keys and base64 cannot contain ESC, so only the APC introducer
 // and terminator need doubling when wrapped for tmux.
-func appendPNGChunk(dst []byte, control, chunk string, tmux bool) []byte {
+func appendPNGChunk(dst, control []byte, chunk string, tmux bool) []byte {
+	if tmux {
+		dst = append(dst, tmuxDCSIntro...)
+		dst = append(dst, '\x1b')
+	}
+	dst = append(dst, apcIntro...)
+	dst = append(dst, control...)
+	dst = append(dst, ';')
+	dst = append(dst, chunk...)
+	if tmux {
+		dst = append(dst, '\x1b')
+		dst = append(dst, st...)
+	}
+	dst = append(dst, st...)
+	return dst
+}
+
+func appendPNGChunkStr(dst []byte, control, chunk string, tmux bool) []byte {
 	if tmux {
 		dst = append(dst, tmuxDCSIntro...)
 		dst = append(dst, '\x1b')

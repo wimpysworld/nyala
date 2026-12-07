@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	emmb64 "github.com/emmansun/base64"
@@ -96,6 +97,11 @@ func (*Renderer) Render(f render.Frame, w io.Writer) error {
 	return writeChunks(w, payload, opts.Options())
 }
 
+const (
+	deleteImage1 = "\x1b_Gq=2,i=1,d=I,a=d\x1b\\"
+	deleteImage2 = "\x1b_Gq=2,i=2,d=I,a=d\x1b\\"
+)
+
 // DeleteImage returns the Kitty escape that deletes the image with the given id
 // and frees its data (a=d,d=I,i=<id>). The capital d=I frees the stored image
 // bytes, not just its on-screen placements. A double-buffered caller emits it
@@ -103,6 +109,19 @@ func (*Renderer) Render(f render.Frame, w io.Writer) error {
 // screen and its memory frees without a blank frame in between. The q=2 key
 // suppresses the terminal's OK and error replies.
 func DeleteImage(id int) string {
+	switch id {
+	case 1:
+		return deleteImage1
+	case 2:
+		return deleteImage2
+	}
+	if id > 0 {
+		var buf [32]byte
+		b := append(buf[:0], "\x1b_Gq=2,i="...)
+		b = strconv.AppendInt(b, int64(id), 10)
+		b = append(b, ",d=I,a=d\x1b\\"...)
+		return string(b)
+	}
 	opts := kitty.Options{
 		Action:          kitty.Delete,
 		Delete:          kitty.DeleteID,

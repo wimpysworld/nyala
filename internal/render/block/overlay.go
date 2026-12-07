@@ -76,7 +76,16 @@ func (g *Grid) orderedRuns(f render.Frame) []render.GlyphRun {
 	return g.runOrder
 }
 
-func applyOverlayFrom(g *Grid, f render.Frame, scheme Scheme, src pixelSource) {
+func isPrintableASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func applyOverlayFrom[S pixelSource](g *Grid, f render.Frame, scheme Scheme, src S) {
 	g.resetBoundaryClaims()
 	for _, run := range g.orderedRuns(f) {
 		row := run.Row
@@ -89,6 +98,30 @@ func applyOverlayFrom(g *Grid, f render.Frame, scheme Scheme, src pixelSource) {
 		link := SanitiseHyperlink(run.LinkID, run.Href)
 		col := run.Col
 		off := 0 // display-cell offset of col within the run
+		if isPrintableASCII(run.Text) {
+			for i := range len(run.Text) {
+				if col < 0 {
+					col++
+					off++
+					continue
+				}
+				if col >= g.Cols {
+					break
+				}
+				cell := g.At(col, row)
+				if claimed(cell) {
+					col++
+					off++
+					continue
+				}
+				bg := cellBGAverageFrom(src, col, row, scheme, run, off, cellCSSW)
+				*cell = Cell{Glyph: cell.Glyph, FG: run.FG, BG: bg, Text: run.Text[i : i+1], Link: link}
+				col++
+				off++
+			}
+			recomposeBoundaryCellsFrom(g, src, run, scheme, cellCSSW)
+			continue
+		}
 		gr := uniseg.NewGraphemes(run.Text)
 		for gr.Next() {
 			cluster := gr.Str()
@@ -161,7 +194,7 @@ func applyOverlayFrom(g *Grid, f render.Frame, scheme Scheme, src pixelSource) {
 // because claimed() also gates the glyph write: claiming the cell there would
 // suppress legitimate text from a run behind. Only a run that repaints claims;
 // one whose mask is empty covers nothing and leaves the cell to the next run.
-func recomposeBoundaryCellsFrom(g *Grid, src pixelSource, run render.GlyphRun, scheme Scheme, cellCSSW float64) {
+func recomposeBoundaryCellsFrom[S pixelSource](g *Grid, src S, run render.GlyphRun, scheme Scheme, cellCSSW float64) {
 	if cellCSSW <= 0 {
 		return
 	}
@@ -221,7 +254,7 @@ func claimed(c *Cell) bool {
 // the whole-cell mean, byte for byte with the geometry-free path.
 //
 // Out-of-bounds reads return opaque black via pixel, matching the bitmap path.
-func cellBGAverageFrom(src pixelSource, col, row int, scheme Scheme, run render.GlyphRun, off int, cellCSSW float64) color.RGBA {
+func cellBGAverageFrom[S pixelSource](src S, col, row int, scheme Scheme, run render.GlyphRun, off int, cellCSSW float64) color.RGBA {
 	pxW, pxH := cellPxW, cellPxH
 	if scheme == SchemeSextant {
 		pxW, pxH = sextCellPxW, sextCellPxH
@@ -238,7 +271,7 @@ func cellBGAverageFrom(src pixelSource, col, row int, scheme Scheme, run render.
 // falls back to the whole-cell mean, so a fully-covered cell keeps a sensible
 // background rather than black and reproduces the geometry-free identity byte
 // for byte.
-func averageUncoveredFrom(src pixelSource, x0, y0, pxW, pxH int, covered uint) color.RGBA {
+func averageUncoveredFrom[S pixelSource](src S, x0, y0, pxW, pxH int, covered uint) color.RGBA {
 	var rs, gs, bs, n int
 	for dx := range pxW {
 		if covered&(1<<uint(dx)) != 0 {
@@ -290,7 +323,7 @@ func coveredColumnsAt(run render.GlyphRun, gridCol int, cellCSSW float64, pxW in
 // wholeCellAverageFrom averages every source pixel of the cell block at (x0, y0)
 // into one RGBA colour, in RGBA channel order. It is the geometry-free identity:
 // the fully-covered and no-geometry fallbacks reproduce it byte for byte.
-func wholeCellAverageFrom(src pixelSource, x0, y0, pxW, pxH int) color.RGBA {
+func wholeCellAverageFrom[S pixelSource](src S, x0, y0, pxW, pxH int) color.RGBA {
 	var rs, gs, bs int
 	for dy := range pxH {
 		for dx := range pxW {

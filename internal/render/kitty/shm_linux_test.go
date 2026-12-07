@@ -70,6 +70,21 @@ func TestSHMWriterRoundTrip(t *testing.T) {
 	if !bytes.Equal(got, payload) {
 		t.Errorf("mapped object contents = %q, want %q", got, payload)
 	}
+
+	writtenName, err := w.Write(2, payload)
+	if err != nil {
+		t.Fatalf("Write() = %v", err)
+	}
+	if !strings.HasPrefix(writtenName, "/") {
+		t.Errorf("Write() name %q missing leading slash", writtenName)
+	}
+	gotWritten, err := os.ReadFile(shmPath(writtenName))
+	if err != nil {
+		t.Fatalf("read written shm object: %v", err)
+	}
+	if !bytes.Equal(gotWritten, payload) {
+		t.Errorf("written object contents = %q, want %q", gotWritten, payload)
+	}
 }
 
 // TestSHMWriterNoLeaks checks that no /dev/shm entries survive the writer in
@@ -169,6 +184,9 @@ func TestSHMWriterRejectsEmptyPayload(t *testing.T) {
 	defer w.Close()
 	if _, err := w.Create(1, 0); err == nil {
 		t.Fatal("Create(1, 0) succeeded, want error")
+	}
+	if _, err := w.Write(1, nil); err == nil {
+		t.Fatal("Write(1, nil) succeeded, want error")
 	}
 	if entries := listSHMEntries(t); len(entries) != 0 {
 		t.Errorf("entries created for rejected payload: %v", entries)

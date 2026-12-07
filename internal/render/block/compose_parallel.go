@@ -43,6 +43,8 @@ type ParallelCompose struct {
 	g           *Grid                // current frame's destination grid; the band writes it
 	f           render.Frame         // current frame; the band reads its image
 	ycbcr       ycbcrSampler         // native source and sample-grid mapping for direct Block composition
+	sampleRGBA  image.RGBA           // reused sub-cell RGB cache filled during parallel YCbCr compose when overlay runs are present
+	sampleDst   *image.RGBA          // non-nil when composeYCbCrRows should populate sampleRGBA for applyOverlayFrom
 	directYCbCr bool                 // selects ycbcr instead of f for the band body
 	band        func(row0, row1 int) // persistent closure over br/g/f; built once
 }
@@ -54,7 +56,7 @@ func NewParallelCompose() *ParallelCompose {
 	pc := &ParallelCompose{}
 	pc.band = func(row0, row1 int) {
 		if pc.directYCbCr {
-			pc.br.composeYCbCrRows(pc.g, &pc.ycbcr, row0, row1)
+			pc.br.composeYCbCrRows(pc.g, &pc.ycbcr, pc.sampleDst, row0, row1)
 			return
 		}
 		pc.br.composeBand(pc.g, pc.f, row0, row1)
@@ -98,12 +100,27 @@ func (pc *ParallelCompose) ComposeYCbCrInto(br *Renderer, dst *Grid, f render.Fr
 	pc.f = f
 	width, height := br.ycbcrSampleSize()
 	pc.ycbcr.prepare(src, width, height)
+	pc.sampleDst = nil
+	if len(f.Text) > 0 && width > 0 && height > 0 {
+		need := width * height * 4
+		if cap(pc.sampleRGBA.Pix) < need {
+			pc.sampleRGBA.Pix = make([]byte, need)
+		}
+		pc.sampleRGBA.Pix = pc.sampleRGBA.Pix[:need]
+		pc.sampleRGBA.Stride = width * 4
+		pc.sampleRGBA.Rect = image.Rect(0, 0, width, height)
+		pc.sampleDst = &pc.sampleRGBA
+	}
 	pc.directYCbCr = true
 	if pool == nil {
 		pc.band(0, dst.Rows)
 	} else {
 		pool.Run(dst.Rows, composeBandMinRows, pc.band)
 	}
-	applyOverlayFrom(dst, f, br.Scheme, &pc.ycbcr)
+	if pc.sampleDst != nil {
+		applyOverlayFrom(dst, f, br.Scheme, rgbaPixelSource{img: pc.sampleDst})
+	} else {
+		applyOverlayFrom(dst, f, br.Scheme, &pc.ycbcr)
+	}
 	return dst
 }
