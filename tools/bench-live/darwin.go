@@ -246,6 +246,7 @@ func buildGhosttyResizeAppleScript(res resolution) string {
 		end if
 		delay 0.05
 	end repeat
+	return "not-found"
 end tell
 `, darwinMenuBarHeight, res.W, res.H+darwinTitleBarHeight)
 }
@@ -310,9 +311,10 @@ func launchDarwinGhostty(ctx context.Context, osascript, appPath string, res res
 	//nolint:gosec // osascript is resolved via exec.LookPath
 	resizeOut, resizeErr := exec.CommandContext(rctx, osascript, "-e", buildGhosttyResizeAppleScript(res)).CombinedOutput()
 	cancel()
-	if resizeErr != nil {
+	resizeResult := strings.TrimSpace(string(resizeOut))
+	if resizeErr != nil || resizeResult != "ok" {
 		fmt.Fprintf(os.Stderr, "  WARNING: Ghostty resize via System Events failed (grant Accessibility permission to your terminal): %s\n",
-			strings.TrimSpace(string(resizeOut)))
+			resizeResult)
 	}
 
 	err = waitForDarwinDone(ctx, donePath)

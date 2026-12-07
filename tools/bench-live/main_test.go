@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseFPSLine(t *testing.T) {
@@ -147,7 +153,7 @@ func TestBuildAllPlan(t *testing.T) {
 		t.Fatalf("unexpected Ghostty launch AppleScript:\n%s", ghosttyLaunch)
 	}
 	ghosttyResize := buildGhosttyResizeAppleScript(resolution{1920, 1200})
-	if !strings.Contains(ghosttyResize, `tell process "Ghostty"`) || !strings.Contains(ghosttyResize, "{1920, 1228}") {
+	if !strings.Contains(ghosttyResize, `tell process "Ghostty"`) || !strings.Contains(ghosttyResize, "{1920, 1228}") || !strings.Contains(ghosttyResize, `return "not-found"`) {
 		t.Fatalf("unexpected Ghostty resize AppleScript:\n%s", ghosttyResize)
 	}
 	launchSH := buildLaunchScriptContent("/tmp/work", []string{"/bin/bench-live", "-child"})
@@ -212,5 +218,40 @@ func TestComputeMangoPlacement(t *testing.T) {
 	)
 	if tx != 0 || ty != 0 || needFloat || !needOverlay || !needResize {
 		t.Fatalf("3440x1440 clamped got (%d,%d float=%t overlay=%t resize=%t)", tx, ty, needFloat, needOverlay, needResize)
+	}
+}
+
+func TestRunNyalaTimedWarmupTimeout(t *testing.T) {
+	if os.Getenv("BENCH_LIVE_WARMUP_HELPER") == "1" {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt)
+		defer signal.Stop(sig)
+		select {
+		case <-sig:
+			os.Exit(0)
+		case <-time.After(5 * time.Second):
+			os.Exit(2)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("runNyalaTimed requires Unix")
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() = %v", err)
+	}
+	t.Setenv("BENCH_LIVE_WARMUP_HELPER", "1")
+	logPath := filepath.Join(t.TempDir(), "raw.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) = %v", logPath, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	err = runNyalaTimed(ctx, ttyPair{}, exe, []string{"-test.run=^TestRunNyalaTimedWarmupTimeout$"}, logPath, 50*time.Millisecond, 200*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "timed out after 50ms waiting for first frame") {
+		t.Fatalf("runNyalaTimed() error = %v, want warmup timeout error", err)
 	}
 }
