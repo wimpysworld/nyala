@@ -307,3 +307,23 @@ func TestCheckExpectedGeometryForOS(t *testing.T) {
 		t.Fatalf("darwin mismatch warning = %q, want macOS hint without MangoWM/mmsg", gotDarwin)
 	}
 }
+
+func TestRunNyalaTimedIncludesStderrOnFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runNyalaTimed requires Unix")
+	}
+
+	logPath := filepath.Join(t.TempDir(), "raw.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) = %v", logPath, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	args := []string{"-c", `echo "fatal boom from nyala" >&2; exit 1`}
+	err := runNyalaTimed(ctx, ttyPair{}, "/bin/sh", args, logPath, 2*time.Second, 200*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "fatal boom from nyala") {
+		t.Fatalf("runNyalaTimed() error = %v, want stderr message preserved", err)
+	}
+}
