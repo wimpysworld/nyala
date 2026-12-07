@@ -78,9 +78,10 @@ func TestMapPalettedYCbCrEdgeGeometries(t *testing.T) {
 		image.Rect(0, 0, 17, 13),
 		image.Rect(2, 3, 67, 36),
 		image.Rect(3, 5, 34, 20),
+		image.Rect(-4, -2, 13, 9),
 	}
 	for _, r := range rects {
-		storage := image.NewYCbCr(image.Rect(0, 0, r.Max.X+4, r.Max.Y+4), image.YCbCrSubsampleRatio420)
+		storage := image.NewYCbCr(image.Rect(min(0, r.Min.X), min(0, r.Min.Y), r.Max.X+4, r.Max.Y+4), image.YCbCrSubsampleRatio420)
 		for i := range storage.Y {
 			storage.Y[i] = uint8((i*29 + 7) & 0xff) //nolint:gosec // Test pattern.
 		}
