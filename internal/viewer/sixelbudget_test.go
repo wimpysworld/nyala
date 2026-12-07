@@ -1381,3 +1381,281 @@ func TestStreamLoopTmuxSixelIdleSettles(t *testing.T) {
 		t.Fatal("settle stayed armed after the one-shot emit")
 	}
 }
+
+// directSixelState builds a direct-terminal Sixel viewer state with 30 fps
+// write-pressure adaptation armed and no tmux byte limits.
+func directSixelState(cols, rows int) State {
+	st := NewState(cols, rows)
+	st.SetEnabled([]Backend{BackendSixel, BackendBlock})
+	st.Backend = BackendSixel
+	st.sixelBudget.directAdaptive = true
+	return st
+}
+
+// TestDirectSixelEscalatesToward30FPS pins direct-terminal Sixel write-pressure
+// escalation: fast writes under 33 ms hold native 1.0x, a single slow write
+// does not step down, consecutive writes >= 33 ms step down along the gentle
+// 1 -> 1.25 -> 1.5 -> 2 ladder while skipping in-flight backlog samples, and
+// tmux emit-rate gating stays inactive.
+func TestDirectSixelEscalatesToward30FPS(t *testing.T) {
+	st := directSixelState(80, 30)
+	s := &streamSession{st: &st}
+	b := &st.sixelBudget
+
+	// Writes under 33 ms stay at 1.0x native resolution.
+	for range 5 {
+		s.recordDirectSixelWrite(25 * time.Millisecond)
+	}
+	if b.idx != 0 || b.factorAt(b.idx) != 1 {
+		t.Fatalf("fast direct writes moved ladder to idx=%d (factor=%g), want 0 (1)", b.idx, b.factorAt(b.idx))
+	}
+	if s.tmuxSixelGated() {
+		t.Fatal("direct Sixel session was gated by tmuxSixelGated")
+	}
+
+	// One slow write does not escalate; a fast write resets the streak.
+	s.recordDirectSixelWrite(45 * time.Millisecond)
+	if b.idx != 0 {
+		t.Fatalf("single slow write moved ladder to idx=%d, want 0", b.idx)
+	}
+	s.recordDirectSixelWrite(25 * time.Millisecond)
+	s.recordDirectSixelWrite(45 * time.Millisecond)
+	if b.idx != 0 {
+		t.Fatalf("interrupted slow streak moved ladder to idx=%d, want 0", b.idx)
+	}
+
+	// Two consecutive >= 33 ms writes escalate along 1.25 -> 1.5 -> 2 and cap at 2.
+	wantFactors := []float64{1.25, 1.5, 2}
+	for i, wantFactor := range wantFactors {
+		if i == 0 {
+			s.recordDirectSixelWrite(45 * time.Millisecond)
+		} else {
+			// Skip backlog samples encoded at the old factor, then land a fresh streak.
+			for range sixelSlowWriteStreak {
+				s.recordDirectSixelWrite(45 * time.Millisecond)
+			}
+			if b.idx != i {
+				t.Fatalf("backlog samples chained escalation to idx=%d, want held %d", b.idx, i)
+			}
+			s.recordDirectSixelWrite(45 * time.Millisecond)
+			s.recordDirectSixelWrite(45 * time.Millisecond)
+		}
+		if b.idx != i+1 || b.factorAt(b.idx) != wantFactor {
+			t.Fatalf("step %d: idx=%d factor=%g, want idx=%d factor=%g",
+				i+1, b.idx, b.factorAt(b.idx), i+1, wantFactor)
+		}
+	}
+
+	// Further slow writes clamp at 2.0x (never drop into tmux hard-limit steps).
+	for range sixelSlowWriteStreak * 3 {
+		s.recordDirectSixelWrite(60 * time.Millisecond)
+	}
+	if b.idx != directSixelMaxIdx || b.factorAt(b.idx) != 2 {
+		t.Fatalf("direct ladder exceeded 2x cap: idx=%d factor=%g", b.idx, b.factorAt(b.idx))
+	}
+}
+
+// TestDirectSixelHysteresisAndNoFlapping verifies that direct Sixel holds
+// steady in the 20..32 ms hysteresis band, respects the post-escalation
+// cooldown, blocks sharper probes on rising ramps, and silences episode probes
+// after a failed sharper trial.
+func TestDirectSixelHysteresisAndNoFlapping(t *testing.T) {
+	flat := solidImageSize(640, 464, color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
+	st := directSixelState(80, 30)
+	b := &st.sixelBudget
+
+	// Escalate to 1.25x (idx=1) via two slow writes.
+	b.recordWrite(45 * time.Millisecond)
+	b.recordWrite(45 * time.Millisecond)
+	if b.idx != 1 {
+		t.Fatalf("escalation landed on idx=%d, want 1", b.idx)
+	}
+
+	// Fast writes during cooldown must not probe sharper.
+	for range sixelProbeStabilityWindow {
+		b.recordWrite(12 * time.Millisecond)
+	}
+	var out bytes.Buffer
+	for i := range sixelProbeCooldown {
+		out.Reset()
+		if err := st.RenderStreamFrame(render.Frame{Img: flat}, &out); err != nil {
+			t.Fatalf("cooldown frame %d: %v", i, err)
+		}
+		if b.idx != 1 {
+			t.Fatalf("probe fired during cooldown frame %d: idx=%d, want 1", i, b.idx)
+		}
+	}
+
+	// Writes inside the hysteresis band (20..32 ms) neither escalate nor probe.
+	for range sixelProbeStabilityWindow {
+		b.recordWrite(25 * time.Millisecond)
+	}
+	out.Reset()
+	if err := st.RenderStreamFrame(render.Frame{Img: flat}, &out); err != nil {
+		t.Fatalf("hysteresis frame: %v", err)
+	}
+	if b.idx != 1 {
+		t.Fatalf("hysteresis write (25 ms) changed idx to %d, want held 1", b.idx)
+	}
+
+	// A rising ramp below 20 ms blocks the sharper probe.
+	for _, d := range []time.Duration{10, 14, 18} {
+		b.recordWrite(d * time.Millisecond)
+	}
+	out.Reset()
+	if err := st.RenderStreamFrame(render.Frame{Img: flat}, &out); err != nil {
+		t.Fatalf("rising ramp frame: %v", err)
+	}
+	if b.idx != 1 {
+		t.Fatalf("rising ramp allowed probe: idx=%d, want held 1", b.idx)
+	}
+
+	// Flat fast writes (< 20 ms) release the probe to 1.0x (idx=0).
+	for _, d := range []time.Duration{12, 13, 12} {
+		b.recordWrite(d * time.Millisecond)
+	}
+	out.Reset()
+	if err := st.RenderStreamFrame(render.Frame{Img: flat}, &out); err != nil {
+		t.Fatalf("probe release frame: %v", err)
+	}
+	if b.idx != 0 || !b.probePending {
+		t.Fatalf("probe did not fire on flat fast writes: idx=%d pending=%v", b.idx, b.probePending)
+	}
+
+	// A write >= 20 ms during the pending trial retreats immediately and
+	// exhausts probes for the rest of the motion episode.
+	b.recordWrite(24 * time.Millisecond)
+	if b.idx != 1 || b.probePending || !b.probesExhausted {
+		t.Fatalf("failed trial left idx=%d pending=%v exhausted=%v, want 1, false, true",
+			b.idx, b.probePending, b.probesExhausted)
+	}
+}
+
+// TestDirectSixelSettleRecoversExactNativeBytes drives the real stream loop for
+// direct Sixel: an escalated motion frame settles after idle back to exact 1.0x
+// native Sixel bytes wrapped in DEC 2026, resets the ladder cleanly without
+// carrying resumeIdx, and does not feed the settle write back into the ladder.
+func TestDirectSixelSettleRecoversExactNativeBytes(t *testing.T) {
+	// Crisp 1px-detail pattern (16 distinct colours): 1.5x bucket blur alters
+	// pixels and payload bytes, while 1.0x settle recovers the exact lossless
+	// native Sixel DCS bytes without palette-reuse drift.
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := range 32 {
+		for x := range 32 {
+			v := uint8(((x*3 + y*5) & 0x0f) * 17)
+			img.SetRGBA(x, y, color.RGBA{R: v, G: 255 - v, B: uint8((x ^ y) & 0x0f * 17), A: 0xff})
+		}
+	}
+
+	// Reference 1.0x native Sixel payload from a clean encoder.
+	refState := NewState(4, 3)
+	refState.SetEnabled([]Backend{BackendSixel, BackendBlock})
+	refState.Backend = BackendSixel
+	var refBuf bytes.Buffer
+	if err := refState.RenderStreamFrame(render.Frame{Img: img}, &refBuf); err != nil {
+		t.Fatalf("reference 1.0x render: %v", err)
+	}
+
+	tty := &captureSlowWriter{}
+	frames := make(chan render.Frame)
+	eng := &fakeEngine{frames: frames}
+
+	st := directSixelState(4, 3)
+	st.sixelBudget.idx = 2 // 1.5x motion step
+	s := &streamSession{eng: eng, st: &st, tty: tty}
+
+	keys := make(chan keyEvent, 1)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		_ = s.loop(nil, keys)
+	}()
+
+	frames <- render.Frame{Img: img}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for tty.count() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := tty.count(); got != 2 {
+		t.Fatalf("writer received %d frames, want downscaled frame plus 1 settle frame", got)
+	}
+
+	// First frame was downscaled (differs from native 1.0x bytes); settle frame
+	// must carry DEC 2026 and the exact native 1.0x DCS payload.
+	if bytes.Contains(tty.frame(0), refBuf.Bytes()) {
+		t.Fatal("1.5x motion frame unexpectedly emitted exact 1.0x bytes")
+	}
+	settleBytes := tty.frame(1)
+	if !bytes.HasPrefix(settleBytes, []byte(beginSyncUpdate+cursorHome+beginSixelDisplayMode)) {
+		t.Fatalf("direct settle missing DEC 2026 + DECSDM prefix: %q", settleBytes[:min(len(settleBytes), 32)])
+	}
+	if !bytes.HasSuffix(settleBytes, []byte(endSixelDisplayMode+endSyncUpdate)) {
+		t.Fatalf("direct settle missing DECSDM + DEC 2026 suffix")
+	}
+	if !bytes.Contains(settleBytes, refBuf.Bytes()) {
+		t.Fatal("direct settle DCS payload did not match exact 1.0x native bytes")
+	}
+
+	keys <- keyEvent{b: keyQuitCtrlQ}
+	select {
+	case <-loopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loop did not quit after direct Sixel settle")
+	}
+	if st.sixelBudget.idx != 0 || st.sixelBudget.resumeIdx != 0 {
+		t.Fatalf("post-settle ladder = (idx=%d, resumeIdx=%d), want (0, 0)", st.sixelBudget.idx, st.sixelBudget.resumeIdx)
+	}
+	if st.sixelSettleNeeded() {
+		t.Fatal("direct settle stayed armed after emit")
+	}
+}
+
+// TestDirectSixelDoesNotInterfereWithBlockWritePressure verifies that direct
+// Sixel write timing stays isolated from Block's automatic truecolour write
+// pressure observer.
+func TestDirectSixelDoesNotInterfereWithBlockWritePressure(t *testing.T) {
+	st := directSixelState(80, 30)
+	st.automaticColourFallback = true
+	st.paletteQueryOK = true
+	st.Colour = ColourTrue
+	s := &streamSession{st: &st}
+	s.firstDrawn.Store(true)
+
+	var buf bytes.Buffer
+	if _, err := s.assemble(&buf, render.Frame{Img: noisyImage(640, 464)}); err != nil {
+		t.Fatalf("assemble direct Sixel: %v", err)
+	}
+	if !s.assembledDirectSixel {
+		t.Fatal("direct Sixel frame was not tagged assembledDirectSixel")
+	}
+	if s.assembledPressureSample {
+		t.Fatal("direct Sixel frame armed Block write-pressure sampling")
+	}
+	// Feeding a slow directSixel freeItem must not touch Block's pressure observer.
+	before := s.writePressure
+	s.observeWritePressure(freeItem{directSixel: true, writeDur: 100 * time.Millisecond})
+	if s.writePressure != before {
+		t.Fatalf("direct Sixel write mutated Block pressure observer: got %+v, want %+v", s.writePressure, before)
+	}
+}
+
+// captureSlowWriter records every frame written by streamWriter for inspection.
+type captureSlowWriter struct {
+	slowWriter
+	writes [][]byte
+}
+
+func (w *captureSlowWriter) Write(p []byte) (int, error) {
+	cp := append([]byte(nil), p...)
+	w.mu.Lock()
+	w.writes = append(w.writes, cp)
+	w.mu.Unlock()
+	return w.slowWriter.Write(p)
+}
+
+func (w *captureSlowWriter) frame(i int) []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writes[i]
+}

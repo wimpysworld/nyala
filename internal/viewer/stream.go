@@ -604,6 +604,10 @@ type streamSession struct {
 	// assembledTmuxSixel marks the assembled frame as a tmux Sixel frame, so
 	// the handoff to the writer stamps the emit-rate pacing gate. Producer only.
 	assembledTmuxSixel bool
+	// assembledDirectSixel marks the assembled frame as a direct-terminal Sixel
+	// frame under 30 fps write-pressure adaptation, so the writer returns its
+	// write duration and handoff stamps the direct settle timer. Producer only.
+	assembledDirectSixel bool
 	// assembledTmuxKitty records a Kitty paint for the writer to commit.
 	assembledTmuxKitty tmuxKittyWrite
 	// lastTmuxSixel is the instant of the last tmux Sixel frame handoff; the
@@ -611,6 +615,10 @@ type streamSession struct {
 	// (tmuxSixelInterval) has passed. Producer only. The zero value leaves the
 	// first frame ungated.
 	lastTmuxSixel time.Time
+	// lastDirectSixel is the instant of the last direct-terminal Sixel frame
+	// handoff; it drives the idle settle timer back to 1.0x native pixels once
+	// motion stops. Producer only.
+	lastDirectSixel time.Time
 	// tmuxSixelWriteDur is the duration of the last tmux Sixel frame write,
 	// measured by the writer goroutine and returned on free. It stretches the
 	// next emit interval past a saturated pipe's consumption time. Producer
@@ -1023,7 +1031,8 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			readyC = w.ready
 			item = writeItem{
 				buf: s.assembled, encodeMS: s.assembledEncodeMS, timed: s.assembledTimed,
-				tmuxSixel: s.assembledTmuxSixel, kittySHM: s.assembledSHM.id != 0,
+				tmuxSixel: s.assembledTmuxSixel, directSixel: s.assembledDirectSixel,
+				kittySHM:       s.assembledSHM.id != 0,
 				tmuxKitty:      s.assembledTmuxKitty,
 				pressureSample: s.assembledPressureSample, pressureGen: s.assembledPressureGen,
 			}
@@ -1043,14 +1052,14 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			}
 		}
 
-		// While the tmux Sixel stream is idle with the last emit blurred, wake
-		// once the idle threshold passes to re-emit that frame at full
-		// quality. The settle encode resets the ladder and drops the retained
-		// source, so the timer disarms until a new budgeted frame goes out
-		// and cannot loop. A nil channel never fires.
+		// While a Sixel stream (tmux or direct-adaptive) is idle with the last
+		// emit downscaled, wake once the idle threshold passes to re-emit that
+		// frame at 1.0x native quality. The settle encode resets the ladder and
+		// drops the retained source, so the timer disarms until a new downscaled
+		// frame goes out and cannot loop. A nil channel never fires.
 		var settleC <-chan time.Time
-		if s.assembled == nil && !havePending && len(avail) > 0 && s.tmuxSixelSettlePending() {
-			settleC = time.After(s.tmuxSixelSettleDelay() - time.Since(s.lastTmuxSixel))
+		if s.assembled == nil && !havePending && len(avail) > 0 && s.sixelSettlePending() {
+			settleC = time.After(s.sixelSettleWait())
 		}
 
 		// While a copy or paste signal holds the bar's URL region, wake at its
@@ -1076,14 +1085,15 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			s.assembledPressureSample = false
 			s.markKittySHMHandoff()
 			s.markTmuxSixelHandoff()
+			s.markDirectSixelHandoff()
 		case <-gateC:
 			// The deadline passed; the next kittySHMGated call clears the gate.
 		case <-settleC:
-			// The idle threshold passed with the last emit blurred: assemble
-			// the full-quality settle frame into a spare buffer. The next
-			// iteration hands it off through the normal tmux Sixel path, so
-			// it stamps the pacing gate like any frame; firing two pacing
-			// intervals after the last handoff keeps the gate already open.
+			// The idle threshold passed with the last emit downscaled: assemble
+			// the 1.0x sharp settle frame into a spare buffer. Under tmux it
+			// stamps the pacing gate as usual; on direct Sixel it leaves
+			// assembledDirectSixel false so the one-off sharp write duration
+			// does not feed back into the motion ladder.
 			buf := avail[len(avail)-1]
 			avail = avail[:len(avail)-1]
 			if err := s.assembleSettle(buf); err != nil {
@@ -1096,7 +1106,8 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			s.assembled = buf
 			s.assembledEncodeMS = 0
 			s.assembledTimed = false
-			s.assembledTmuxSixel = true
+			s.assembledTmuxSixel = s.st.mux == muxTmux
+			s.assembledDirectSixel = false
 			s.assembledTmuxKitty = 0
 		case <-winch:
 			if err := s.resize(); err != nil {
@@ -1176,6 +1187,8 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			}
 			if fi.tmuxSixel {
 				s.recordTmuxSixelWrite(fi.writeDur)
+			} else if fi.directSixel {
+				s.recordDirectSixelWrite(fi.writeDur)
 			}
 			s.observeWritePressure(fi)
 			avail = append(avail, fi.buf)
@@ -1537,13 +1550,58 @@ func (s *streamSession) tmuxSixelSettlePending() bool {
 	return s.st.Backend == BackendSixel && s.st.mux == muxTmux && s.st.sixelSettleNeeded()
 }
 
-// assembleSettle builds the one-shot settle frame into buf: the retained
-// last budgeted frame re-encoded at full quality, wrapped like a steady tmux
-// Sixel frame (bare cursor-home prefix, DECSDM bracket, no DEC 2026 markers,
-// which tmux Sixel drops on every version). The caller hands it off as a
-// normal tmux Sixel frame, so the handoff stamps the pacing gate.
+// recordDirectSixelWrite folds one measured direct-terminal Sixel frame write
+// duration into the direct 30 fps downscale ladder. Producer goroutine only.
+func (s *streamSession) recordDirectSixelWrite(d time.Duration) {
+	if !s.st.sixelBudget.directAdaptive || s.st.sixelBudget.limit > 0 {
+		return
+	}
+	s.st.sixelBudget.recordWrite(d)
+	if s.st.sixelBudget.debug {
+		fmt.Fprintf(os.Stderr, "nyala timing: sixel direct write_ms=%d next_factor=%g\n",
+			d.Milliseconds(), s.st.sixelBudget.factorAt(s.st.sixelBudget.idx))
+	}
+}
+
+// markDirectSixelHandoff stamps the idle settle timer when the frame just
+// handed to the writer was a direct-adaptive Sixel frame. Producer goroutine
+// only.
+func (s *streamSession) markDirectSixelHandoff() {
+	if !s.assembledDirectSixel {
+		return
+	}
+	s.assembledDirectSixel = false
+	s.lastDirectSixel = time.Now()
+}
+
+// sixelSettlePending reports whether either tmux or direct-adaptive Sixel has
+// a downscaled final frame awaiting idle settle back to 1.0x native pixels.
+func (s *streamSession) sixelSettlePending() bool {
+	if s.tmuxSixelSettlePending() {
+		return true
+	}
+	return s.st.Backend == BackendSixel && s.st.mux == muxNone &&
+		s.st.sixelBudget.directAdaptive && s.st.sixelSettleNeeded()
+}
+
+// sixelSettleWait returns the remaining wait until the idle settle frame fires.
+func (s *streamSession) sixelSettleWait() time.Duration {
+	if s.st.mux == muxTmux {
+		return s.tmuxSixelSettleDelay() - time.Since(s.lastTmuxSixel)
+	}
+	return directSixelSettleDelay - time.Since(s.lastDirectSixel)
+}
+
+// assembleSettle builds the one-shot settle frame into buf: the retained last
+// downscaled frame re-encoded at 1.0x native quality. Under tmux it keeps the
+// bare cursor-home prefix and DECSDM bracket without DEC 2026; on direct Sixel
+// it honours syncUpdatesEnabled so the sharp snap presents atomically.
 func (s *streamSession) assembleSettle(buf *bytes.Buffer) error {
 	buf.Reset()
+	syncUpdates := s.st.mux != muxTmux && s.st.syncUpdatesEnabled()
+	if syncUpdates {
+		buf.WriteString(beginSyncUpdate)
+	}
 	buf.WriteString(cursorHome)
 	buf.WriteString(beginSixelDisplayMode)
 	prefixLen := buf.Len()
@@ -1555,6 +1613,9 @@ func (s *streamSession) assembleSettle(buf *bytes.Buffer) error {
 		return nil
 	}
 	buf.WriteString(endSixelDisplayMode)
+	if syncUpdates {
+		buf.WriteString(endSyncUpdate)
+	}
 	return nil
 }
 
@@ -1797,6 +1858,7 @@ func (s *streamSession) assemble(buf *bytes.Buffer, frame render.Frame) (encodeM
 	// Tag an shm transmit for reply correlation and the pacing gate.
 	s.markKittySHMAssembled(s.st.takeKittySHMID())
 	s.assembledTmuxSixel = nonScrollingSixel && s.st.mux == muxTmux
+	s.assembledDirectSixel = nonScrollingSixel && s.st.mux == muxNone && s.st.sixelBudget.directAdaptive && s.st.sixelBudget.limit == 0
 	s.assembledTmuxKitty = 0
 	if s.st.kittyTmux && s.st.kittyID != previousKittyID {
 		s.assembledTmuxKitty = tmuxKittyPaint
@@ -1833,7 +1895,8 @@ func (s *streamSession) flushAssembled() {
 	}
 	s.writer.send(writeItem{
 		buf: s.assembled, encodeMS: s.assembledEncodeMS, timed: s.assembledTimed,
-		tmuxSixel: s.assembledTmuxSixel, kittySHM: s.assembledSHM.id != 0,
+		tmuxSixel: s.assembledTmuxSixel, directSixel: s.assembledDirectSixel,
+		kittySHM:       s.assembledSHM.id != 0,
 		tmuxKitty:      s.assembledTmuxKitty,
 		pressureSample: s.assembledPressureSample, pressureGen: s.assembledPressureGen,
 	})
@@ -1841,6 +1904,7 @@ func (s *streamSession) flushAssembled() {
 	s.assembledPressureSample = false
 	s.markKittySHMHandoff()
 	s.markTmuxSixelHandoff()
+	s.markDirectSixelHandoff()
 }
 
 // emitControl routes a one-off terminal write (a resize clear, a kitty reset, or a
