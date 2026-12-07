@@ -1,4 +1,4 @@
-# Refitted by tailor on 2026-11-28
+# Refitted by tailor on 2026-12-07
 license: BlueOak-1.0.0
 
 languages:
@@ -15,6 +15,7 @@ repository:
   has_discussions: false
   has_projects: false
   has_issues: true
+  pull_request_creation_policy: all
   allow_merge_commit: false
   allow_squash_merge: true
   allow_rebase_merge: true
