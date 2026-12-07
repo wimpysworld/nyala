@@ -1632,9 +1632,15 @@ func TestDirectSixelDoesNotInterfereWithBlockWritePressure(t *testing.T) {
 	if s.assembledPressureSample {
 		t.Fatal("direct Sixel frame armed Block write-pressure sampling")
 	}
-	// Feeding a slow directSixel freeItem must not touch Block's pressure observer.
+	// Feeding a slow directSixel freeItem with pressureSample armed must not
+	// pass writePressureEligible or mutate Block's pressure observer.
 	before := s.writePressure
-	s.observeWritePressure(freeItem{directSixel: true, writeDur: 100 * time.Millisecond})
+	s.observeWritePressure(freeItem{
+		directSixel:    true,
+		pressureSample: true,
+		pressureGen:    s.writePressureGen,
+		writeDur:       100 * time.Millisecond,
+	})
 	if s.writePressure != before {
 		t.Fatalf("direct Sixel write mutated Block pressure observer: got %+v, want %+v", s.writePressure, before)
 	}
