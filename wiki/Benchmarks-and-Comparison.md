@@ -55,12 +55,15 @@ reductions. That asymmetry is stated in every table that mixes them.
 
 ## Measured results
 
-WebGL Aquarium at `2560x1440`. Figures are frames drawn on screen, averaged across
-each 30-second run. Nyala rows come from `just bench-live backend=all` at commit
-`a488464` on `linux/amd64` (AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, Chromium
-`158.0.8127.88`, Go `1.26.11`).
+WebGL Aquarium at `2560x1440`. Figures count application output frames flushed to
+the PTY, averaged across each 30-second run. They measure application output and
+PTY buffer flush, not terminal parsing, painting, or presentation on screen (see
+[`ARCHITECTURE.md`](https://github.com/wimpysworld/nyala/blob/main/docs/ARCHITECTURE.md#performance-envelope)).
+Nyala rows come from `just bench-live backend=all` at commit `a488464` on
+`linux/amd64` (AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, Chromium `158.0.8127.88`, Go
+`1.26.11`).
 
-| Browser | Backend | Terminal | Cap | In | Out | Frames drawn |
+| Browser | Backend | Terminal | Cap | In | Out | Output frames |
 |---|---|---|---|---|---|---|
 | Nyala | Block, sextant truecolour | kitty 0.49.1 | uncapped | 83.0 | 83.0 | 2488 of 2487, 100.0% |
 | Nyala | Block, sextant truecolour | Alacritty | uncapped | 82.3 | 82.4 | 2475 of 2473, 100.1% |
@@ -100,7 +103,7 @@ exact terminal cell grids inside borderless `1280x720`, `1920x1200`, `2560x1440`
 and `3440x1440` windows. macOS (`iTerm2` `OSC 1337`, Ghostty Kitty, and Block at
 `1280x720` and `1920x1200`) is pending its host run.
 
-| Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Frames Drawn |
+| Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Output Frames |
 |---|---|---|---|---|---|---|---|---|
 | 1274x702 (98x26 @ 13x27px) | kitty | kitty(0.49.1) | uncapped | 100.3 | 100.3 | 103.7 | 4.1 ms / 0.2 ms / 0.0 ms | 3003 of 3004 (100.0%) |
 | 1911x1188 (147x44 @ 13x27px) | kitty | kitty(0.49.1) | uncapped | 98.3 | 98.2 | 100.8 | 9.1 ms / 0.5 ms / 0.0 ms | 2941 of 2944 (99.9%) |
