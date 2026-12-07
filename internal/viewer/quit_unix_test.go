@@ -12,12 +12,13 @@ import (
 	"github.com/wimpysworld/nyala/internal/render"
 )
 
-// TestLoopExitsCleanlyOnQuitSignal catches a broken SIGUSR1 clean-quit path
-// that would prevent host benchmark runs from flushing their fps summary.
+// TestLoopExitsCleanlyOnQuitSignal verifies that SIGUSR1 delivered through
+// notifyQuit exits streamSession.loop with a nil error.
 func TestLoopExitsCleanlyOnQuitSignal(t *testing.T) {
 	eng := &fakeEngine{frames: make(chan render.Frame)}
 	st := NewState(80, 24)
-	quit := make(chan os.Signal, 1)
+	quit, stop := notifyQuit()
+	defer stop()
 	var out bytes.Buffer
 	s := &streamSession{
 		eng:     eng,
@@ -26,7 +27,9 @@ func TestLoopExitsCleanlyOnQuitSignal(t *testing.T) {
 		quitSig: quit,
 	}
 
-	quit <- syscall.SIGUSR1
+	if err := syscall.Kill(os.Getpid(), syscall.SIGUSR1); err != nil {
+		t.Fatalf("send SIGUSR1: %v", err)
+	}
 	done := make(chan error, 1)
 	go func() {
 		done <- s.loop(nil, make(chan keyEvent))
