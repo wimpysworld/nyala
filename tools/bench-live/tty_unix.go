@@ -205,6 +205,10 @@ func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs [
 
 	//nolint:gosec // binPath is the configured local nyala executable
 	cmd := exec.CommandContext(ctx, binPath, nyalaArgs...)
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(os.Interrupt)
+	}
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Stdin = tty.in
 	cmd.Stdout = tty.out
 	cmd.Stderr = logFile
@@ -235,7 +239,6 @@ func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs [
 		select {
 		case <-childDone:
 		case <-ctx.Done():
-			_ = cmd.Process.Signal(os.Interrupt)
 		case <-timer.C:
 			_ = cmd.Process.Signal(syscall.SIGUSR1)
 		}
