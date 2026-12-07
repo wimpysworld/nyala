@@ -213,9 +213,7 @@ func (e *paletteBenchEncoder) encode(src *image.RGBA) ([]byte, time.Duration, ti
 	switch e.arm.kind {
 	case "serial":
 		quantSrc, _ := paletteengine.SampleInto(src, nil)
-		var eng paletteengine.Engine
-		eng.Requantise(quantSrc.Bounds(), quantSrc, paletteColours)
-		palette = eng.Palette
+		palette = paletteengine.Quantise(make(color.Palette, 0, paletteColours), quantSrc, paletteColours)
 	case "64k":
 		palette = samplePaletteBudget(src, 1<<16)
 	case "goquant":
@@ -361,9 +359,7 @@ func samplePaletteBudget(src *image.RGBA, budget int) color.Palette {
 		}
 		quantSrc = sample
 	}
-	var eng paletteengine.Engine
-	eng.Requantise(quantSrc.Bounds(), quantSrc, paletteColours)
-	return eng.Palette
+	return paletteengine.Quantise(make(color.Palette, 0, paletteColours), quantSrc, paletteColours)
 }
 
 func serialPaletteLUT(palette color.Palette) []uint8 {
