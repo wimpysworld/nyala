@@ -37,8 +37,9 @@ func TestFootSixelSyncUpdateCompatibility(t *testing.T) {
 
 // TestITerm2SyncUpdateCompatibility catches DEC 2026 staying enabled on iTerm2
 // for BackendITerm2 (where temporaryDoubleBuffer.savedState races with
-// releaseOverwrittenImagesIn and flashes brown placeholders) or leaking onto
-// other backends or non-iTerm2 terminals.
+// releaseOverwrittenImagesIn and flashes brown placeholders) or BackendBlock
+// (where back-to-back 2026h/2026l markers stall Metal redraws behind a frozen
+// savedState), or leaking onto Kitty or non-iTerm2 terminals.
 func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -65,8 +66,8 @@ func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 				t.Fatalf("BackendITerm2 syncUpdatesEnabled() = %v, want %v", st.syncUpdatesEnabled(), !tc.want)
 			}
 			st.Backend = BackendBlock
-			if !st.syncUpdatesEnabled() {
-				t.Fatal("BackendBlock must retain DEC 2026 on iTerm2")
+			if st.syncUpdatesEnabled() == tc.want {
+				t.Fatalf("BackendBlock syncUpdatesEnabled() = %v, want %v", st.syncUpdatesEnabled(), !tc.want)
 			}
 			st.Backend = BackendKitty
 			if !st.syncUpdatesEnabled() {
@@ -75,17 +76,18 @@ func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 		})
 	}
 
-	// Verify assembled iTerm2 frames on iTerm2 omit DEC 2026 markers while
-	// keeping cursorHome and the OSC 1337 payload intact.
+	// Verify assembled iTerm2 and Block frames on iTerm2 omit DEC 2026 markers.
 	st := NewState(40, 12)
 	st.Backend = BackendITerm2
 	st.setTerminalCompatibility("iTerm2 3.6.10", nil)
-	sess := &streamSession{st: &st}
+	diff := &block.GridDiff{}
+	st.SetDiff(diff)
+	sess := &streamSession{st: &st, diff: diff}
 	sess.firstDrawn.Store(true)
 	var buf bytes.Buffer
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	if _, err := sess.assemble(&buf, render.Frame{EncodedPNG: encodedJPEG(t, img)}); err != nil {
-		t.Fatalf("assemble() error = %v", err)
+		t.Fatalf("assemble(iTerm2) error = %v", err)
 	}
 	out := buf.Bytes()
 	if bytes.Contains(out, []byte(beginSyncUpdate)) || bytes.Contains(out, []byte(endSyncUpdate)) {
@@ -93,6 +95,16 @@ func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 	}
 	if !bytes.HasPrefix(out, []byte(cursorHome+"\x1b]1337;File=")) {
 		t.Fatalf("iTerm2 frame prefix = %q, want cursorHome + OSC 1337", out[:min(len(out), 32)])
+	}
+
+	st.Backend = BackendBlock
+	buf.Reset()
+	if _, err := sess.assemble(&buf, render.Frame{Img: image.NewRGBA(image.Rect(0, 0, 16, 16))}); err != nil {
+		t.Fatalf("assemble(Block) error = %v", err)
+	}
+	blockOut := buf.Bytes()
+	if bytes.Contains(blockOut, []byte(beginSyncUpdate)) || bytes.Contains(blockOut, []byte(endSyncUpdate)) {
+		t.Fatalf("Block frame on iTerm2 carried DEC 2026 markers: %q", blockOut[:min(len(blockOut), 32)])
 	}
 }
 

@@ -49,12 +49,14 @@ func disableSixelSyncUpdates(termID string) bool {
 }
 
 // disableITerm2SyncUpdates reports whether the terminal needs live iTerm2
-// OSC 1337 frames without DEC 2026 fencing. Under DEC 2026, iTerm2 freezes
-// Metal onto temporaryDoubleBuffer.savedState while the incoming File= sync
-// runs releaseOverwrittenImagesIn: against the live grid only, freeing the
-// previous image code while Metal still draws it (producing solid brown
-// placeholder flashes). XTVERSION ("iTerm2 <version>") is authoritative when
-// present; TERM_PROGRAM=iTerm.app and LC_TERMINAL=iTerm2 serve as fallbacks.
+// OSC 1337 and Block frames without DEC 2026 fencing. Under DEC 2026, iTerm2
+// freezes Metal onto temporaryDoubleBuffer.savedState. On OSC 1337 frames, the
+// incoming File= sync runs releaseOverwrittenImagesIn: against the live grid
+// only, freeing the previous image code while Metal still draws it (producing
+// solid brown placeholder flashes). On saturated Block frames, back-to-back
+// 2026h/2026l markers keep savedState frozen across Metal syncs and stall
+// screen updates. XTVERSION ("iTerm2 <version>") is authoritative when present;
+// TERM_PROGRAM=iTerm.app and LC_TERMINAL=iTerm2 serve as fallbacks.
 func disableITerm2SyncUpdates(termID string, environ []string) bool {
 	if strings.TrimSpace(termID) != "" {
 		return terminalNameToken(termID) == "iterm2"
@@ -146,13 +148,13 @@ func (s *State) setTerminalCompatibility(termID string, environ []string) {
 
 // syncUpdatesEnabled reports whether the active backend keeps DEC 2026 around
 // its live frame. The Foot and tmux compatibility policies scope to Sixel and
-// the iTerm2 policy scopes to BackendITerm2, so cycling to Block or Kitty
-// restores the normal fence without changing detection.
+// the iTerm2 policy scopes to BackendITerm2 and BackendBlock, so cycling to
+// Kitty restores the normal fence without changing detection.
 func (s *State) syncUpdatesEnabled() bool {
 	if s.Backend == BackendSixel && s.compat.sixelSyncUpdatesDisabled {
 		return false
 	}
-	if s.Backend == BackendITerm2 && s.compat.iterm2SyncUpdatesDisabled {
+	if (s.Backend == BackendITerm2 || s.Backend == BackendBlock) && s.compat.iterm2SyncUpdatesDisabled {
 		return false
 	}
 	return true
