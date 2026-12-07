@@ -444,7 +444,7 @@ func mapPalettedYCbCrRows(dst *image.Paletted, src *image.YCbCr, lut []uint8, fi
 	bounds := src.Bounds()
 	w := bounds.Dx()
 	lutTable := lut[:1<<15]
-	if src.SubsampleRatio == image.YCbCrSubsampleRatio420 && bounds.Min.X%2 == 0 {
+	if src.SubsampleRatio == image.YCbCrSubsampleRatio420 && bounds.Min.X >= 0 && bounds.Min.Y >= 0 && bounds.Min.X%2 == 0 {
 		cw := (w + 1) / 2
 		pairs := w / 2
 		y := first
