@@ -223,8 +223,8 @@ accumulators to band-level scratch (clearing only `dstW` entries per row) and
 gained cgo-free VEX-only AVX2 (`amd64`) and ARMv8-A NEON (`arm64`) kernels for
 uniform-step luma accumulation, even-origin chroma accumulation, and
 fixed-point YCbCr-to-RGB conversion, bit-exact with scalar. On Kitty at full
-ultrawide resolution, Block live `out_encode_mean_ms` runs at 1.6 ms and holds
-68.8 fps.
+ultrawide resolution (3432x1431), Block live `out_encode_mean_ms` runs at
+1.7 ms and reaches 64.8 fps mean (69.6 fps median).
 
 ## Sixel
 
