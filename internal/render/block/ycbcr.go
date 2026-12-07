@@ -363,9 +363,10 @@ func (br *Renderer) composeYCbCrRows(g *Grid, src *ycbcrSampler, sample *image.R
 }
 
 // maxStackRowWidth bounds the stack-allocated row accumulators in the fast
-// scanline YCbCr sampler. It covers terminal widths up to 256 columns (512
-// sub-cells) with zero heap allocation; wider grids fall back cleanly.
-const maxStackRowWidth = 512
+// scanline YCbCr sampler. It covers terminal widths up to 512 columns (1024
+// sub-cells, including ultrawide 3440x1440 and 4K grids) with zero heap
+// allocation; wider grids fall back cleanly.
+const maxStackRowWidth = 1024
 
 func composeYCbCrQuadrantRows(g *Grid, src *ycbcrSampler, sample *image.RGBA, row0, row1 int) {
 	if src.canSampleRow420(g.Cols*cellPxW, g.Rows*cellPxH) {
@@ -485,35 +486,68 @@ func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int
 	yStride := s.src.YStride
 	xSpans := s.xSpans[:dstW]
 	sw := s.src.Rect.Dx()
+	uniformStep := 0
 	if sw%dstW == 0 {
 		step := sw / dstW
+		uniformStep = step
+		yRows := yLuma.end - yLuma.start
 		switch step {
 		case 5:
-			for py := yLuma.start; py < yLuma.end; py++ {
-				row := yPix[py*yStride : py*yStride+sw : py*yStride+sw]
-				p := 0
-				for dx := range dstW {
-					sY[dx] += uint32(row[p]) + uint32(row[p+1]) + uint32(row[p+2]) + uint32(row[p+3]) + uint32(row[p+4])
-					p += 5
+			dxStart := 0
+			if useBlockSIMD {
+				vecW := dstW &^ (blockSIMDLumaStep5Chunk - 1)
+				if vecW > 0 {
+					accumLumaStep5SIMD(&sY[0], &yPix[yLuma.start*yStride], yStride, yRows, vecW)
+					dxStart = vecW
+				}
+			}
+			if dxStart < dstW {
+				for py := yLuma.start; py < yLuma.end; py++ {
+					row := yPix[py*yStride : py*yStride+sw : py*yStride+sw]
+					p := dxStart * 5
+					for dx := dxStart; dx < dstW; dx++ {
+						sY[dx] += uint32(row[p]) + uint32(row[p+1]) + uint32(row[p+2]) + uint32(row[p+3]) + uint32(row[p+4])
+						p += 5
+					}
 				}
 			}
 		case 4:
-			for py := yLuma.start; py < yLuma.end; py++ {
-				row := yPix[py*yStride : py*yStride+sw : py*yStride+sw]
-				p := 0
-				for dx := range dstW {
-					sY[dx] += uint32(row[p]) + uint32(row[p+1]) + uint32(row[p+2]) + uint32(row[p+3])
-					p += 4
+			dxStart := 0
+			if useBlockSIMD {
+				vecW := dstW &^ (blockSIMDLumaStep4Chunk - 1)
+				if vecW > 0 {
+					accumLumaStep4SIMD(&sY[0], &yPix[yLuma.start*yStride], yStride, yRows, vecW)
+					dxStart = vecW
+				}
+			}
+			if dxStart < dstW {
+				for py := yLuma.start; py < yLuma.end; py++ {
+					row := yPix[py*yStride : py*yStride+sw : py*yStride+sw]
+					p := dxStart * 4
+					for dx := dxStart; dx < dstW; dx++ {
+						sY[dx] += uint32(row[p]) + uint32(row[p+1]) + uint32(row[p+2]) + uint32(row[p+3])
+						p += 4
+					}
 				}
 			}
 		case 8:
-			for py := yLuma.start; py < yLuma.end; py++ {
-				row := yPix[py*yStride : py*yStride+sw : py*yStride+sw]
-				p := 0
-				for dx := range dstW {
-					sY[dx] += uint32(row[p]) + uint32(row[p+1]) + uint32(row[p+2]) + uint32(row[p+3]) +
-						uint32(row[p+4]) + uint32(row[p+5]) + uint32(row[p+6]) + uint32(row[p+7])
-					p += 8
+			dxStart := 0
+			if useBlockSIMD {
+				vecW := dstW &^ (blockSIMDLumaStep8Chunk - 1)
+				if vecW > 0 {
+					accumLumaStep8SIMD(&sY[0], &yPix[yLuma.start*yStride], yStride, yRows, vecW)
+					dxStart = vecW
+				}
+			}
+			if dxStart < dstW {
+				for py := yLuma.start; py < yLuma.end; py++ {
+					row := yPix[py*yStride : py*yStride+sw : py*yStride+sw]
+					p := dxStart * 8
+					for dx := dxStart; dx < dstW; dx++ {
+						sY[dx] += uint32(row[p]) + uint32(row[p+1]) + uint32(row[p+2]) + uint32(row[p+3]) +
+							uint32(row[p+4]) + uint32(row[p+5]) + uint32(row[p+6]) + uint32(row[p+7])
+						p += 8
+					}
 				}
 			}
 		default:
@@ -549,6 +583,7 @@ func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int
 	crPix := s.src.Cr
 	cStride := s.src.CStride
 	lastYRow := ySpan.groups - 1
+	simdChromaEvenOrigin := useBlockSIMD && s.src.Rect.Min.X >= 0 && s.src.Rect.Min.X%2 == 0
 	for r := range ySpan.groups {
 		yWeight := uint32(2)
 		if r == 0 {
@@ -560,7 +595,24 @@ func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int
 		rowOff := ySpan.offset + r*cStride
 		cbLine := cbPix[rowOff:]
 		crLine := crPix[rowOff:]
-		for dx, xs := range x420 {
+		dxStart := 0
+		if simdChromaEvenOrigin && (uniformStep == 4 || uniformStep == 5 || uniformStep == 8) {
+			vecW := dstW &^ (blockSIMDChromaChunk - 1)
+			if vecW > 0 {
+				off0 := x420[0].offset
+				switch uniformStep {
+				case 5:
+					accumChromaStep5SIMD(&sCb[0], &sCr[0], &cbLine[off0], &crLine[off0], yWeight, vecW)
+				case 4:
+					accumChromaStep4SIMD(&sCb[0], &sCr[0], &cbLine[off0], &crLine[off0], yWeight, vecW)
+				case 8:
+					accumChromaStep8SIMD(&sCb[0], &sCr[0], &cbLine[off0], &crLine[off0], yWeight, vecW)
+				}
+				dxStart = vecW
+			}
+		}
+		for dx := dxStart; dx < dstW; dx++ {
+			xs := x420[dx]
 			off := xs.offset
 			switch xs.groups {
 			case 1:
@@ -603,7 +655,24 @@ func (s *ycbcrSampler) sampleRow420(dst []color.RGBA, sample *image.RGBA, dy int
 		off := dy * sample.Stride
 		sampleRow = sample.Pix[off : off+dstW*4 : off+dstW*4]
 	}
-	for dx, xl := range xSpans {
+	dxStart := 0
+	if useBlockSIMD && uniformStep > 0 {
+		n := uint64(uniformStep) * ySize //nolint:gosec // uniformStep is positive
+		if n >= 2 && n <= 4096 {
+			vecW := dstW &^ (blockSIMDFinishChunk - 1)
+			if vecW > 0 {
+				inv32 := uint32(((1 << 32) + n - 1) / n) //nolint:gosec // n >= 2 guarantees inv <= 0x80000000
+				var samplePtr *byte
+				if sampleRow != nil {
+					samplePtr = &sampleRow[0]
+				}
+				finishRow420SIMD(&dst[0], samplePtr, &sY[0], &sCb[0], &sCr[0], inv32, vecW)
+				dxStart = vecW
+			}
+		}
+	}
+	for dx := dxStart; dx < dstW; dx++ {
+		xl := xSpans[dx]
 		n := xl.size * ySize
 		if n == 0 {
 			dst[dx] = color.RGBA{A: 0xff}
