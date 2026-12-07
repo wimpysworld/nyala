@@ -326,8 +326,8 @@ indexed mapping and six-row band scanning byte-identically to scalar.
 full 256-colour adaptive palette intact: sustained writes above the 30 fps
 budget step through gentle factors (`1.0x`, `1.25x`, `1.5x`, `2.0x`), probe
 sharper when writes clear, and settle back to native `1.0x` once motion stops.
-On Alacritty at 3440x1440, live output rose from 17.7 to 26.0 fps (+46.9%) with
-8.9 ms mean encode and zero ladder oscillation.
+In the verified `a488464` run on Alacritty at 3432x1431 (motion-adapted up to
+`2x`), live output reaches 28.0 fps mean and median with 8.9 ms mean encode.
 
 ## iTerm2
 
