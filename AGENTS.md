@@ -22,8 +22,6 @@ code disagree, follow the code and report the difference.
   and mouse routing, stream rendering, and the shared production Block compose
   seam.
 - `testdata/corpus` contains the self-contained CDP correctness fixtures.
-- `testdata/bench` contains offline animation fixtures for live host-terminal
-  benchmarking (`just bench-live`).
 
 Read `docs/ARCHITECTURE.md` for the design record and decision rationale.
 

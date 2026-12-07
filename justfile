@@ -135,14 +135,26 @@ fps url="https://wimpys.world" *flags:
 # window rules can float and size them cleanly. Pass terminals=current to run
 # directly in the active terminal (default on macOS/iTerm2).
 [positional-arguments]
-bench-live workload="motion" *flags: build
+bench-live workload="aquarium" *flags: build
     #!/usr/bin/env bash
     set -euo pipefail
 
-    workload="$1"
-    shift
-    if [[ "$workload" == workload=* ]]; then
-        workload="${workload#workload=}"
+    workload="aquarium"
+    args=("$@")
+    if [ "${#args[@]}" -gt 0 ]; then
+        first="${args[0]}"
+        case "$first" in
+            workload=*)
+                workload="${first#workload=}"
+                args=("${args[@]:1}")
+                ;;
+            backend=*|duration=*|out=*|label=*|terminals=*|resolutions=*|cell=*|-*)
+                ;;
+            *)
+                workload="$first"
+                args=("${args[@]:1}")
+                ;;
+        esac
     fi
 
     duration="30s"
@@ -152,7 +164,7 @@ bench-live workload="motion" *flags: build
     resolutions="1280x720,1920x1200,2560x1440,3440x1440"
     cell_override="{{ cell }}"
     nyala_flags=()
-    for arg in "$@"; do
+    for arg in "${args[@]}"; do
         case "$arg" in
             duration=*) duration="${arg#duration=}" ;;
             out=*) out_dir="${arg#out=}" ;;

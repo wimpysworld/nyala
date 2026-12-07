@@ -21,10 +21,7 @@ import (
 	"time"
 )
 
-const (
-	defaultMotionFixture = "testdata/bench/motion.html"
-	aquariumURL          = "https://webglsamples.org/aquarium/aquarium.html"
-)
+const aquariumURL = "https://webglsamples.org/aquarium/aquarium.html"
 
 type terminalInfo struct {
 	Cols        int    `json:"cols"`
@@ -104,7 +101,7 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("bench-live", flag.ContinueOnError)
 	binPath := fs.String("bin", "./nyala", "path to nyala binary")
-	workload := fs.String("workload", "motion", "workload: motion, aquarium, or URL/path")
+	workload := fs.String("workload", "aquarium", "workload: aquarium or URL/path")
 	workloadNameFlag := fs.String("workload-name", "", "internal: display name for resolved workload")
 	duration := fs.Duration("duration", 30*time.Second, "measurement duration after first frame")
 	warmupTimeout := fs.Duration("warmup-timeout", 20*time.Second, "maximum wait for first frame")
@@ -280,16 +277,7 @@ func run(args []string) error {
 
 func resolveWorkload(arg string) (target, name string, err error) {
 	switch strings.TrimSpace(arg) {
-	case "", "motion":
-		abs, err := filepath.Abs(defaultMotionFixture)
-		if err != nil {
-			return "", "", fmt.Errorf("resolve motion fixture: %w", err)
-		}
-		if _, err := os.Stat(abs); err != nil {
-			return "", "", fmt.Errorf("motion fixture missing at %s: %w", abs, err)
-		}
-		return abs, "motion", nil
-	case "aquarium":
+	case "", "aquarium":
 		return aquariumURL, "aquarium", nil
 	default:
 		if _, err := os.Stat(arg); err == nil {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -41,16 +40,17 @@ func TestParseMaxSixelFactor(t *testing.T) {
 }
 
 func TestResolveWorkload(t *testing.T) {
-	target, name, err := resolveWorkload("aquarium")
+	target, name, err := resolveWorkload("")
+	if err != nil || name != "aquarium" || !strings.Contains(target, "webglsamples.org") {
+		t.Fatalf("resolveWorkload(default) = (%q, %q, %v)", target, name, err)
+	}
+	target, name, err = resolveWorkload("aquarium")
 	if err != nil || name != "aquarium" || !strings.Contains(target, "webglsamples.org") {
 		t.Fatalf("resolveWorkload(aquarium) = (%q, %q, %v)", target, name, err)
 	}
 	abs, name, err := resolveWorkload("https://example.com")
 	if err != nil || name != "https://example.com" || abs != "https://example.com" {
 		t.Fatalf("resolveWorkload(url) = (%q, %q, %v)", abs, name, err)
-	}
-	if filepath.Base(defaultMotionFixture) != "motion.html" {
-		t.Fatalf("unexpected default fixture: %s", defaultMotionFixture)
 	}
 }
 
