@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ const (
 	darwinGhosttyBundleID        = "com.mitchellh.ghostty"
 	darwinMenuBarHeight          = 25
 	darwinTitleBarHeight         = 28
+	darwinLSRegisterPath         = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 )
 
 func defaultResolutionsForOS(goos string) string {
@@ -27,6 +29,89 @@ func defaultResolutionsForOS(goos string) string {
 
 func shellQuote(arg string) string {
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
+func darwinAppSearchDirs() []string {
+	dirs := []string{
+		"/Applications",
+		"/Applications/Nix Apps",
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, "Applications"),
+			filepath.Join(home, "Applications", "Home Manager Apps"),
+			filepath.Join(home, "Applications", "Home Manager Trampolines"),
+			filepath.Join(home, ".nix-profile", "Applications"),
+			filepath.Join(home, ".local", "state", "nix", "profiles", "home-manager", "home-path", "Applications"),
+		)
+	}
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		dirs = append(dirs, filepath.Join("/etc/profiles/per-user", u.Username, "Applications"))
+	}
+	return dirs
+}
+
+// resolveDarwinAppBundle finds the real .app bundle directory on disk
+// (resolving Nix / Home Manager symlinks so AppleScript can read its .sdef
+// directly even when LaunchServices has not indexed Home Manager Apps).
+func resolveDarwinAppBundle(bundleID string, names []string) (string, error) {
+	dirs := darwinAppSearchDirs()
+	for _, dir := range dirs {
+		for _, name := range names {
+			candidate := filepath.Join(dir, name)
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				continue
+			}
+			if st, err := os.Stat(filepath.Join(resolved, "Contents", "Info.plist")); err == nil && !st.IsDir() {
+				return resolved, nil
+			}
+		}
+	}
+	if mdfind, err := exec.LookPath("mdfind"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		//nolint:gosec // mdfind is resolved via exec.LookPath; bundleID is a package constant
+		out, err := exec.CommandContext(ctx, mdfind, fmt.Sprintf("kMDItemCFBundleIdentifier == '%s'", bundleID)).Output()
+		cancel()
+		if err == nil {
+			for line := range strings.SplitSeq(string(out), "\n") {
+				line = strings.TrimSpace(line)
+				if !strings.HasSuffix(line, ".app") {
+					continue
+				}
+				resolved, err := filepath.EvalSymlinks(line)
+				if err != nil {
+					resolved = line
+				}
+				if st, err := os.Stat(filepath.Join(resolved, "Contents", "Info.plist")); err == nil && !st.IsDir() {
+					return resolved, nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("macOS app %s (%s) not found in %s",
+		bundleID, strings.Join(names, ", "), strings.Join(dirs, ", "))
+}
+
+func resolveDarwinTerminalApp(termName string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(termName)) {
+	case "iterm2":
+		return resolveDarwinAppBundle(darwinITerm2BundleID, []string{"iTerm2.app", "iTerm.app"})
+	case "ghostty":
+		return resolveDarwinAppBundle(darwinGhosttyBundleID, []string{"Ghostty.app"})
+	default:
+		return "", fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, current)", termName)
+	}
+}
+
+func registerDarwinApp(ctx context.Context, appPath string) {
+	if _, err := os.Stat(darwinLSRegisterPath); err != nil {
+		return
+	}
+	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	//nolint:gosec // darwinLSRegisterPath is a fixed macOS system path
+	_ = exec.CommandContext(tctx, darwinLSRegisterPath, "-f", appPath).Run()
 }
 
 func buildLaunchScriptContent(workDir string, argv []string) string {
@@ -76,26 +161,26 @@ func writeDarwinLaunchScript(outDir, workDir string, argv []string) (string, err
 	return path, nil
 }
 
-// buildITerm2AppleScript uses iTerm2's bundle identifier so macOS resolves
-// iTerm2's scripting dictionary regardless of whether the bundle is named
-// iTerm.app or iTerm2.app or lives under ~/Applications.
-func buildITerm2AppleScript(res resolution) string {
+// buildITerm2AppleScript addresses iTerm2 by its resolved .app bundle path so
+// osascript reads iTerm2's scripting dictionary directly from disk even for
+// Nix / Home Manager installed bundles.
+func buildITerm2AppleScript(appPath string, res resolution) string {
 	return fmt.Sprintf(`on run argv
 	set launchCmd to item 1 of argv
-	tell application id %q
+	tell application %q
 		activate
 		set w to (create window with default profile command launchCmd)
 		set bounds of w to {0, %d, %d, %d}
 		return id of w
 	end tell
 end run
-`, darwinITerm2BundleID, darwinMenuBarHeight, res.W, darwinMenuBarHeight+res.H+darwinTitleBarHeight)
+`, appPath, darwinMenuBarHeight, res.W, darwinMenuBarHeight+res.H+darwinTitleBarHeight)
 }
 
-func buildITerm2CloseAppleScript() string {
+func buildITerm2CloseAppleScript(appPath string) string {
 	return fmt.Sprintf(`on run argv
 	set targetID to item 1 of argv
-	tell application id %q
+	tell application %q
 		try
 			close (first window whose id is (targetID as integer))
 		on error
@@ -105,16 +190,16 @@ func buildITerm2CloseAppleScript() string {
 		end try
 	end tell
 end run
-`, darwinITerm2BundleID)
+`, appPath)
 }
 
 // buildGhosttyLaunchAppleScript uses Ghostty 1.3+'s native AppleScript
-// dictionary so macOS launches a new window without the `-e` confirmation modal.
-func buildGhosttyLaunchAppleScript() string {
+// dictionary addressed by its resolved .app bundle path.
+func buildGhosttyLaunchAppleScript(appPath string) string {
 	return fmt.Sprintf(`on run argv
 	set workDir to item 1 of argv
 	set launchCmd to item 2 of argv
-	tell application id %q
+	tell application %q
 		activate
 		set cfg to new surface configuration
 		set initial working directory of cfg to workDir
@@ -125,7 +210,7 @@ func buildGhosttyLaunchAppleScript() string {
 		return id of win
 	end tell
 end run
-`, darwinGhosttyBundleID)
+`, appPath)
 }
 
 func buildGhosttyResizeAppleScript(res resolution) string {
@@ -146,19 +231,19 @@ end tell
 `, darwinMenuBarHeight, res.W, res.H+darwinTitleBarHeight)
 }
 
-func buildGhosttyCloseAppleScript() string {
+func buildGhosttyCloseAppleScript(appPath string) string {
 	return fmt.Sprintf(`on run argv
 	set targetID to item 1 of argv
-	tell application id %q
+	tell application %q
 		try
 			close window (first window whose id is targetID)
 		end try
 	end tell
 end run
-`, darwinGhosttyBundleID)
+`, appPath)
 }
 
-func launchDarwinTerminal(ctx context.Context, termName string, res resolution, workDir string, childArgs []string, donePath string) error {
+func launchDarwinTerminal(ctx context.Context, termName, appPath string, res resolution, workDir string, childArgs []string, donePath string) error {
 	osascript, err := exec.LookPath("osascript")
 	if err != nil {
 		return fmt.Errorf("osascript not found: %w", err)
@@ -169,33 +254,35 @@ func launchDarwinTerminal(ctx context.Context, termName string, res resolution, 
 	}
 	defer func() { _ = os.Remove(scriptPath) }()
 
+	registerDarwinApp(ctx, appPath)
+
 	switch strings.ToLower(strings.TrimSpace(termName)) {
 	case "iterm2":
-		return launchDarwinITerm2(ctx, osascript, res, scriptPath, donePath)
+		return launchDarwinITerm2(ctx, osascript, appPath, res, scriptPath, donePath)
 	case "ghostty":
-		return launchDarwinGhostty(ctx, osascript, res, workDir, scriptPath, donePath)
+		return launchDarwinGhostty(ctx, osascript, appPath, res, workDir, scriptPath, donePath)
 	default:
 		return fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, current)", termName)
 	}
 }
 
-func launchDarwinITerm2(ctx context.Context, osascript string, res resolution, scriptPath, donePath string) error {
+func launchDarwinITerm2(ctx context.Context, osascript, appPath string, res resolution, scriptPath, donePath string) error {
 	//nolint:gosec // osascript is resolved via exec.LookPath
-	out, err := exec.CommandContext(ctx, osascript, "-e", buildITerm2AppleScript(res), "--", scriptPath).CombinedOutput()
+	out, err := exec.CommandContext(ctx, osascript, "-e", buildITerm2AppleScript(appPath, res), "--", scriptPath).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("launch iTerm2 via osascript: %w (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("launch iTerm2 (%s) via osascript: %w (%s)", appPath, err, strings.TrimSpace(string(out)))
 	}
 	winID := strings.TrimSpace(string(out))
 	err = waitForDarwinDone(ctx, donePath)
-	closeDarwinWindow(osascript, buildITerm2CloseAppleScript(), winID)
+	closeDarwinWindow(osascript, buildITerm2CloseAppleScript(appPath), winID)
 	return err
 }
 
-func launchDarwinGhostty(ctx context.Context, osascript string, res resolution, workDir, scriptPath, donePath string) error {
+func launchDarwinGhostty(ctx context.Context, osascript, appPath string, res resolution, workDir, scriptPath, donePath string) error {
 	//nolint:gosec // osascript is resolved via exec.LookPath
-	out, err := exec.CommandContext(ctx, osascript, "-e", buildGhosttyLaunchAppleScript(), "--", workDir, scriptPath).CombinedOutput()
+	out, err := exec.CommandContext(ctx, osascript, "-e", buildGhosttyLaunchAppleScript(appPath), "--", workDir, scriptPath).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("launch Ghostty via osascript: %w (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("launch Ghostty (%s) via osascript: %w (%s)", appPath, err, strings.TrimSpace(string(out)))
 	}
 	winID := strings.TrimSpace(string(out))
 
@@ -210,7 +297,7 @@ func launchDarwinGhostty(ctx context.Context, osascript string, res resolution, 
 	}
 
 	err = waitForDarwinDone(ctx, donePath)
-	closeDarwinWindow(osascript, buildGhosttyCloseAppleScript(), winID)
+	closeDarwinWindow(osascript, buildGhosttyCloseAppleScript(appPath), winID)
 	return err
 }
 

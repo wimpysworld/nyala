@@ -471,14 +471,17 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 			continue
 		}
 		if runtime.GOOS == "darwin" {
-			switch item.Terminal {
-			case "iterm2", "ghostty":
-				if _, err := exec.LookPath("osascript"); err != nil {
-					return fmt.Errorf("osascript required to launch %s on macOS: %w", item.Terminal, err)
-				}
-			default:
-				return fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, current)", item.Terminal)
+			if _, ok := termPaths[item.Terminal]; ok {
+				continue
 			}
+			if _, err := exec.LookPath("osascript"); err != nil {
+				return fmt.Errorf("osascript required to launch %s on macOS: %w", item.Terminal, err)
+			}
+			appPath, err := resolveDarwinTerminalApp(item.Terminal)
+			if err != nil {
+				return err
+			}
+			termPaths[item.Terminal] = appPath
 			continue
 		}
 		if _, ok := termPaths[item.Terminal]; ok {
@@ -570,7 +573,7 @@ func runMatrix(ctx context.Context, opts matrixOptions, plan []matrixRun) error 
 
 			var runErr error
 			if runtime.GOOS == "darwin" {
-				runErr = launchDarwinTerminal(ctx, item.Terminal, item.Resolution, workDir, childArgs, donePath)
+				runErr = launchDarwinTerminal(ctx, item.Terminal, termPaths[item.Terminal], item.Resolution, workDir, childArgs, donePath)
 			} else {
 				_, termArgs, cerr := terminalCommand(item.Terminal, item.Resolution, workDir, childArgs)
 				if cerr != nil {

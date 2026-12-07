@@ -138,12 +138,12 @@ func TestBuildAllPlan(t *testing.T) {
 			t.Fatalf("darwin %s run must be uncapped, got %v", run.Backend, run.ExtraFlags)
 		}
 	}
-	itermScript := buildITerm2AppleScript(resolution{1920, 1200})
-	if !strings.Contains(itermScript, `tell application id "com.googlecode.iterm2"`) || !strings.Contains(itermScript, "{0, 25, 1920, 1253}") {
+	itermScript := buildITerm2AppleScript("/nix/store/abc-iterm2/Applications/iTerm2.app", resolution{1920, 1200})
+	if !strings.Contains(itermScript, `tell application "/nix/store/abc-iterm2/Applications/iTerm2.app"`) || !strings.Contains(itermScript, "{0, 25, 1920, 1253}") {
 		t.Fatalf("unexpected iTerm2 AppleScript:\n%s", itermScript)
 	}
-	ghosttyLaunch := buildGhosttyLaunchAppleScript()
-	if !strings.Contains(ghosttyLaunch, `tell application id "com.mitchellh.ghostty"`) || !strings.Contains(ghosttyLaunch, "new window with configuration cfg") {
+	ghosttyLaunch := buildGhosttyLaunchAppleScript("/Applications/Ghostty.app")
+	if !strings.Contains(ghosttyLaunch, `tell application "/Applications/Ghostty.app"`) || !strings.Contains(ghosttyLaunch, "new window with configuration cfg") {
 		t.Fatalf("unexpected Ghostty launch AppleScript:\n%s", ghosttyLaunch)
 	}
 	ghosttyResize := buildGhosttyResizeAppleScript(resolution{1920, 1200})
