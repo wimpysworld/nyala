@@ -216,6 +216,7 @@ func TestSHMWriterPersistentDoubleBufferReuse(t *testing.T) {
 	if err := os.Remove(shmPath(name1)); err != nil {
 		t.Fatalf("simulate Kitty unlink name1: %v", err)
 	}
+	w.Ack(1)
 
 	name2, err := w.Write(2, frameB)
 	if err != nil {
@@ -228,8 +229,9 @@ func TestSHMWriterPersistentDoubleBufferReuse(t *testing.T) {
 	if err := os.Remove(shmPath(name2)); err != nil {
 		t.Fatalf("simulate Kitty unlink name2: %v", err)
 	}
+	w.Ack(2)
 
-	// Second write on ID 1 at the same size must reuse the existing anchor slot.
+	// Second write on ID 1 at the same size after Ack must reuse the existing anchor slot.
 	anchorBefore := w.slots[1].anchorPath
 	name3, err := w.Write(1, frameA2)
 	if err != nil {
@@ -245,6 +247,7 @@ func TestSHMWriterPersistentDoubleBufferReuse(t *testing.T) {
 	if err := os.Remove(shmPath(name3)); err != nil {
 		t.Fatalf("simulate Kitty unlink name3: %v", err)
 	}
+	w.Ack(1)
 
 	// Geometry resize on ID 1 must allocate a fresh anchor and unlink the old one.
 	resized := bytes.Repeat([]byte{0xaa, 0xbb, 0xcc, 0xff}, 2048)
@@ -261,6 +264,79 @@ func TestSHMWriterPersistentDoubleBufferReuse(t *testing.T) {
 	got4, err := os.ReadFile(shmPath(name4))
 	if err != nil || !bytes.Equal(got4, resized) {
 		t.Fatalf("resized mismatch: err=%v equal=%v", err, bytes.Equal(got4, resized))
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close() = %v", err)
+	}
+	if entries := listSHMEntries(t); len(entries) != 0 {
+		t.Errorf("orphaned /dev/shm entries after Close: %v", entries)
+	}
+}
+
+// TestSHMWriterUnackedFallbackPreservesOpenInode verifies that reusing an id
+// before the terminal acknowledges the prior transmit never mutates the open
+// backing inode in place (preventing mid-read tearing after ack timeout or on
+// non-acking terminals), and that a subsequent Ack restores persistent reuse.
+func TestSHMWriterUnackedFallbackPreservesOpenInode(t *testing.T) {
+	cleanSHMEntries(t)
+	w := NewSHMWriter()
+
+	frame1 := bytes.Repeat([]byte{0x12, 0x34, 0x56, 0xff}, 1024)
+	frame2 := bytes.Repeat([]byte{0xab, 0xcd, 0xef, 0xff}, 1024)
+	frame3 := bytes.Repeat([]byte{0x99, 0x88, 0x77, 0xff}, 1024)
+
+	name1, err := w.Write(1, frame1)
+	if err != nil {
+		t.Fatalf("Write(1, frame1) = %v", err)
+	}
+	// Simulate a slow terminal that opened and unlinked frame1's name but has
+	// not finished reading from its open descriptor and has not sent OK.
+	openFD, err := os.Open(shmPath(name1))
+	if err != nil {
+		t.Fatalf("open frame1: %v", err)
+	}
+	defer openFD.Close()
+	if err := os.Remove(shmPath(name1)); err != nil {
+		t.Fatalf("unlink frame1: %v", err)
+	}
+
+	// Without Ack(1), the next Write(1, frame2) must fall back to a fresh
+	// immutable inode rather than mutating frame1's backing pages in place.
+	name2, err := w.Write(1, frame2)
+	if err != nil {
+		t.Fatalf("Write(1, frame2) = %v", err)
+	}
+	if w.slots[1] != nil {
+		t.Fatal("unacknowledged Write(1) kept persistent slot active")
+	}
+	got1 := make([]byte, len(frame1))
+	if _, err := openFD.Read(got1); err != nil {
+		t.Fatalf("read held open frame1 fd: %v", err)
+	}
+	if !bytes.Equal(got1, frame1) {
+		t.Fatal("unacknowledged Write(1) mutated frame1's open inode in place")
+	}
+	got2, err := os.ReadFile(shmPath(name2))
+	if err != nil || !bytes.Equal(got2, frame2) {
+		t.Fatalf("frame2 mismatch: err=%v equal=%v", err, bytes.Equal(got2, frame2))
+	}
+	if err := os.Remove(shmPath(name2)); err != nil {
+		t.Fatalf("unlink frame2: %v", err)
+	}
+
+	// Once the terminal acknowledges frame2, persistent slot reuse resumes.
+	w.Ack(1)
+	name3, err := w.Write(1, frame3)
+	if err != nil {
+		t.Fatalf("Write(1, frame3) = %v", err)
+	}
+	if w.slots[1] == nil {
+		t.Fatal("Write(1) after Ack(1) did not re-arm persistent slot")
+	}
+	got3, err := os.ReadFile(shmPath(name3))
+	if err != nil || !bytes.Equal(got3, frame3) {
+		t.Fatalf("frame3 mismatch: err=%v equal=%v", err, bytes.Equal(got3, frame3))
 	}
 
 	if err := w.Close(); err != nil {

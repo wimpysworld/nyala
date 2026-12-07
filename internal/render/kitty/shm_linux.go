@@ -29,6 +29,7 @@ type persistentSHMSlot struct {
 	anchorName string
 	anchorPath string
 	data       []byte
+	inFlight   bool
 }
 
 func (s *persistentSHMSlot) close() error {
@@ -46,11 +47,13 @@ func (s *persistentSHMSlot) close() error {
 		s.anchorName = ""
 		s.anchorPath = ""
 	}
+	s.inFlight = false
 	return errors.Join(errs...)
 }
 
 type shmSlots struct {
 	slots        map[int]*persistentSHMSlot
+	unacked      map[int]bool
 	linkDisabled bool
 }
 
@@ -109,13 +112,31 @@ func linuxSHMPath(pid int, seq uint64) string {
 
 // writePersistent copies data into a persistent mmap slot for id and exposes
 // it under a fresh unique /dev/shm hard link. It returns ok == false when the
-// id exceeds the double-buffer slot cap or when hard-linking is disallowed by
-// the environment, allowing Write to fall back cleanly to writeSHMObject.
+// previous transmit for id has not yet been acknowledged (preventing in-place
+// mutation while a slow or non-acking terminal may still read the old inode),
+// when id exceeds the double-buffer slot cap, or when hard-linking is
+// disallowed by the environment, allowing Write to fall back cleanly to an
+// immutable writeSHMObject.
 func (w *SHMWriter) writePersistent(id int, data []byte) (name string, ok bool, err error) {
-	if w.linkDisabled {
+	if w.linkDisabled || w.unacked[id] {
 		return "", false, nil
 	}
 	slot := w.slots[id]
+	if slot != nil && slot.inFlight {
+		// The terminal has not acknowledged the previous transmit on this id.
+		// Release Nyala's mapping and anchor link (leaving any open terminal fd
+		// on the old unmodified inode intact) and fall back to a fresh immutable
+		// object until Ack(id) clears unacked[id].
+		if cerr := slot.close(); cerr != nil {
+			return "", true, cerr
+		}
+		delete(w.slots, id)
+		if w.unacked == nil {
+			w.unacked = make(map[int]bool, maxPersistentSHMSlots)
+		}
+		w.unacked[id] = true
+		return "", false, nil
+	}
 	if slot == nil && len(w.slots) >= maxPersistentSHMSlots {
 		return "", false, nil
 	}
@@ -159,10 +180,18 @@ func (w *SHMWriter) writePersistent(id int, data []byte) (name string, ok bool, 
 			return "", false, nil
 		}
 		cand := path[len(shmDir)-1:]
+		slot.inFlight = true
 		w.last[id] = cand
 		return cand, true, nil
 	}
 	return "", true, errors.New("kitty: no free shm object link name after 100 attempts")
+}
+
+func (w *SHMWriter) ackSlot(id int) {
+	delete(w.unacked, id)
+	if slot := w.slots[id]; slot != nil {
+		slot.inFlight = false
+	}
 }
 
 func (w *SHMWriter) closeSlots() error {
@@ -173,6 +202,7 @@ func (w *SHMWriter) closeSlots() error {
 		}
 		delete(w.slots, id)
 	}
+	clear(w.unacked)
 	return errors.Join(errs...)
 }
 

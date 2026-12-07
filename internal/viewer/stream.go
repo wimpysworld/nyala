@@ -1643,6 +1643,9 @@ func (s *streamSession) handleKittyResponse(body string) error {
 			if tx.invalidated {
 				return nil
 			}
+			if isOK {
+				s.st.ackKittySHM(id)
+			}
 		}
 	}
 	if isOK {

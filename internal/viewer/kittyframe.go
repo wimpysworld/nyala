@@ -31,6 +31,20 @@ type kittySHMDirectWriter interface {
 	Write(id int, data []byte) (string, error)
 }
 
+// kittySHMAcker is an optional hook implemented by the production SHMWriter
+// so valid terminal OK replies release the double-buffer slot for safe reuse.
+type kittySHMAcker interface {
+	Ack(id int)
+}
+
+// ackKittySHM notifies the shared-memory writer that the terminal acknowledged
+// the latest transmit for image id.
+func (s *State) ackKittySHM(id int) {
+	if acker, ok := s.kittySHM.(kittySHMAcker); ok {
+		acker.Ack(id)
+	}
+}
+
 // liveKittySHMWriter adapts the concrete production writer to the viewer-local
 // object seam.
 type liveKittySHMWriter struct {

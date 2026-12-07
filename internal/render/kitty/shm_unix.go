@@ -113,6 +113,14 @@ func (w *SHMWriter) Write(id int, data []byte) (string, error) {
 	return name, nil
 }
 
+// Ack records that the terminal has finished reading and acknowledged the
+// latest transmitted shared-memory object for image id, allowing its
+// persistent backing slot (when supported) to be reused safely on the next
+// Write for id.
+func (w *SHMWriter) Ack(id int) {
+	w.ackSlot(id)
+}
+
 // Close unlinks every tracked object the terminal never consumed, releases any
 // persistent mappings, and clears the tracking so no orphaned shared-memory
 // entries outlive the session. Objects the terminal already unlinked are
