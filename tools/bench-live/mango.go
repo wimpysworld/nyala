@@ -141,9 +141,7 @@ func enforceMangoGeometry(ctx context.Context, appID string, res resolution, pro
 		if !ok {
 			return
 		}
-		if !apply(c) {
-			return
-		}
+		apply(c)
 	}
 }
 
