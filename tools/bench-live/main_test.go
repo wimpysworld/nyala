@@ -161,6 +161,29 @@ func TestBuildAllPlan(t *testing.T) {
 	}
 }
 
+func TestBuildLaunchScriptForwardsEnv(t *testing.T) {
+	t.Setenv("NYALA_CELL_PX", "10x20")
+	t.Setenv("NYALA_PROFILE", "/tmp/it's a profile")
+	t.Setenv("XDG_DATA_HOME", "/tmp/xdg-data")
+	t.Setenv("CHROME_PATH", "/usr/bin/chromium")
+	t.Setenv("UNRELATED_BENCH_VAR", "ignore-me")
+
+	launchSH := buildLaunchScriptContent("/tmp/work", []string{"/bin/bench-live", "-child"})
+	for _, want := range []string{
+		"export CHROME_PATH='/usr/bin/chromium'\n",
+		"export NYALA_CELL_PX='10x20'\n",
+		`export NYALA_PROFILE='/tmp/it'\''s a profile'` + "\n",
+		"export XDG_DATA_HOME='/tmp/xdg-data'\n",
+	} {
+		if !strings.Contains(launchSH, want) {
+			t.Fatalf("launch script missing %q:\n%s", want, launchSH)
+		}
+	}
+	if strings.Contains(launchSH, "UNRELATED_BENCH_VAR") {
+		t.Fatalf("launch script must not export unrelated env vars:\n%s", launchSH)
+	}
+}
+
 func TestComputeMangoPlacement(t *testing.T) {
 	mon := mangoMonitor{Name: "DP-1", Active: true, X: 0, Y: 0, Width: 3440, Height: 1440}
 

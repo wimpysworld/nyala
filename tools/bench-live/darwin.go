@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -120,14 +122,28 @@ func buildLaunchScriptContent(workDir string, argv []string) string {
 	b.WriteString("cd ")
 	b.WriteString(shellQuote(workDir))
 	b.WriteString(" || exit 1\n")
-	for _, key := range []string{"PATH", "NYALA_BROWSER", "CHROME_PATH"} {
-		if val := os.Getenv(key); val != "" {
-			b.WriteString("export ")
-			b.WriteString(key)
-			b.WriteByte('=')
-			b.WriteString(shellQuote(val))
-			b.WriteByte('\n')
+	envVals := map[string]string{}
+	for _, kv := range os.Environ() {
+		key, val, ok := strings.Cut(kv, "=")
+		if !ok || val == "" {
+			continue
 		}
+		if key != "PATH" && key != "CHROME_PATH" && key != "XDG_DATA_HOME" && !strings.HasPrefix(key, "NYALA_") {
+			continue
+		}
+		if strings.ContainsFunc(key, func(r rune) bool {
+			return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
+		}) {
+			continue
+		}
+		envVals[key] = val
+	}
+	for _, key := range slices.Sorted(maps.Keys(envVals)) {
+		b.WriteString("export ")
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(shellQuote(envVals[key]))
+		b.WriteByte('\n')
 	}
 	// Only strip outer multiplexer markers; keep TERM, TERM_PROGRAM,
 	// ITERM_SESSION_ID, LC_TERMINAL, and GHOSTTY_* set by the newly spawned
