@@ -144,11 +144,7 @@ bench-live workload="aquarium" *flags: build
     if [ "${#args[@]}" -gt 0 ]; then
         first="${args[0]}"
         case "$first" in
-            workload=*)
-                workload="${first#workload=}"
-                args=("${args[@]:1}")
-                ;;
-            backend=*|duration=*|out=*|label=*|terminals=*|resolutions=*|cell=*|-*)
+            workload=*|backend=*|duration=*|out=*|label=*|terminals=*|resolutions=*|cell=*|-*)
                 ;;
             *)
                 workload="$first"
@@ -166,6 +162,7 @@ bench-live workload="aquarium" *flags: build
     nyala_flags=()
     for arg in "${args[@]}"; do
         case "$arg" in
+            workload=*) workload="${arg#workload=}" ;;
             duration=*) duration="${arg#duration=}" ;;
             out=*) out_dir="${arg#out=}" ;;
             label=*) label="${arg#label=}" ;;
