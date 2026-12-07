@@ -8,8 +8,6 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/soniakeys/quant/median"
-
 	"github.com/wimpysworld/nyala/internal/metrics"
 )
 
@@ -111,6 +109,8 @@ type Engine struct {
 	mappingError float64
 	// oldPalette is scratch holding the previous palette during hysteresis.
 	oldPalette color.Palette
+	// mc holds reusable RGB555 histogram storage for median-cut quantisation.
+	mc *medianCutScratch
 }
 
 // Invalidate drops the retained state, so the next frame re-quantises from
@@ -181,14 +181,13 @@ func (e *Engine) Requantise(bounds image.Rectangle, sample *image.RGBA, maxColou
 	if priorValid {
 		e.oldPalette = append(e.oldPalette, e.Palette...)
 	}
-	// The quantiser reads cap, not a count argument, so the capacity must
-	// equal the budget rather than merely reach it. A mode change lowers the
-	// budget, and a palette left over from the wider mode would otherwise
-	// quantise to the old count and push the top register past 255.
-	if cap(e.Palette) != maxColours {
+	if cap(e.Palette) < maxColours {
 		e.Palette = make(color.Palette, 0, maxColours)
 	}
-	e.Palette = median.Quantizer(0).Quantize(e.Palette[:0], sample)
+	if e.mc == nil {
+		e.mc = &medianCutScratch{}
+	}
+	e.Palette = e.mc.quantise(e.Palette[:0], sample, maxColours)
 	FreezeSubJNDRegisters(e.Palette, e.oldPalette)
 	result := comparePaletteRefit(priorValid, e.oldPalette, e.Palette)
 	var lutEqual bool

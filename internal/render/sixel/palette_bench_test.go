@@ -21,7 +21,6 @@ import (
 	goquant "github.com/ericpauley/go-quantize/quantize"
 	"github.com/gen2brain/jpegn"
 	gosixel "github.com/mattn/go-sixel"
-	"github.com/soniakeys/quant/median"
 	xdraw "golang.org/x/image/draw"
 
 	"github.com/wimpysworld/nyala/internal/metrics"
@@ -214,7 +213,9 @@ func (e *paletteBenchEncoder) encode(src *image.RGBA) ([]byte, time.Duration, ti
 	switch e.arm.kind {
 	case "serial":
 		quantSrc, _ := paletteengine.SampleInto(src, nil)
-		palette = median.Quantizer(0).Quantize(make(color.Palette, 0, paletteColours), quantSrc)
+		var eng paletteengine.Engine
+		eng.Requantise(quantSrc.Bounds(), quantSrc, paletteColours)
+		palette = eng.Palette
 	case "64k":
 		palette = samplePaletteBudget(src, 1<<16)
 	case "goquant":
@@ -345,7 +346,7 @@ func encodePaletteBenchJPEG(t *testing.T, src *image.RGBA) []byte {
 
 func samplePaletteBudget(src *image.RGBA, budget int) color.Palette {
 	bounds := src.Bounds()
-	quantSrc := image.Image(src)
+	quantSrc := src
 	if bounds.Dx()*bounds.Dy() > budget {
 		step := 2
 		for (bounds.Dx()/step)*(bounds.Dy()/step) > budget {
@@ -360,7 +361,9 @@ func samplePaletteBudget(src *image.RGBA, budget int) color.Palette {
 		}
 		quantSrc = sample
 	}
-	return median.Quantizer(0).Quantize(make(color.Palette, 0, paletteColours), quantSrc)
+	var eng paletteengine.Engine
+	eng.Requantise(quantSrc.Bounds(), quantSrc, paletteColours)
+	return eng.Palette
 }
 
 func serialPaletteLUT(palette color.Palette) []uint8 {
