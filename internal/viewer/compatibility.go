@@ -13,6 +13,8 @@ type terminalCompatibility struct {
 	rio04                     bool
 	sixelSyncUpdatesDisabled  bool
 	iterm2SyncUpdatesDisabled bool
+	iterm2PacingRequired      bool
+	iterm2KittyDisabled       bool
 	titlePopIgnored           bool
 }
 
@@ -24,6 +26,8 @@ func resolveTerminalCompatibility(termID string, environ []string) terminalCompa
 	compat := terminalCompatibility{
 		sixelSyncUpdatesDisabled:  disableSixelSyncUpdates(termID),
 		iterm2SyncUpdatesDisabled: disableITerm2SyncUpdates(termID, environ),
+		iterm2PacingRequired:      iterm2VersionBelow(termID, environ, 3, 7, 0),
+		iterm2KittyDisabled:       iterm2VersionBelow(termID, environ, 3, 7, 3),
 		titlePopIgnored:           titlePopIgnoredTerminal(termID),
 	}
 	if strings.TrimSpace(termID) != "" {
@@ -55,6 +59,59 @@ func disableITerm2SyncUpdates(termID string, environ []string) bool {
 	if strings.TrimSpace(termID) != "" {
 		return terminalNameToken(termID) == "iterm2"
 	}
+	return iterm2EnvironmentFallback(environ)
+}
+
+// iterm2VersionBelow reports whether the terminal is iTerm2 older than
+// wantMajor.wantMinor.wantPatch. XTVERSION is authoritative when present; when
+// absent, TERM_PROGRAM=iTerm.app or LC_TERMINAL=iTerm2 applies conservatively.
+func iterm2VersionBelow(termID string, environ []string, wantMajor, wantMinor, wantPatch int) bool {
+	if strings.TrimSpace(termID) != "" {
+		major, minor, patch, ok := parseITerm2Version(termID)
+		if !ok {
+			return false
+		}
+		if major != wantMajor {
+			return major < wantMajor
+		}
+		if minor != wantMinor {
+			return minor < wantMinor
+		}
+		return patch < wantPatch
+	}
+	return iterm2EnvironmentFallback(environ)
+}
+
+func parseITerm2Version(identity string) (major, minor, patch int, ok bool) {
+	fields := strings.Fields(identity)
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "iterm2") {
+		return 0, 0, 0, false
+	}
+	version := strings.TrimPrefix(strings.ToLower(fields[1]), "v")
+	version, _, _ = strings.Cut(version, "-")
+	version, _, _ = strings.Cut(version, "+")
+	parts := strings.Split(version, ".")
+	if len(parts) < 2 {
+		return 0, 0, 0, false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	minor, err = strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	if len(parts) >= 3 {
+		patch, err = strconv.Atoi(parts[2])
+		if err != nil {
+			return 0, 0, 0, false
+		}
+	}
+	return major, minor, patch, true
+}
+
+func iterm2EnvironmentFallback(environ []string) bool {
 	for _, kv := range environ {
 		name, value, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -138,6 +195,14 @@ func (c terminalCompatibility) sixelAllowed() bool {
 	return !c.rio04
 }
 
+// kittyAllowed reports whether a detected Kitty graphics capability is usable.
+// iTerm2 releases before 3.7.3 cache every Kitty frame's MTLTexture by
+// per-frame UUID without eviction, leaking gigabytes of GPU memory during
+// live streaming.
+func (c terminalCompatibility) kittyAllowed() bool {
+	return !c.iterm2KittyDisabled
+}
+
 // trueColourAllowed reports whether truecolour Block rendering is usable. Rio
 // 0.4.x is excluded because its append-only style table is exhausted by
 // truecolour Block frames. The auto colour resolution and the Alt+C cycle both
@@ -189,11 +254,15 @@ func (s *State) configureColour(flag string, environ []string, detected ColourMo
 }
 
 // validateForcedBackend applies terminal-specific errors before the generic
-// capability check. Rio 0.4.x advertises Sixel but draws no image, so an explicit
-// request points to its working alternatives.
+// capability check. Rio 0.4.x advertises Sixel but draws no image, and iTerm2
+// before 3.7.3 leaks GPU textures on Kitty graphics, so an explicit request
+// points to their working alternatives.
 func (s *State) validateForcedBackend(mode string) error {
 	if s.compat.rio04 && mode == ModeSixel {
 		return fmt.Errorf("viewer: Rio 0.4.x does not render Sixel images; use --backend=kitty or --backend=block")
+	}
+	if s.compat.iterm2KittyDisabled && mode == ModeKitty {
+		return fmt.Errorf("viewer: iTerm2 before 3.7.3 leaks GPU textures on Kitty graphics; upgrade iTerm2 or use --backend=iterm2 or --backend=block")
 	}
 	return ValidateForcedBackend(mode, s.Enabled)
 }

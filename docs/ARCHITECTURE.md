@@ -1841,11 +1841,16 @@ wraps Chromium's base64 JPEG q90 payload verbatim with cell-sized `width`,
 re-encode. Before writing any bytes, it validates strict standard base64 framing
 and the container magic/trailer bytes in bounded 64 KiB chunks through pooled
 scratch and `emmansun/base64`. `internal/viewer/compatibility.go` disables DEC 2026 synchronised updates for
-`BackendITerm2` on iTerm2 itself, because iTerm2's `temporaryDoubleBuffer`
-freezes Metal on the previous grid across BSU/ESU while the incoming `File=`
-sync runs `releaseOverwrittenImagesIn:` against the live grid only. An offline
-`Renderer` encodes `render.Frame` images for the browser-free harness and
-`internal/iterm2interop` protocol gate.
+`BackendITerm2` on iTerm2 itself (where `temporaryDoubleBuffer` freezes Metal
+on the previous grid across BSU/ESU while `releaseOverwrittenImagesIn:` frees
+overwritten image codes), scopes a write-scaled post-write settle gate (`34 ms`
+floor, `4x` write duration, `250 ms` cap) strictly to `iTerm2 < 3.7` so Metal's
+3-frame-in-flight pipeline does not flash brown missing-image placeholders
+while leaving `iTerm2 >= 3.7` and all other terminals unthrottled, and excludes
+`BackendKitty` on `iTerm2 < 3.7.3` because earlier releases cache every Kitty
+frame's `MTLTexture` by UUID without eviction. An offline `Renderer` encodes
+`render.Frame` images for the browser-free harness and `internal/iterm2interop`
+protocol gate.
 
 ### Sixel
 

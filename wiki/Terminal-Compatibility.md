@@ -27,7 +27,7 @@ Sixel frame rates vary widely across terminals because the emulator parser sets 
 > **Rio 0.4.x.** Rio advertises Sixel but does not render it, so Nyala excludes Sixel from auto backend selection. Rio's style table caps truecolour, so auto colour uses the xterm-256 palette. `--color=256` and `--color=grey` remain available. `--color=truecolor` is rejected. Kitty graphics work, with the live fps badge omitted.
 
 > [!NOTE]
-> **iTerm2 3.6.x.** Nyala omits DEC 2026 synchronised updates on `BackendITerm2` when running in iTerm2 so `temporaryDoubleBuffer` does not hold an overwritten grid for Metal. Normal browsing renders cleanly over `OSC 1337 File=` JPEG q90. Rapid 60 fps full-viewport animation triggers upstream iTerm2 3.6.x brown placeholder flashes (`[NSColor brownColor]` in `iTermImageRenderer.m`) when `releaseOverwrittenImagesIn:` frees an overwritten `iTermImageMark` while Metal still has frames in flight. Nyala leaves `BackendITerm2` unthrottled rather than adding an artificial frame-rate cap.
+> **iTerm2 3.6.x.** Nyala omits DEC 2026 synchronised updates on `BackendITerm2` in iTerm2 and scopes a write-scaled post-write settle gate (`34 ms` floor, `4x` write duration, `250 ms` cap) strictly to `iTerm2 < 3.7` so rapid full-viewport updates do not trigger iTerm2 3.6.x's upstream Metal brown-placeholder race (`releaseOverwrittenImagesIn:` freeing overwritten `iTermImageMark` codes while Metal has frames in flight). `iTerm2 3.7+` and all other `OSC 1337` terminals remain unthrottled. Nyala also excludes Kitty graphics on `iTerm2 < 3.7.3` because earlier releases cache every Kitty frame's `MTLTexture` without eviction.
 
 ## Multiplexers
 
@@ -94,7 +94,7 @@ The direct-terminal `OSC 1337 File=` backend uses the `OSC 1337 ReportCellSize` 
 
 | Terminal | Version | Font path | Multiplexer | Mode | Result |
 | --- | --- | --- | --- | --- | --- |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) renders cleanly. WebGL Aquarium runs at 59.6 fps (`1250x700`) and 27.8 fps (`1890x1180`) with upstream iTerm2 3.6.x brown placeholder flashes on rapid full-viewport overwrites. Owner-tested 2026-12-07 |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) and WebGL Aquarium (`23.9 fps` @ `1250x700`, `13.4 fps` @ `1890x1180` under the `iTerm2 < 3.7` settle gate) render without brown placeholder flashes. Owner-tested 2026-12-07 |
 
 ### Kitty graphics passthrough in tmux
 

@@ -185,7 +185,7 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 // capability.
 func enabledBackends(res probeResult, compat terminalCompatibility) []Backend {
 	enabled := []Backend{}
-	if res.Kitty {
+	if res.Kitty && compat.kittyAllowed() {
 		enabled = append(enabled, BackendKitty)
 	}
 	if res.ITerm2 {

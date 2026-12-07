@@ -608,6 +608,13 @@ type streamSession struct {
 	// frame under 30 fps write-pressure adaptation, so the writer returns its
 	// write duration and handoff stamps the direct settle timer. Producer only.
 	assembledDirectSixel bool
+	// assembledITerm2Paced marks an iTerm2 OSC 1337 frame emitted on iTerm2
+	// releases before 3.7 that require the post-write settle gate to avoid
+	// iTerm2's releaseOverwrittenImagesIn Metal brown-placeholder race.
+	// Producer only.
+	assembledITerm2Paced bool
+	iterm2InFlight       bool
+	iterm2NextEmit       time.Time
 	// assembledTmuxKitty records a Kitty paint for the writer to commit.
 	assembledTmuxKitty tmuxKittyWrite
 	// lastTmuxSixel is the instant of the last tmux Sixel frame handoff; the
@@ -1001,7 +1008,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 		// time bounds the in-flight buffers to two. The kitty-shm ack gate holds
 		// the encode back while one shm transmit is unacknowledged, so at most
 		// one shm frame is in flight and pty latency cannot build.
-		if s.assembled == nil && havePending && len(avail) > 0 && !s.kittySHMGated() && !s.tmuxSixelGated() {
+		if s.assembled == nil && havePending && len(avail) > 0 && !s.kittySHMGated() && !s.tmuxSixelGated() && !s.iterm2Gated() {
 			buf := avail[len(avail)-1]
 			avail = avail[:len(avail)-1]
 			// Transfer ownership before assembly. renderStreamFrame releases the
@@ -1035,6 +1042,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			item = writeItem{
 				buf: s.assembled, encodeMS: s.assembledEncodeMS, timed: s.assembledTimed,
 				tmuxSixel: s.assembledTmuxSixel, directSixel: s.assembledDirectSixel,
+				iterm2Paced:    s.assembledITerm2Paced,
 				kittySHM:       s.assembledSHM.id != 0,
 				tmuxKitty:      s.assembledTmuxKitty,
 				pressureSample: s.assembledPressureSample, pressureGen: s.assembledPressureGen,
@@ -1042,9 +1050,9 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 		}
 
 		// While a pacing gate alone holds back a pending frame, wake at the
-		// gate deadline so a lost acknowledgement (kitty shm) or an elapsed
-		// emit interval (tmux Sixel) releases the frame without needing
-		// another event. A nil channel never fires.
+		// gate deadline so a lost acknowledgement (kitty shm), an elapsed
+		// emit interval (tmux Sixel), or an iTerm2 < 3.7 post-write settle
+		// window releases the frame without needing another event. A nil channel never fires.
 		var gateC <-chan time.Time
 		if s.assembled == nil && havePending && len(avail) > 0 {
 			switch {
@@ -1052,6 +1060,8 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 				gateC = time.After(time.Until(s.kittyShmDeadline))
 			case s.tmuxSixelGated():
 				gateC = time.After(s.tmuxSixelInterval() - time.Since(s.lastTmuxSixel))
+			case s.iterm2Gated() && !s.iterm2InFlight:
+				gateC = time.After(time.Until(s.iterm2NextEmit))
 			}
 		}
 
@@ -1089,6 +1099,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			s.markKittySHMHandoff()
 			s.markTmuxSixelHandoff()
 			s.markDirectSixelHandoff()
+			s.markITerm2Handoff()
 		case <-gateC:
 			// The deadline passed; the next kittySHMGated call clears the gate.
 		case <-settleC:
@@ -1111,6 +1122,7 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 			s.assembledTimed = false
 			s.assembledTmuxSixel = s.st.mux == muxTmux
 			s.assembledDirectSixel = false
+			s.assembledITerm2Paced = false
 			s.assembledTmuxKitty = 0
 		case <-winch:
 			if err := s.resize(); err != nil {
@@ -1194,6 +1206,9 @@ func (s *streamSession) loop(winch <-chan os.Signal, keys <-chan keyEvent) error
 				s.recordTmuxSixelWrite(fi.writeDur)
 			} else if fi.directSixel {
 				s.recordDirectSixelWrite(fi.writeDur)
+			}
+			if fi.iterm2Paced {
+				s.recordITerm2WriteDone(fi.writeDur)
 			}
 			s.observeWritePressure(fi)
 			avail = append(avail, fi.buf)
@@ -1533,6 +1548,47 @@ func (s *streamSession) markTmuxSixelHandoff() {
 	s.lastTmuxSixel = time.Now()
 }
 
+// iTerm2 < 3.7 post-write settle bounds. On iTerm2 3.6.x, every OSC 1337
+// File=inline=1 frame allocates a fresh iTermImageMark whose dealloc calls
+// ReleaseImage(code) immediately when the next frame overwrites the viewport,
+// racing Metal's 3-frame-in-flight pipeline and flashing solid brown
+// placeholders. Waiting at least 34 ms (4x measured write duration, capped at
+// 250 ms) after each write finishes closes that race strictly on affected
+// iTerm2 < 3.7 versions while leaving iTerm2 3.7+ and all other terminals
+// unthrottled.
+const (
+	iterm2MinSettle  = 34 * time.Millisecond
+	iterm2MaxSettle  = 250 * time.Millisecond
+	iterm2WriteScale = 4
+)
+
+func iterm2SettleDelay(writeDur time.Duration) time.Duration {
+	return min(max(iterm2MinSettle, writeDur*iterm2WriteScale), iterm2MaxSettle)
+}
+
+func (s *streamSession) iterm2Gated() bool {
+	if s.st.Backend != BackendITerm2 || !s.st.compat.iterm2PacingRequired {
+		return false
+	}
+	if s.iterm2InFlight {
+		return true
+	}
+	return !s.iterm2NextEmit.IsZero() && time.Now().Before(s.iterm2NextEmit)
+}
+
+func (s *streamSession) markITerm2Handoff() {
+	if !s.assembledITerm2Paced {
+		return
+	}
+	s.assembledITerm2Paced = false
+	s.iterm2InFlight = true
+}
+
+func (s *streamSession) recordITerm2WriteDone(writeDur time.Duration) {
+	s.iterm2InFlight = false
+	s.iterm2NextEmit = time.Now().Add(iterm2SettleDelay(writeDur))
+}
+
 // tmuxSixelSettleIntervals is how many effective pacing intervals the tmux
 // Sixel stream must stay idle after the last handoff before the blurred last
 // frame is re-emitted at full quality: two, so the settle can never race the
@@ -1869,6 +1925,7 @@ func (s *streamSession) assemble(buf *bytes.Buffer, frame render.Frame) (encodeM
 	s.markKittySHMAssembled(s.st.takeKittySHMID())
 	s.assembledTmuxSixel = nonScrollingSixel && s.st.mux == muxTmux
 	s.assembledDirectSixel = nonScrollingSixel && s.st.mux == muxNone && s.st.sixelBudget.directAdaptive && s.st.sixelBudget.limit == 0
+	s.assembledITerm2Paced = s.st.Backend == BackendITerm2 && s.st.compat.iterm2PacingRequired && frame.EncodedPNG != ""
 	s.assembledTmuxKitty = 0
 	if s.st.kittyTmux && s.st.kittyID != previousKittyID {
 		s.assembledTmuxKitty = tmuxKittyPaint
@@ -1906,6 +1963,7 @@ func (s *streamSession) flushAssembled() {
 	s.writer.send(writeItem{
 		buf: s.assembled, encodeMS: s.assembledEncodeMS, timed: s.assembledTimed,
 		tmuxSixel: s.assembledTmuxSixel, directSixel: s.assembledDirectSixel,
+		iterm2Paced:    s.assembledITerm2Paced,
 		kittySHM:       s.assembledSHM.id != 0,
 		tmuxKitty:      s.assembledTmuxKitty,
 		pressureSample: s.assembledPressureSample, pressureGen: s.assembledPressureGen,
@@ -1915,6 +1973,7 @@ func (s *streamSession) flushAssembled() {
 	s.markKittySHMHandoff()
 	s.markTmuxSixelHandoff()
 	s.markDirectSixelHandoff()
+	s.markITerm2Handoff()
 }
 
 // emitControl routes a one-off terminal write (a resize clear, a kitty reset, or a

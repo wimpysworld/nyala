@@ -96,6 +96,85 @@ func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 	}
 }
 
+// TestITerm2VersionCompatibility catches broken XTVERSION version thresholds
+// for iTerm2 < 3.7.0 OSC 1337 pacing and iTerm2 < 3.7.3 Kitty GPU texture-leak
+// exclusion, or unintended throttling on iTerm2 3.7+ and other terminals.
+func TestITerm2VersionCompatibility(t *testing.T) {
+	cases := []struct {
+		name      string
+		termID    string
+		environ   []string
+		wantPace  bool
+		wantNoKit bool
+	}{
+		{"iTerm2 3.6.10", "iTerm2 3.6.10", nil, true, true},
+		{"iTerm2 3.7.0", "iTerm2 3.7.0", nil, false, true},
+		{"iTerm2 3.7.2", "iTerm2 3.7.2", nil, false, true},
+		{"iTerm2 3.7.3", "iTerm2 3.7.3", nil, false, false},
+		{"iTerm2 3.7.9-beta1", "iTerm2 3.7.9-beta1", nil, false, false},
+		{"WezTerm overrides iTerm env", "WezTerm 20240203", []string{"TERM_PROGRAM=iTerm.app"}, false, false},
+		{"TERM_PROGRAM fallback", "", []string{"TERM_PROGRAM=iTerm.app"}, true, true},
+		{"LC_TERMINAL fallback", "", []string{"LC_TERMINAL=iTerm2"}, true, true},
+		{"Ghostty unaffected", "ghostty 1.4.0", nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			compat := resolveTerminalCompatibility(tc.termID, tc.environ)
+			if compat.iterm2PacingRequired != tc.wantPace {
+				t.Fatalf("iterm2PacingRequired = %v, want %v", compat.iterm2PacingRequired, tc.wantPace)
+			}
+			if compat.iterm2KittyDisabled != tc.wantNoKit {
+				t.Fatalf("iterm2KittyDisabled = %v, want %v", compat.iterm2KittyDisabled, tc.wantNoKit)
+			}
+		})
+	}
+
+	// iTerm2 3.6.10 excludes Kitty and falls through to iTerm2, while 3.7.3+ keeps Kitty first.
+	detected := probeResult{Kitty: true, ITerm2: true}
+	oldBackends := enabledBackends(detected, resolveTerminalCompatibility("iTerm2 3.6.10", nil))
+	if len(oldBackends) != 2 || oldBackends[0] != BackendITerm2 || oldBackends[1] != BackendBlock {
+		t.Fatalf("iTerm2 3.6.10 backends = %v, want [iterm2 block]", oldBackends)
+	}
+	newBackends := enabledBackends(detected, resolveTerminalCompatibility("iTerm2 3.7.3", nil))
+	if len(newBackends) != 3 || newBackends[0] != BackendKitty || newBackends[1] != BackendITerm2 || newBackends[2] != BackendBlock {
+		t.Fatalf("iTerm2 3.7.3 backends = %v, want [kitty iterm2 block]", newBackends)
+	}
+
+	st := NewState(40, 12)
+	st.setTerminalCompatibility("iTerm2 3.6.10", nil)
+	st.SetEnabled(oldBackends)
+	if err := st.validateForcedBackend(ModeKitty); err == nil || !strings.Contains(err.Error(), "3.7.3") {
+		t.Fatalf("forced Kitty on iTerm2 3.6.10 error = %v, want 3.7.3 message", err)
+	}
+
+	// Post-write settle gate activates only when iterm2PacingRequired is set.
+	st.Backend = BackendITerm2
+	sess := &streamSession{st: &st}
+	sess.assembledITerm2Paced = true
+	sess.markITerm2Handoff()
+	if !sess.iterm2Gated() {
+		t.Fatal("iTerm2 3.6.10 must gate while write is in flight")
+	}
+	sess.recordITerm2WriteDone(15 * time.Millisecond)
+	if !sess.iterm2Gated() {
+		t.Fatal("iTerm2 3.6.10 must gate during post-write settle window")
+	}
+	if got := iterm2SettleDelay(7 * time.Millisecond); got != iterm2MinSettle {
+		t.Fatalf("iterm2SettleDelay(7ms) = %s, want %s", got, iterm2MinSettle)
+	}
+	if got := iterm2SettleDelay(17 * time.Millisecond); got != 68*time.Millisecond {
+		t.Fatalf("iterm2SettleDelay(17ms) = %s, want 68ms", got)
+	}
+	if got := iterm2SettleDelay(time.Second); got != iterm2MaxSettle {
+		t.Fatalf("iterm2SettleDelay(1s) = %s, want %s", got, iterm2MaxSettle)
+	}
+
+	st.setTerminalCompatibility("iTerm2 3.7.0", nil)
+	if sess.iterm2Gated() {
+		t.Fatal("iTerm2 3.7.0 must not be gated by iterm2Gated")
+	}
+}
+
 func TestRio04XTVERSIONRange(t *testing.T) {
 	cases := []struct {
 		identity string
