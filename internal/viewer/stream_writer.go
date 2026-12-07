@@ -15,19 +15,21 @@ func msSince(start time.Time) float64 {
 // time; the writer returns the buffer on free after the write. A control item
 // carries one-off bytes (ctrl) for a resize clear, a kitty reset, or a bar repaint;
 // it owns no pooled buffer, so the writer emits it and returns nothing. timed
-// gates the write-phase clock read to the armed fps meter. tmuxSixel marks a
-// tmux Sixel frame, whose write is timed unconditionally because the adaptive
-// pacing gate feeds on the duration even with the fps meter off. kittySHM marks
-// a Kitty shared-memory frame so a failed write keeps that provenance after the
-// producer's acknowledgement state changes. pressureSample requests one sampled
-// duration for the write-pressure observer. tmuxKitty records whether the item
-// paints a Kitty image or resets its images and cells.
+// gates the write-phase clock read to the armed fps meter. tmuxSixel and
+// directSixel mark Sixel frames whose writes are timed unconditionally because
+// the tmux pacing gate and direct 30 fps downscale ladder feed on write duration
+// even with the fps meter off. kittySHM marks a Kitty shared-memory frame so a
+// failed write keeps that provenance after the producer's acknowledgement state
+// changes. pressureSample requests one sampled duration for the Block
+// write-pressure observer. tmuxKitty records whether the item paints a Kitty
+// image or resets its images and cells.
 type writeItem struct {
 	buf            *bytes.Buffer
 	ctrl           []byte
 	encodeMS       float64
 	timed          bool
 	tmuxSixel      bool
+	directSixel    bool
 	kittySHM       bool
 	tmuxKitty      tmuxKittyWrite
 	pressureSample bool
@@ -48,9 +50,9 @@ func (f writeFailure) Unwrap() error { return f.err }
 
 // freeItem returns a drained frame buffer to the producer with the frame's encode
 // and write times. The producer reuses the buffer and records the paint split on
-// its own goroutine, because the fps meter is single-goroutine. A tmuxSixel or
-// pressureSample item carries the write duration for its observer, zero on a
-// failed write.
+// its own goroutine, because the fps meter is single-goroutine. A tmuxSixel,
+// directSixel, or pressureSample item carries the write duration for its
+// observer, zero on a failed write.
 type freeItem struct {
 	buf            *bytes.Buffer
 	encodeMS       float64
@@ -58,6 +60,7 @@ type freeItem struct {
 	writeDur       time.Duration
 	timed          bool
 	tmuxSixel      bool
+	directSixel    bool
 	pressureSample bool
 	pressureGen    uint64
 }
@@ -97,8 +100,8 @@ func newStreamWriter(tty io.Writer) *streamWriter {
 }
 
 // run emits each queued item to the terminal in order until ready closes. It times
-// only the io.Write (the terminal flush) when the item is timed, a tmux Sixel
-// frame, or a selected pressure sample. The fps meter attributes write time apart
+// only the io.Write (the terminal flush) when the item is timed, a tmux Sixel or
+// direct Sixel frame, or a selected pressure sample. The fps meter attributes write time apart
 // from the producer's encode, while the two observers receive one shared duration.
 // On the first write error, or a short write (n < len with a nil error, which
 // tears the frame tail), it records the error once on errc, then discards later
@@ -115,7 +118,7 @@ func (w *streamWriter) run() {
 		var writeMS float64
 		var writeDur time.Duration
 		if !failed {
-			clocked := item.timed || item.tmuxSixel || item.pressureSample
+			clocked := item.timed || item.tmuxSixel || item.directSixel || item.pressureSample
 			var start time.Time
 			if clocked {
 				start = w.now()
@@ -140,7 +143,7 @@ func (w *streamWriter) run() {
 			}
 		}
 		if item.buf != nil {
-			w.free <- freeItem{buf: item.buf, encodeMS: item.encodeMS, writeMS: writeMS, writeDur: writeDur, timed: item.timed, tmuxSixel: item.tmuxSixel, pressureSample: item.pressureSample, pressureGen: item.pressureGen}
+			w.free <- freeItem{buf: item.buf, encodeMS: item.encodeMS, writeMS: writeMS, writeDur: writeDur, timed: item.timed, tmuxSixel: item.tmuxSixel, directSixel: item.directSixel, pressureSample: item.pressureSample, pressureGen: item.pressureGen}
 		}
 	}
 }

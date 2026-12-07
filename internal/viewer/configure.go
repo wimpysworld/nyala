@@ -3,6 +3,7 @@ package viewer
 import (
 	"os"
 	"runtime"
+	"slices"
 
 	cterm "github.com/charmbracelet/x/term"
 )
@@ -169,7 +170,12 @@ func configureBackends(st *State, tty *os.File, cols, rows int, colourFlag, tran
 	// query, so multiplexer sessions record no palette support.
 	st.paletteQueryOK = res.PaletteQueryOK
 
-	st.SetEnabled(enabledBackends(res, st.compat))
+	enabled := enabledBackends(res, st.compat)
+	if slices.Contains(enabled, BackendSixel) {
+		st.sixelBudget.directAdaptive = true
+		st.sixelBudget.debug = os.Getenv(debugTimingEnv) != ""
+	}
+	st.SetEnabled(enabled)
 	return nil
 }
 

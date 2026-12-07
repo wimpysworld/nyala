@@ -48,6 +48,18 @@ func writeSHMObject(data []byte) (string, error) {
 	return obj.Name(), nil
 }
 
+type shmSlots struct{}
+
+func (w *SHMWriter) writePersistent(int, []byte) (string, bool, error) {
+	return "", false, nil
+}
+
+func (w *SHMWriter) closeSlots() error {
+	return nil
+}
+
+func (w *SHMWriter) ackSlot(int) {}
+
 func unlinkSHM(name string) error {
 	if err := posixshm.Unlink(name); err != nil {
 		return fmt.Errorf("kitty: unlink shm object %s: %w", name, err)

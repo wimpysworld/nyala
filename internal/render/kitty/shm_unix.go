@@ -63,6 +63,7 @@ func (o *SHMObject) Close() error {
 // use; the viewer drives it from one goroutine.
 type SHMWriter struct {
 	last map[int]string
+	shmSlots
 }
 
 // NewSHMWriter returns a writer with no tracked objects.
@@ -88,11 +89,17 @@ func (w *SHMWriter) Create(id, size int) (*SHMObject, error) {
 	return obj, nil
 }
 
-// Write creates a new shared-memory object holding data for the given
+// Write publishes data into a POSIX shared-memory object for the given
 // double-buffer image id, unlinks any unconsumed predecessor tracked under id,
 // and returns the new POSIX object name. Data must be non-empty. A write
 // failure leaves nothing behind.
 func (w *SHMWriter) Write(id int, data []byte) (string, error) {
+	if len(data) == 0 {
+		return "", fmt.Errorf("kitty: shm object size %d, want positive", len(data))
+	}
+	if name, ok, err := w.writePersistent(id, data); ok || err != nil {
+		return name, err
+	}
 	name, err := writeSHMObject(data)
 	if err != nil {
 		return "", err
@@ -106,9 +113,18 @@ func (w *SHMWriter) Write(id int, data []byte) (string, error) {
 	return name, nil
 }
 
-// Close unlinks every tracked object the terminal never consumed and clears
-// the tracking, so no orphaned shared-memory entries outlive the session.
-// Objects the terminal already unlinked are skipped silently.
+// Ack records that the terminal has finished reading and acknowledged the
+// latest transmitted shared-memory object for image id, allowing its
+// persistent backing slot (when supported) to be reused safely on the next
+// Write for id.
+func (w *SHMWriter) Ack(id int) {
+	w.ackSlot(id)
+}
+
+// Close unlinks every tracked object the terminal never consumed, releases any
+// persistent mappings, and clears the tracking so no orphaned shared-memory
+// entries outlive the session. Objects the terminal already unlinked are
+// skipped silently.
 func (w *SHMWriter) Close() error {
 	var errs []error
 	for id, name := range w.last {
@@ -116,6 +132,9 @@ func (w *SHMWriter) Close() error {
 			errs = append(errs, err)
 		}
 		delete(w.last, id)
+	}
+	if err := w.closeSlots(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

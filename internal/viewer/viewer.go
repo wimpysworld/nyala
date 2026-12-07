@@ -590,7 +590,7 @@ func (s *State) renderStreamFrame(frame render.Frame, w io.Writer, kittyBelowTex
 		s.sixelEnc = &sixel.Renderer{}
 	}
 	img = s.fitSixelToGrid(img)
-	if s.sixelBudget.limit > 0 {
+	if s.sixelBudget.active() {
 		return s.renderSixelBudgeted(img, frame.Release != nil, w)
 	}
 	return s.sixelEnc.Render(render.Frame{Img: img}, w)

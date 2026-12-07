@@ -107,15 +107,35 @@ var sixelDownscaleLadder = [...]float64{1, 1.5, 2, 3, 4, 8, 16, 32}
 
 const sixelMotionMaxIdx = 4
 
-// sixelBudget is the tmux Sixel byte-budget state the viewer keeps across
-// frames. A zero limit disables the machinery, so every non-tmux path pays
-// one integer check. The encode buffer and the two scale destinations are
-// reused across frames on the single draw goroutine.
+// Direct-terminal Sixel motion adaptation targets a 30 fps ceiling (~33 ms per
+// frame write) while keeping the full 256-colour palette. Writes comfortably
+// below directSixelProbeBand (~20 ms) allow a sharper probe; idle motion snaps
+// back to 1.0x native pixels after directSixelSettleDelay.
+const (
+	directSixelTargetWrite = 33 * time.Millisecond
+	directSixelProbeBand   = 20 * time.Millisecond
+	directSixelSettleDelay = 150 * time.Millisecond
+)
+
+// directSixelDownscaleLadder is the gentler motion ladder for direct Sixel
+// terminals: 1080p/1440p stays at 1.0x whenever writes fit inside 33 ms, and
+// ultrawide motion steps down only as little as needed while retaining all 256
+// palette entries.
+var directSixelDownscaleLadder = [...]float64{1, 1.25, 1.5, 2}
+
+const directSixelMaxIdx = len(directSixelDownscaleLadder) - 1
+
+// sixelBudget is the Sixel write-pressure and byte-budget state the viewer
+// keeps across frames. Under tmux, limit > 0 enforces byte caps and pacing;
+// on direct Sixel terminals, directAdaptive adapts the downscale ladder to
+// keep writes within the 30 fps target with no byte cap. When both are off
+// (default NewState, offline tests, diagnostics), the path pays one check.
 type sixelBudget struct {
-	limit     int  // motion byte target; 0 disables budgeting
-	hardLimit int  // maximum size of a complete DCS
-	idx       int  // motion ladder index, remembered across frames
-	hasFrame  bool // a Sixel frame fits the current geometry and backend stint
+	limit          int  // tmux motion byte target; 0 disables byte budgeting
+	hardLimit      int  // tmux maximum size of a complete DCS
+	directAdaptive bool // direct-terminal 30 fps write-pressure adaptation
+	idx            int  // motion ladder index, remembered across frames
+	hasFrame       bool // a Sixel frame fits the current geometry and backend stint
 
 	// minInterval is the resolved tmux Sixel pacing floor, written once at
 	// configure time by resolveTmuxSixelMinInterval (250 ms on tmux 3.7 and
@@ -192,9 +212,11 @@ type sixelBudget struct {
 	// Consuming it clears it.
 	resumeIdx int
 
-	buf    bytes.Buffer // reused whole-frame encode buffer the budget measures
-	small  *image.RGBA  // reused downscale destination
-	fitted *image.RGBA  // reused upscale-back destination
+	buf       bytes.Buffer // reused whole-frame encode buffer the budget measures
+	small     *image.RGBA  // reused downscale destination for generic image fallback
+	fitted    *image.RGBA  // reused bucket-blur destination for RGBA inputs
+	ycbcr     *image.YCbCr // reused bucket-blur destination for 4:2:0 YCbCr inputs
+	settleImg *image.RGBA  // reused copy buffer for pooled or scratch-backed settle sources
 
 	// lastImg retains the source of the last emitted frame if it was blurred.
 	// A rejected frame does not replace the image on screen.
@@ -217,12 +239,47 @@ func (b *sixelBudget) floor() time.Duration {
 	return tmuxSixelMinInterval
 }
 
+// active reports whether either tmux budgeting or direct Sixel motion
+// adaptation is armed.
+func (b *sixelBudget) active() bool {
+	return b.limit > 0 || b.directAdaptive
+}
+
+// maxMotionIdx returns the highest motion-ladder index for the active mode.
+func (b *sixelBudget) maxMotionIdx() int {
+	if b.directAdaptive && b.limit == 0 {
+		return directSixelMaxIdx
+	}
+	return sixelMotionMaxIdx
+}
+
+// factorAt returns the downscale factor at idx for the active mode.
+func (b *sixelBudget) factorAt(idx int) float64 {
+	if b.directAdaptive && b.limit == 0 {
+		return directSixelDownscaleLadder[idx]
+	}
+	return sixelDownscaleLadder[idx]
+}
+
 // probeBand returns the write-duration ceiling of the probe machinery:
-// sixelProbeWriteFraction of the resolved pacing floor (150 ms at the 250 ms
-// floor, 180 ms at the legacy 300 ms floor). It gates firing a sharper probe
-// and judges a pending trial.
+// directSixelProbeBand (~20 ms) on direct Sixel terminals, or
+// sixelProbeWriteFraction of the resolved pacing floor under tmux (150 ms at
+// the 250 ms floor, 180 ms at the legacy 300 ms floor). It gates firing a
+// sharper probe and judges a pending trial.
 func (b *sixelBudget) probeBand() time.Duration {
+	if b.directAdaptive && b.limit == 0 {
+		return directSixelProbeBand
+	}
 	return time.Duration(sixelProbeWriteFraction * float64(b.floor()))
+}
+
+// writeSlow reports whether write duration d exceeds the escalation threshold
+// for the active mode.
+func (b *sixelBudget) writeSlow(d time.Duration) bool {
+	if b.directAdaptive && b.limit == 0 {
+		return d >= directSixelTargetWrite
+	}
+	return d+tmuxSixelWriteMargin >= b.floor()
 }
 
 // recordWrite folds one measured tmux Sixel frame write duration into the
@@ -263,7 +320,7 @@ func (b *sixelBudget) recordWrite(d time.Duration) {
 		b.escalationSkips--
 		return
 	}
-	if d+tmuxSixelWriteMargin < b.floor() {
+	if !b.writeSlow(d) {
 		b.slowStreak = 0
 		return
 	}
@@ -272,7 +329,7 @@ func (b *sixelBudget) recordWrite(d time.Duration) {
 		return
 	}
 	b.slowStreak = 0
-	if b.idx < sixelMotionMaxIdx {
+	if b.idx < b.maxMotionIdx() {
 		b.idx++
 		b.sinceProbe = 0
 		b.escalationSkips = sixelSlowWriteStreak
@@ -369,6 +426,9 @@ func (s *State) renderSixelBudgeted(img image.Image, pooled bool, w io.Writer) e
 		b.sinceProbe = 0
 		b.probePending = true
 	}
+	if b.directAdaptive && b.limit == 0 {
+		return s.renderSixelDirectAdaptive(img, pooled, w)
+	}
 	buf := &b.buf
 	idx := b.idx
 	for ; ; idx++ {
@@ -400,33 +460,88 @@ func (s *State) renderSixelBudgeted(img image.Image, pooled bool, w io.Writer) e
 	if idx == 0 {
 		b.lastImg = nil
 	} else {
-		// A grid fit reuses scratch pixels, even when the next frame is
-		// rejected. A pooled frame returns its pixels after this render.
-		if pooled || img == s.scratch.dst {
-			bounds := img.Bounds()
-			owned := image.NewRGBA(bounds)
-			draw.Draw(owned, bounds, img, bounds.Min, draw.Src)
-			img = owned
-		}
-		b.lastImg = img
+		b.lastImg = s.retainSettleSource(img, pooled)
 	}
 	return nil
 }
 
+// retainSettleSource keeps a stable copy of img for idle settle re-encoding.
+// Non-pooled decoded frames (such as live JPEG YCbCr) are retained directly;
+// pooled or scratch-backed frames copy into a reused RGBA buffer so zoomed
+// motion avoids per-frame full-frame heap allocations.
+func (s *State) retainSettleSource(img image.Image, pooled bool) image.Image {
+	if !pooled && img != s.scratch.dst {
+		return img
+	}
+	bounds := img.Bounds()
+	dst := reuseRGBA(s.sixelBudget.settleImg, bounds.Dx(), bounds.Dy())
+	s.sixelBudget.settleImg = dst
+	draw.Draw(dst, dst.Bounds(), img, bounds.Min, draw.Src)
+	return dst
+}
+
+// renderSixelDirectAdaptive encodes one direct-terminal Sixel frame at the
+// current write-pressure ladder index with zero byte caps and full 256-colour
+// fidelity. At index 0 it writes directly into w with no intermediate buffer
+// copy and no settle source retention. At indices > 0 it applies the gentle
+// bucket-blur factor and retains the native 1.0x source for sharp settle once
+// motion stops.
+func (s *State) renderSixelDirectAdaptive(img image.Image, pooled bool, w io.Writer) error {
+	b := &s.sixelBudget
+	idx := b.idx
+	src := s.sixelAtFactor(img, idx)
+	if b.debug {
+		buf := &b.buf
+		buf.Reset()
+		if err := s.sixelEnc.Render(render.Frame{Img: src}, buf); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "nyala timing: sixel direct frame_bytes=%d downscale_factor=%g\n",
+			buf.Len(), b.factorAt(idx))
+		if _, err := w.Write(buf.Bytes()); err != nil {
+			return err
+		}
+	} else {
+		if err := s.sixelEnc.Render(render.Frame{Img: src}, w); err != nil {
+			return err
+		}
+	}
+	b.hasFrame = true
+	if idx == 0 {
+		b.lastImg = nil
+		return nil
+	}
+	b.lastImg = s.retainSettleSource(img, pooled)
+	return nil
+}
+
 // invalidateFrame drops the retained image and current presentation state
-// after a resize or backend change.
+// after a resize or backend change. For direct Sixel adaptation, it also
+// resets the motion ladder so a resize to a smaller window starts sharp at 1.0x.
 func (b *sixelBudget) invalidateFrame() {
 	b.hasFrame = false
 	b.lastImg = nil
 	b.buf.Reset()
+	if b.directAdaptive && b.limit == 0 {
+		b.idx = 0
+		b.sinceProbe = 0
+		b.slowStreak = 0
+		b.escalationSkips = 0
+		b.probeCooldown = 0
+		b.probePending = false
+		b.probesExhausted = false
+		b.preProbeIdx = 0
+		b.resumeIdx = 0
+		b.recentWrites = b.recentWrites[:0]
+	}
 }
 
 // sixelSettleNeeded reports whether the idle settle-to-sharp emit is due:
-// budgeting is armed, the last budgeted emit was blurred (ladder factor
-// above 1), and its source is retained for the re-encode.
+// budgeting or direct adaptation is armed, the last emit was downscaled
+// (ladder factor above 1), and its native 1.0x source is retained.
 func (s *State) sixelSettleNeeded() bool {
 	b := &s.sixelBudget
-	return b.limit > 0 && b.lastImg != nil
+	return b.active() && b.lastImg != nil
 }
 
 // renderSixelSettle re-encodes the retained last budgeted frame at ladder
@@ -452,7 +567,11 @@ func (s *State) renderSixelSettle(w io.Writer) error {
 	if b.overHardLimit(buf.Len()) {
 		return nil
 	}
-	b.resumeIdx = b.idx
+	if b.limit > 0 {
+		b.resumeIdx = b.idx
+	} else {
+		b.resumeIdx = 0
+	}
 	b.idx = 0
 	b.sinceProbe = 0
 	b.slowStreak = 0
@@ -469,23 +588,190 @@ func (s *State) renderSixelSettle(w io.Writer) error {
 	return err
 }
 
-// sixelAtFactor returns img blurred by one ladder factor: area-average down
-// by the factor, then nearest-fill back up to the exact input extent, both
-// through the shared block scaler. Index 0 returns img untouched. The two
-// destinations are reused across frames, so steady state allocates nothing.
+// sixelAtFactor returns img downscaled-in-place by one ladder factor while
+// keeping its exact raster dimensions. Each bucket averages its source tile
+// and fills that exact tile, avoiding spatial phase shifts on fractional
+// factors (1.25x, 1.5x). Native 4:2:0 YCbCr inputs stay in YCbCr so the Sixel
+// encoder remains on its SIMD YCbCr hot path without a full-frame RGBA copy.
+// Index 0 returns img untouched.
 func (s *State) sixelAtFactor(img image.Image, idx int) image.Image {
 	if idx == 0 {
 		return img
 	}
-	f := sixelDownscaleLadder[idx]
+	f := s.sixelBudget.factorAt(idx)
+	if f <= 1 {
+		return img
+	}
 	b := img.Bounds()
-	sw := max(int(float64(b.Dx())/f), 1)
-	sh := max(int(float64(b.Dy())/f), 1)
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return img
+	}
 	s.ensureScratchPool()
+	if yc, ok := img.(*image.YCbCr); ok && yc.SubsampleRatio == image.YCbCrSubsampleRatio420 && b.Min == (image.Point{}) {
+		return s.bucketBlurYCbCr420(yc, f)
+	}
+	if rgba, ok := img.(*image.RGBA); ok && b.Min == (image.Point{}) {
+		return s.bucketBlurRGBA(rgba, f)
+	}
+	sw := max(int(float64(w)/f), 1)
+	sh := max(int(float64(h)/f), 1)
 	s.sixelBudget.small = reuseRGBA(s.sixelBudget.small, sw, sh)
 	s.scratch.downscale.DownscaleInto(s.sixelBudget.small, img, s.scratch.pool)
-	s.sixelBudget.fitted = reuseRGBA(s.sixelBudget.fitted, b.Dx(), b.Dy())
+	s.sixelBudget.fitted = reuseRGBA(s.sixelBudget.fitted, w, h)
 	return s.scratch.downscale.DownscaleInto(s.sixelBudget.fitted, s.sixelBudget.small, s.scratch.pool)
+}
+
+func (s *State) bucketBlurYCbCr420(src *image.YCbCr, f float64) *image.YCbCr {
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	dst := reuseYCbCr420(s.sixelBudget.ycbcr, w, h)
+	s.sixelBudget.ycbcr = dst
+
+	sw := max(int(float64(w)/f), 1)
+	sh := max(int(float64(h)/f), 1)
+	s.scratch.pool.Run(sh, 16, func(by0, by1 int) {
+		bucketBlurPlane(dst.Y, dst.YStride, src.Y, src.YStride, w, h, sw, sh, by0, by1)
+	})
+
+	cw, ch := (w+1)/2, (h+1)/2
+	csw := max(int(float64(cw)/f), 1)
+	csh := max(int(float64(ch)/f), 1)
+	s.scratch.pool.Run(csh, 16, func(by0, by1 int) {
+		bucketBlurPlanePair(dst.Cb, dst.Cr, dst.CStride, src.Cb, src.Cr, src.CStride, cw, ch, csw, csh, by0, by1)
+	})
+	return dst
+}
+
+func bucketBlurPlane(dst []byte, dstStride int, src []byte, srcStride, w, h, sw, sh, by0, by1 int) {
+	for by := by0; by < by1; by++ {
+		sy0 := by * h / sh
+		sy1 := (by + 1) * h / sh
+		bh := sy1 - sy0
+		for bx := range sw {
+			sx0 := bx * w / sw
+			sx1 := (bx + 1) * w / sw
+			bw := sx1 - sx0
+			if bw == 1 && bh == 1 {
+				dst[sy0*dstStride+sx0] = src[sy0*srcStride+sx0]
+				continue
+			}
+			var sum uint32
+			for sy := sy0; sy < sy1; sy++ {
+				row := src[sy*srcStride:]
+				for sx := sx0; sx < sx1; sx++ {
+					sum += uint32(row[sx])
+				}
+			}
+			avg := byte(sum / uint32(bw*bh)) //nolint:gosec // mean of uint8 stays in 0..255
+			for sy := sy0; sy < sy1; sy++ {
+				row := dst[sy*dstStride:]
+				for sx := sx0; sx < sx1; sx++ {
+					row[sx] = avg
+				}
+			}
+		}
+	}
+}
+
+func bucketBlurPlanePair(dstA, dstB []byte, dstStride int, srcA, srcB []byte, srcStride, w, h, sw, sh, by0, by1 int) {
+	for by := by0; by < by1; by++ {
+		sy0 := by * h / sh
+		sy1 := (by + 1) * h / sh
+		bh := sy1 - sy0
+		for bx := range sw {
+			sx0 := bx * w / sw
+			sx1 := (bx + 1) * w / sw
+			bw := sx1 - sx0
+			if bw == 1 && bh == 1 {
+				sOff := sy0*srcStride + sx0
+				dOff := sy0*dstStride + sx0
+				dstA[dOff] = srcA[sOff]
+				dstB[dOff] = srcB[sOff]
+				continue
+			}
+			var sumA, sumB uint32
+			for sy := sy0; sy < sy1; sy++ {
+				rowA := srcA[sy*srcStride:]
+				rowB := srcB[sy*srcStride:]
+				for sx := sx0; sx < sx1; sx++ {
+					sumA += uint32(rowA[sx])
+					sumB += uint32(rowB[sx])
+				}
+			}
+			n := uint32(bw * bh) //nolint:gosec // tile pixel count is positive and small
+			avgA := byte((sumA / n) & 0xff)
+			avgB := byte((sumB / n) & 0xff)
+			for sy := sy0; sy < sy1; sy++ {
+				rowA := dstA[sy*dstStride:]
+				rowB := dstB[sy*dstStride:]
+				for sx := sx0; sx < sx1; sx++ {
+					rowA[sx] = avgA
+					rowB[sx] = avgB
+				}
+			}
+		}
+	}
+}
+
+func (s *State) bucketBlurRGBA(src *image.RGBA, f float64) *image.RGBA {
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	dst := reuseRGBA(s.sixelBudget.fitted, w, h)
+	s.sixelBudget.fitted = dst
+	sw := max(int(float64(w)/f), 1)
+	sh := max(int(float64(h)/f), 1)
+	s.scratch.pool.Run(sh, 16, func(by0, by1 int) {
+		for by := by0; by < by1; by++ {
+			sy0 := by * h / sh
+			sy1 := (by + 1) * h / sh
+			bh := sy1 - sy0
+			for bx := range sw {
+				sx0 := bx * w / sw
+				sx1 := (bx + 1) * w / sw
+				bw := sx1 - sx0
+				if bw == 1 && bh == 1 {
+					so := sy0*src.Stride + sx0*4
+					do := sy0*dst.Stride + sx0*4
+					dst.Pix[do] = src.Pix[so]
+					dst.Pix[do+1] = src.Pix[so+1]
+					dst.Pix[do+2] = src.Pix[so+2]
+					dst.Pix[do+3] = src.Pix[so+3]
+					continue
+				}
+				var sr, sg, sb, sa uint32
+				for sy := sy0; sy < sy1; sy++ {
+					off := sy*src.Stride + sx0*4
+					for range bw {
+						sr += uint32(src.Pix[off])
+						sg += uint32(src.Pix[off+1])
+						sb += uint32(src.Pix[off+2])
+						sa += uint32(src.Pix[off+3])
+						off += 4
+					}
+				}
+				n := uint32(bw * bh) //nolint:gosec // tile pixel count is positive and small
+				r, g, bl, a := byte((sr/n)&0xff), byte((sg/n)&0xff), byte((sb/n)&0xff), byte((sa/n)&0xff)
+				for sy := sy0; sy < sy1; sy++ {
+					off := sy*dst.Stride + sx0*4
+					for range bw {
+						dst.Pix[off] = r
+						dst.Pix[off+1] = g
+						dst.Pix[off+2] = bl
+						dst.Pix[off+3] = a
+						off += 4
+					}
+				}
+			}
+		}
+	})
+	return dst
+}
+
+func reuseYCbCr420(cur *image.YCbCr, w, h int) *image.YCbCr {
+	if cur != nil && cur.SubsampleRatio == image.YCbCrSubsampleRatio420 &&
+		cur.Rect.Min == (image.Point{}) && cur.Rect.Dx() == w && cur.Rect.Dy() == h {
+		return cur
+	}
+	return image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio420)
 }
 
 // reuseRGBA returns cur when it already spans w x h, or a fresh RGBA image
