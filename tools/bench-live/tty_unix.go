@@ -44,9 +44,13 @@ func openAndProbeTTY(waitSettle bool, expect resolution) (ttyPair, terminalInfo,
 	fd := int(tty.in.Fd())
 
 	ws, err := readSettledWinsize(fd, waitSettle, expect)
-	if err != nil || ws.Col == 0 || ws.Row == 0 {
+	if err != nil {
 		_ = tty.Close()
 		return ttyPair{}, terminalInfo{}, fmt.Errorf("read terminal size: %w", err)
+	}
+	if ws.Col == 0 || ws.Row == 0 {
+		_ = tty.Close()
+		return ttyPair{}, terminalInfo{}, fmt.Errorf("read terminal size: terminal reported zero dimensions (%dx%d)", ws.Col, ws.Row)
 	}
 
 	info := terminalInfo{
