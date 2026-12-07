@@ -127,28 +127,28 @@
           <div class="perf-intro">
             <p class="eyebrow">WebGL Aquarium (2560x1440)</p>
             <h3 id="perf-title">Full terminal surface, measured</h3>
-            <p>Nyala renders the full terminal surface (<code translate="no">cols*cellW</code> by <code translate="no">rows*cellH</code>) at native resolution instead of magnifying or downscaling the page.</p>
+            <p>Nyala renders the full terminal surface (<code translate="no">cols*cellW</code> by <code translate="no">rows*cellH</code>) at native resolution instead of magnifying or downscaling the page, scaling from 100&nbsp;fps at 1280x720 to 62 to 65&nbsp;fps at 3440x1440 ultrawide on Block and Kitty.</p>
           </div>
           <dl class="perf-stats">
             <div class="perf-stat">
               <dt>Block</dt>
               <dd>
-                <strong class="perf-fps">85.5&nbsp;fps</strong>
-                <span class="perf-detail">3364 of 3374 frames delivered by Chromium (kitty, uncapped)</span>
+                <strong class="perf-fps">83.0&nbsp;fps</strong>
+                <span class="perf-detail">2488 of 2487 frames delivered by Chromium (kitty 0.49.1, uncapped)</span>
               </dd>
             </div>
             <div class="perf-stat">
               <dt>Kitty graphics</dt>
               <dd>
-                <strong class="perf-fps">71.5&nbsp;fps</strong>
-                <span class="perf-detail">Full RGBA pixels over shared memory (kitty, uncapped)</span>
+                <strong class="perf-fps">79.3&nbsp;fps</strong>
+                <span class="perf-detail">99.2% drawn, 0.0&nbsp;ms write over shared memory (kitty 0.49.1 &amp; Ghostty 1.3.1, uncapped)</span>
               </dd>
             </div>
             <div class="perf-stat">
               <dt>Sixel</dt>
               <dd>
-                <strong class="perf-fps">19.4&nbsp;fps</strong>
-                <span class="perf-detail">Alacritty, capped at 60&nbsp;fps to prevent write contention</span>
+                <strong class="perf-fps">34.7&nbsp;fps</strong>
+                <span class="perf-detail">Alacritty, motion-adapted up to 2x with sharp 1.0x idle settle (60.0&nbsp;fps native 1.0x at 1280x720)</span>
               </dd>
             </div>
           </dl>

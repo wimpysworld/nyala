@@ -324,7 +324,7 @@ indexed mapping and six-row band scanning byte-identically to scalar.
 **Direct-terminal 30 fps motion adaptation.** The write-pressure ladder in
 `sixelbudget.go` generalised to direct terminals with zero byte caps and the
 full 256-colour adaptive palette intact: sustained writes above the 30 fps
-budget step through gentle factors (`1.0x`, `1.25x`, `1.5x`, `1.75x`), probe
+budget step through gentle factors (`1.0x`, `1.25x`, `1.5x`, `2.0x`), probe
 sharper when writes clear, and settle back to native `1.0x` once motion stops.
 On Alacritty at 3440x1440, live output rose from 17.7 to 26.0 fps (+46.9%) with
 8.9 ms mean encode and zero ladder oscillation.

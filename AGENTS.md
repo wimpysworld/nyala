@@ -100,7 +100,7 @@ Never set `FENCE_SANDBOX` by hand.
   CDP JPEG q90 (default) or lossless PNG (`--iterm2-format`) verbatim inside
   `OSC 1337 File=`. Diagnostics capture stays lossless PNG.
 - Direct-terminal Sixel runs write-pressure motion adaptation (`1.0x` through
-  `1.75x`, full 256 colours, zero byte caps, sharp `1.0x` settle on idle)
+  `2.0x`, full 256 colours, zero byte caps, sharp `1.0x` settle on idle)
   through `internal/viewer/sixelbudget.go`. Keep the full 256-colour adaptive
   palette intact.
 - Keep `CGO_ENABLED=0` across all targets. SIMD assembly kernels in

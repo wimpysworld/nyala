@@ -1882,7 +1882,7 @@ shape:
 - Direct-terminal write-pressure motion adaptation (`sixelbudget.go` with
   `directAdaptive` active and zero byte caps): preserves the full 256-colour
   adaptive palette at all times, steps down a gentle bucket-blur ladder
-  (`1.0x`, `1.25x`, `1.5x`, `1.75x`) when terminal writes sustain above the
+  (`1.0x`, `1.25x`, `1.5x`, `2.0x`) when terminal writes sustain above the
   30 fps budget, probes sharper when writes recover, and re-encodes the
   retained 1.0x source on idle settle (reusing `sixelBudget.settleImg` for
   pooled or scratch-backed frames).

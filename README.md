@@ -154,13 +154,14 @@ Nyala detects your terminal and picks the highest-fidelity backend it supports (
 
 </details>
 
-On the WebGL Aquarium benchmark at 2560x1440, Nyala draws 85.5 fps through Block (3364 of 3374 frames Chromium delivered) and renders the full terminal surface at full resolution. Sixel stays capped at 60 fps because the terminal write time sets the ceiling on Sixel throughput.
+On the WebGL Aquarium benchmark (`just bench-live backend=all` on `linux/amd64`, Chromium 158, 30 s per run), Block and Kitty graphics track Chromium's full capture rate from `100 fps` at `1280x720` down to `62` to `65 fps` at `3440x1440` ultrawide, rendering the full terminal surface at native `1.0x` resolution. Sixel stays capped at 60 fps because terminal parsing sets its ceiling: it holds `60.0 fps` at native `1.0x` on `1280x720` and uses bounded motion adaptation (full 256-colour palette, sharp `1.0x` idle settle) on larger surfaces.
 
-| Backend | Terminal | Cap | Frames drawn |
+| Window | Block (kitty 0.49.1, uncapped) | Kitty SHM (kitty 0.49.1 / Ghostty 1.3.1, uncapped) | Sixel (Alacritty, 60 fps cap) |
 |---|---|---|---|
-| Block | kitty 0.47.0 | uncapped | 85.5 fps |
-| Kitty graphics | kitty 0.47.0 | uncapped | 71.5 fps |
-| Sixel | Alacritty 0.17.0 | default 60 fps | 19.4 fps |
+| `1280x720` | 100.8 fps | 100.3 / 100.1 fps | 60.0 fps (native `1.0x`) |
+| `1920x1200` | 99.5 fps | 98.2 / 99.2 fps | 35.8 fps (motion-adapted up to `1.5x`) |
+| `2560x1440` | 83.0 fps | 79.3 / 79.3 fps | 34.7 fps (motion-adapted up to `2x`) |
+| `3440x1440` | 64.8 fps | 62.2 / 62.9 fps | 28.0 fps (motion-adapted up to `2x`) |
 
 Read the Wiki for [Block and Colour Modes](https://github.com/wimpysworld/nyala/wiki/Block-and-Colour-Modes), [Terminal Compatibility](https://github.com/wimpysworld/nyala/wiki/Terminal-Compatibility), and [Benchmarks and Comparison](https://github.com/wimpysworld/nyala/wiki/Benchmarks-and-Comparison).
 
