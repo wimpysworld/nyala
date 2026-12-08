@@ -267,13 +267,27 @@ func runNyalaTimed(ctx context.Context, tty ttyPair, binPath string, nyalaArgs [
 
 	waitErr := <-waitDone
 	<-watcherDone
+	_ = logFile.Close()
 	if warmupErr != nil {
-		return warmupErr
+		return attachRawStderr(warmupErr, rawLogPath)
 	}
 	if waitErr != nil {
-		return fmt.Errorf("nyala exited with error: %w", waitErr)
+		return attachRawStderr(fmt.Errorf("nyala exited with error: %w", waitErr), rawLogPath)
 	}
 	return nil
+}
+
+func attachRawStderr(err error, rawLogPath string) error {
+	//nolint:gosec // rawLogPath is created by os.CreateTemp inside outDir
+	rawBytes, readErr := os.ReadFile(rawLogPath)
+	if readErr != nil {
+		return err
+	}
+	rawText := strings.TrimSpace(string(rawBytes))
+	if rawText == "" {
+		return err
+	}
+	return fmt.Errorf("%w\nraw stderr log:\n%s", err, rawText)
 }
 
 func waitForFirstFrame(ctx context.Context, childDone <-chan struct{}, rawLogPath string, timeout time.Duration) (bool, error) {

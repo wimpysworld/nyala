@@ -221,23 +221,6 @@ func TestParseBackendInvalid(t *testing.T) {
 	}
 }
 
-// TestParseITerm2Format catches broken --iterm2-format default, enum overrides,
-// or acceptance of invalid format names.
-func TestParseITerm2Format(t *testing.T) {
-	if cli := parse(t, "example.com"); cli.ITerm2Format != "jpeg" {
-		t.Errorf("default ITerm2Format = %q, want %q", cli.ITerm2Format, "jpeg")
-	}
-	for _, format := range []string{"jpeg", "png"} {
-		cli := parse(t, "--iterm2-format", format, "example.com")
-		if cli.ITerm2Format != format {
-			t.Errorf("--iterm2-format %s: ITerm2Format = %q, want %q", format, cli.ITerm2Format, format)
-		}
-	}
-	if _, err := tryParse("--iterm2-format", "webp", "example.com"); err == nil {
-		t.Errorf("--iterm2-format webp: want a parse error, got nil")
-	}
-}
-
 // TestLocalFilePathNormalisation catches local paths (including spaces and
 // special characters) being turned into https:// URLs or failing file://
 // escaping, while preserving host-like inputs on https:// and rejecting
@@ -976,7 +959,6 @@ func TestTargetAndMuxTabsFlagValidation(t *testing.T) {
 			Backend:        "auto",
 			Blocks:         "auto",
 			KittyTransport: "auto",
-			ITerm2Format:   "jpeg",
 			MuxTabs:        true,
 		}
 		if got := propagatedMuxFlags(defaults); strings.Join(got, " ") != "--mux-tabs" {
@@ -989,7 +971,6 @@ func TestTargetAndMuxTabsFlagValidation(t *testing.T) {
 			Blocks:         "quadrant",
 			Color:          "256",
 			KittyTransport: "direct",
-			ITerm2Format:   "png",
 			MuxTabs:        true,
 		}
 		want := []string{
@@ -999,7 +980,6 @@ func TestTargetAndMuxTabsFlagValidation(t *testing.T) {
 			"--blocks", "quadrant",
 			"--color", "256",
 			"--kitty-transport", "direct",
-			"--iterm2-format", "png",
 			"--mux-tabs",
 		}
 		got := propagatedMuxFlags(explicit)

@@ -73,17 +73,25 @@ func TestResolveTerminalMatrix(t *testing.T) {
 	if strings.Join(gotSixel, ",") != "alacritty" {
 		t.Fatalf("linux sixel matrix = %v, want [alacritty]", gotSixel)
 	}
-	gotDarwinKitty := resolveTerminalMatrix("auto", "kitty", "darwin")
+	gotDarwinKitty := resolveTerminalMatrixWithDarwinKitty("auto", "kitty", "darwin", false)
 	if strings.Join(gotDarwinKitty, ",") != "ghostty" {
-		t.Fatalf("darwin kitty matrix = %v, want [ghostty]", gotDarwinKitty)
+		t.Fatalf("darwin kitty matrix (iTerm2 < 3.7.3) = %v, want [ghostty]", gotDarwinKitty)
+	}
+	gotDarwinKitty373 := resolveTerminalMatrixWithDarwinKitty("auto", "kitty", "darwin", true)
+	if strings.Join(gotDarwinKitty373, ",") != "ghostty,iterm2" {
+		t.Fatalf("darwin kitty matrix (iTerm2 >= 3.7.3) = %v, want [ghostty iterm2]", gotDarwinKitty373)
 	}
 	gotDarwinITerm := resolveTerminalMatrix("auto", "iterm2", "darwin")
 	if strings.Join(gotDarwinITerm, ",") != "iterm2" {
 		t.Fatalf("darwin iterm2 matrix = %v, want [iterm2]", gotDarwinITerm)
 	}
 	gotDarwinBlock := resolveTerminalMatrix("auto", "block", "darwin")
-	if strings.Join(gotDarwinBlock, ",") != "iterm2,ghostty" {
-		t.Fatalf("darwin block matrix = %v, want [iterm2 ghostty]", gotDarwinBlock)
+	if strings.Join(gotDarwinBlock, ",") != "iterm2,ghostty,alacritty" {
+		t.Fatalf("darwin block matrix = %v, want [iterm2 ghostty alacritty]", gotDarwinBlock)
+	}
+	gotDarwinSixel := resolveTerminalMatrix("auto", "sixel", "darwin")
+	if strings.Join(gotDarwinSixel, ",") != "iterm2,alacritty" {
+		t.Fatalf("darwin sixel matrix = %v, want [iterm2 alacritty]", gotDarwinSixel)
 	}
 }
 
@@ -132,16 +140,46 @@ func TestBuildAllPlan(t *testing.T) {
 	}
 
 	macRes := []resolution{{1280, 720}, {1920, 1200}}
-	macPlan := buildAllPlan("darwin", "auto", macRes, []string{"--backend=all"}, nil)
-	if len(macPlan) != 8 {
-		t.Fatalf("darwin backend=all plan len = %d, want 8 (iterm2x2 + ghostty-kittyx2 + iterm2/ghostty-blockx4)", len(macPlan))
+	macPlan := buildAllPlanWithDarwinKitty("darwin", "auto", macRes, []string{"--backend=all"}, nil, false)
+	if len(macPlan) != 14 {
+		t.Fatalf("darwin backend=all plan len (iTerm2 < 3.7.3) = %d, want 14", len(macPlan))
 	}
 	for _, run := range macPlan {
-		if run.Terminal != "iterm2" && run.Terminal != "ghostty" {
+		if run.Terminal != "iterm2" && run.Terminal != "ghostty" && run.Terminal != "alacritty" {
 			t.Fatalf("unexpected darwin terminal %q in %+v", run.Terminal, run)
 		}
-		if !isUncapped(run.ExtraFlags) {
+		if run.Terminal == "iterm2" && run.Backend == "kitty" {
+			t.Fatalf("darwin plan must exclude iTerm2 kitty when iTerm2 < 3.7.3")
+		}
+		uncapped := isUncapped(run.ExtraFlags)
+		if run.Backend == "sixel" && uncapped {
+			t.Fatalf("darwin sixel run must keep default 60 fps cap, got %v", run.ExtraFlags)
+		}
+		if run.Backend != "sixel" && !uncapped {
 			t.Fatalf("darwin %s run must be uncapped, got %v", run.Backend, run.ExtraFlags)
+		}
+	}
+	macPlan373 := buildAllPlanWithDarwinKitty("darwin", "auto", macRes, []string{"--backend=all"}, nil, true)
+	if len(macPlan373) != 16 {
+		t.Fatalf("darwin backend=all plan len (iTerm2 >= 3.7.3) = %d, want 16", len(macPlan373))
+	}
+	alacrittyResize := buildAlacrittyResizeAppleScript(resolution{1920, 1200})
+	if !strings.Contains(alacrittyResize, `{"Alacritty", "alacritty"}`) || !strings.Contains(alacrittyResize, "{1920, 1228}") || !strings.Contains(alacrittyResize, `return "not-found"`) {
+		t.Fatalf("unexpected Alacritty resize AppleScript:\n%s", alacrittyResize)
+	}
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"3.6.10", false},
+		{"3.7.2", false},
+		{"3.7.3", true},
+		{"3.7.10beta2", true},
+		{"4.0", true},
+		{"", false},
+	} {
+		if got := versionAtLeast(tc.v, 3, 7, 3); got != tc.want {
+			t.Fatalf("versionAtLeast(%q, 3, 7, 3) = %v, want %v", tc.v, got, tc.want)
 		}
 	}
 	itermScript := buildITerm2AppleScript("/nix/store/abc-iterm2/Applications/iTerm2.app", resolution{1920, 1200})
@@ -292,5 +330,43 @@ func TestWaitForDarwinDoneTimeout(t *testing.T) {
 	err := waitForDarwinDone(ctx, donePath, 50*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "timed out after 50ms waiting for macOS benchmark window to finish") {
 		t.Fatalf("waitForDarwinDone() error = %v, want timeout error", err)
+	}
+}
+
+func TestCheckExpectedGeometryForOS(t *testing.T) {
+	// Cell-rounded macOS surfaces within 32x48px (such as iTerm2 scrollbar padding)
+	// must not emit a geometry warning.
+	if got := checkExpectedGeometryForOS(terminalInfo{CellW: 10, CellH: 20, SurfaceW: 1250, SurfaceH: 700}, resolution{W: 1280, H: 720}, "darwin"); got != "" {
+		t.Fatalf("darwin within tolerance warning = %q, want empty", got)
+	}
+	// Larger macOS mismatches must not mention MangoWM or mmsg.
+	gotDarwin := checkExpectedGeometryForOS(terminalInfo{CellW: 10, CellH: 20, SurfaceW: 800, SurfaceH: 600}, resolution{W: 1280, H: 720}, "darwin")
+	if gotDarwin == "" || strings.Contains(gotDarwin, "MangoWM") || strings.Contains(gotDarwin, "mmsg") {
+		t.Fatalf("darwin mismatch warning = %q, want macOS hint without MangoWM/mmsg", gotDarwin)
+	}
+	// Linux keeps the 24px width floor so 25-32px MangoWM mismatches still warn.
+	gotLinux := checkExpectedGeometryForOS(terminalInfo{CellW: 10, CellH: 20, SurfaceW: 1252, SurfaceH: 720}, resolution{W: 1280, H: 720}, "linux")
+	if gotLinux == "" || strings.Contains(gotLinux, "macOS") {
+		t.Fatalf("linux 28px mismatch warning = %q, want MangoWM geometry warning", gotLinux)
+	}
+}
+
+func TestRunNyalaTimedIncludesStderrOnFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runNyalaTimed requires Unix")
+	}
+
+	logPath := filepath.Join(t.TempDir(), "raw.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) = %v", logPath, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	args := []string{"-c", `echo "fatal boom from nyala" >&2; exit 1`}
+	err := runNyalaTimed(ctx, ttyPair{}, "/bin/sh", args, logPath, 2*time.Second, 200*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "fatal boom from nyala") {
+		t.Fatalf("runNyalaTimed() error = %v, want stderr message preserved", err)
 	}
 }

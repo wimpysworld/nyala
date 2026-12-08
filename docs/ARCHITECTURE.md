@@ -102,9 +102,8 @@ The format policy follows the consumer:
 - **Block** requests JPEG q90 and composes cells directly from native YCbCr.
 - **Sixel** requests JPEG q90; it decodes every frame, so no pass-through
   constraint applies.
-- **iTerm2** requests JPEG q90 by default or lossless PNG via `--iterm2-format`,
-  and passes Chromium's base64 payload verbatim inside `OSC 1337 File=` without
-  decoding pixels.
+- **iTerm2** requests JPEG q90 and passes Chromium's base64 payload verbatim
+  inside `OSC 1337 File=` without decoding pixels.
 - **Kitty** requests PNG on the direct transport and JPEG q90 on the
   shared-memory fast path; both transports are described under Graphics
   backends.
@@ -1043,7 +1042,7 @@ profiles (`!Private && SSH == "" && RemoteDebuggingURL == ""`) with zero
 multiplexer plugins and no background daemon or IPC socket. `NewMuxHandoff`
 reuses `detectMultiplexer()` and spawns a child Nyala with `--target <id>` plus
 propagated explicit non-default flags (`--profile`, `--browser`, `--backend`,
-`--blocks`, `--color`, `--kitty-transport`, `--iterm2-format`, and `--mux-tabs`), bounded by a
+`--blocks`, `--color`, `--kitty-transport`, and `--mux-tabs`), bounded by a
 5-second command timeout (`muxHandoffTimeout`):
 
 - **tmux**: `tmux new-window -- <exe> --target <id> [flags...]`
@@ -1837,14 +1836,24 @@ experimental tmux passthrough path described under
 
 `internal/render/iterm2` emits the iTerm2 `OSC 1337 File=` inline-image
 protocol terminated by BEL (`\x07`). On the live path, `LiveEncoder.EncodeDirect`
-wraps Chromium's base64 JPEG q90 (default) or lossless PNG (`--iterm2-format`)
-payload verbatim with cell-sized `width`, `height`, and
-`preserveAspectRatio=0` parameters and zero pixel decode or re-encode. Before
-writing any bytes, it validates strict standard base64 framing and the
-container magic/trailer bytes (`0xFF 0xD8 0xFF`..`0xFF 0xD9` for JPEG, PNG
-signature..`IEND` for PNG) in bounded 64 KiB chunks through pooled scratch and
-`emmansun/base64`. An offline `Renderer` encodes `render.Frame` images for the
-browser-free harness and `internal/iterm2interop` protocol gate.
+wraps Chromium's base64 JPEG q90 payload verbatim with cell-sized `width`,
+`height`, and `preserveAspectRatio=0` parameters and zero pixel decode or
+re-encode. Before writing any bytes, it validates strict standard base64 framing
+and the container magic/trailer bytes in bounded 64 KiB chunks through pooled
+scratch and `emmansun/base64`. `internal/viewer/compatibility.go` disables DEC 2026 synchronised updates for
+`BackendITerm2`, `BackendBlock`, and `BackendSixel` on iTerm2 itself (where `temporaryDoubleBuffer` freezes Metal
+on the previous grid across BSU/ESU, causing brown-placeholder flashes on `OSC 1337` when
+`releaseOverwrittenImagesIn:` frees overwritten image codes and stalling live redraws on saturated
+Block and Sixel streams), disables adaptive `OSC 4` palettes on iTerm2 (where asynchronous main-thread colour-table
+updates stall the UI and flash stale palettes against re-indexed Block cells, keeping iTerm2 Block in
+True Colour under `--color=auto`), scopes a write-scaled post-write settle gate (`34 ms`
+floor, `4x` write duration, `250 ms` cap) strictly to `iTerm2 < 3.7` so Metal's
+3-frame-in-flight pipeline does not flash brown missing-image placeholders
+while leaving `iTerm2 >= 3.7` and all other terminals unthrottled, and excludes
+`BackendKitty` on `iTerm2 < 3.7.3` because earlier releases cache every Kitty
+frame's `MTLTexture` by UUID without eviction. An offline `Renderer` encodes
+`render.Frame` images for the browser-free harness and `internal/iterm2interop`
+protocol gate.
 
 ### Sixel
 

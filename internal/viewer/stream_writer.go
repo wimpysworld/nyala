@@ -18,11 +18,13 @@ func msSince(start time.Time) float64 {
 // gates the write-phase clock read to the armed fps meter. tmuxSixel and
 // directSixel mark Sixel frames whose writes are timed unconditionally because
 // the tmux pacing gate and direct 30 fps downscale ladder feed on write duration
-// even with the fps meter off. kittySHM marks a Kitty shared-memory frame so a
-// failed write keeps that provenance after the producer's acknowledgement state
-// changes. pressureSample requests one sampled duration for the Block
-// write-pressure observer. tmuxKitty records whether the item paints a Kitty
-// image or resets its images and cells.
+// even with the fps meter off. iterm2Paced marks an iTerm2 < 3.7 frame whose
+// write is timed unconditionally because the post-write settle gate scales with
+// write duration even with the fps meter off. kittySHM marks a Kitty
+// shared-memory frame so a failed write keeps that provenance after the
+// producer's acknowledgement state changes. pressureSample requests one sampled
+// duration for the Block write-pressure observer. tmuxKitty records whether the
+// item paints a Kitty image or resets its images and cells.
 type writeItem struct {
 	buf            *bytes.Buffer
 	ctrl           []byte
@@ -30,6 +32,7 @@ type writeItem struct {
 	timed          bool
 	tmuxSixel      bool
 	directSixel    bool
+	iterm2Paced    bool
 	kittySHM       bool
 	tmuxKitty      tmuxKittyWrite
 	pressureSample bool
@@ -51,8 +54,8 @@ func (f writeFailure) Unwrap() error { return f.err }
 // freeItem returns a drained frame buffer to the producer with the frame's encode
 // and write times. The producer reuses the buffer and records the paint split on
 // its own goroutine, because the fps meter is single-goroutine. A tmuxSixel,
-// directSixel, or pressureSample item carries the write duration for its
-// observer, zero on a failed write.
+// directSixel, iterm2Paced, or pressureSample item carries the write duration
+// for its observer, zero on a failed write.
 type freeItem struct {
 	buf            *bytes.Buffer
 	encodeMS       float64
@@ -61,6 +64,7 @@ type freeItem struct {
 	timed          bool
 	tmuxSixel      bool
 	directSixel    bool
+	iterm2Paced    bool
 	pressureSample bool
 	pressureGen    uint64
 }
@@ -101,8 +105,9 @@ func newStreamWriter(tty io.Writer) *streamWriter {
 
 // run emits each queued item to the terminal in order until ready closes. It times
 // only the io.Write (the terminal flush) when the item is timed, a tmux Sixel or
-// direct Sixel frame, or a selected pressure sample. The fps meter attributes write time apart
-// from the producer's encode, while the two observers receive one shared duration.
+// direct Sixel frame, a paced iTerm2 frame, or a selected pressure sample. The
+// fps meter attributes write time apart from the producer's encode, while the
+// observers receive one shared duration on free.
 // On the first write error, or a short write (n < len with a nil error, which
 // tears the frame tail), it records the error once on errc, then discards later
 // writes while still returning pooled buffers on free, so a blocked producer
@@ -118,7 +123,7 @@ func (w *streamWriter) run() {
 		var writeMS float64
 		var writeDur time.Duration
 		if !failed {
-			clocked := item.timed || item.tmuxSixel || item.directSixel || item.pressureSample
+			clocked := item.timed || item.tmuxSixel || item.directSixel || item.iterm2Paced || item.pressureSample
 			var start time.Time
 			if clocked {
 				start = w.now()
@@ -143,7 +148,7 @@ func (w *streamWriter) run() {
 			}
 		}
 		if item.buf != nil {
-			w.free <- freeItem{buf: item.buf, encodeMS: item.encodeMS, writeMS: writeMS, writeDur: writeDur, timed: item.timed, tmuxSixel: item.tmuxSixel, directSixel: item.directSixel, pressureSample: item.pressureSample, pressureGen: item.pressureGen}
+			w.free <- freeItem{buf: item.buf, encodeMS: item.encodeMS, writeMS: writeMS, writeDur: writeDur, timed: item.timed, tmuxSixel: item.tmuxSixel, directSixel: item.directSixel, iterm2Paced: item.iterm2Paced, pressureSample: item.pressureSample, pressureGen: item.pressureGen}
 		}
 	}
 }

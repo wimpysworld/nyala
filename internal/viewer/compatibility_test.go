@@ -35,6 +35,196 @@ func TestFootSixelSyncUpdateCompatibility(t *testing.T) {
 	}
 }
 
+// TestITerm2SyncUpdateCompatibility catches DEC 2026 staying enabled on iTerm2
+// for BackendITerm2 (where temporaryDoubleBuffer.savedState races with
+// releaseOverwrittenImagesIn and flashes brown placeholders), BackendBlock, or
+// BackendSixel (where back-to-back 2026h/2026l markers stall Metal redraws
+// behind a frozen savedState), or leaking onto Kitty or non-iTerm2 terminals.
+func TestITerm2SyncUpdateCompatibility(t *testing.T) {
+	cases := []struct {
+		name    string
+		termID  string
+		environ []string
+		want    bool
+	}{
+		{"XTVERSION iTerm2", "iTerm2 3.6.10", nil, true},
+		{"XTVERSION overrides env", "WezTerm 20240203", []string{"TERM_PROGRAM=iTerm.app"}, false},
+		{"TERM_PROGRAM fallback", "", []string{"TERM_PROGRAM=iTerm.app"}, true},
+		{"LC_TERMINAL fallback", "", []string{"LC_TERMINAL=iTerm2"}, true},
+		{"unrelated terminal", "", []string{"TERM_PROGRAM=ghostty"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			compat := resolveTerminalCompatibility(tc.termID, tc.environ)
+			if compat.iterm2SyncUpdatesDisabled != tc.want {
+				t.Fatalf("iterm2SyncUpdatesDisabled = %v, want %v", compat.iterm2SyncUpdatesDisabled, tc.want)
+			}
+			st := NewState(40, 12)
+			st.compat = compat
+			for _, backend := range []Backend{BackendITerm2, BackendBlock, BackendSixel} {
+				st.Backend = backend
+				if st.syncUpdatesEnabled() == tc.want {
+					t.Fatalf("%v syncUpdatesEnabled() = %v, want %v", backend, st.syncUpdatesEnabled(), !tc.want)
+				}
+			}
+			st.Backend = BackendKitty
+			if !st.syncUpdatesEnabled() {
+				t.Fatal("BackendKitty must retain DEC 2026 on iTerm2")
+			}
+		})
+	}
+
+	// Verify assembled iTerm2 and Block frames on iTerm2 omit DEC 2026 markers.
+	st := NewState(40, 12)
+	st.Backend = BackendITerm2
+	st.setTerminalCompatibility("iTerm2 3.6.10", nil)
+	diff := &block.GridDiff{}
+	st.SetDiff(diff)
+	sess := &streamSession{st: &st, diff: diff}
+	sess.firstDrawn.Store(true)
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	if _, err := sess.assemble(&buf, render.Frame{EncodedPNG: encodedJPEG(t, img)}); err != nil {
+		t.Fatalf("assemble(iTerm2) error = %v", err)
+	}
+	out := buf.Bytes()
+	if bytes.Contains(out, []byte(beginSyncUpdate)) || bytes.Contains(out, []byte(endSyncUpdate)) {
+		t.Fatalf("iTerm2 frame on iTerm2 carried DEC 2026 markers: %q", out[:min(len(out), 32)])
+	}
+	if !bytes.HasPrefix(out, []byte(cursorHome+"\x1b]1337;File=")) {
+		t.Fatalf("iTerm2 frame prefix = %q, want cursorHome + OSC 1337", out[:min(len(out), 32)])
+	}
+
+	st.Backend = BackendBlock
+	buf.Reset()
+	if _, err := sess.assemble(&buf, render.Frame{Img: image.NewRGBA(image.Rect(0, 0, 16, 16))}); err != nil {
+		t.Fatalf("assemble(Block) error = %v", err)
+	}
+	blockOut := buf.Bytes()
+	if bytes.Contains(blockOut, []byte(beginSyncUpdate)) || bytes.Contains(blockOut, []byte(endSyncUpdate)) {
+		t.Fatalf("Block frame on iTerm2 carried DEC 2026 markers: %q", blockOut[:min(len(blockOut), 32)])
+	}
+}
+
+// TestITerm2AdaptivePaletteCompatibility catches live OSC 4 adaptive palette
+// refits staying enabled on iTerm2 (where asynchronous main-thread colour-table
+// updates stall the UI and flash wrong palettes against re-indexed Block cells)
+// or disabling adaptive palettes on unaffected terminals.
+func TestITerm2AdaptivePaletteCompatibility(t *testing.T) {
+	st := NewState(40, 12)
+	st.Backend = BackendBlock
+	st.paletteQueryOK = true
+	st.automaticColourFallback = true
+	st.Colour = ColourTrue
+	st.setTerminalCompatibility("iTerm2 3.6.10", nil)
+	sess := &streamSession{st: &st}
+	if sess.writePressureEligible() {
+		t.Fatal("iTerm2 must not degrade True Colour Block to adaptive OSC 4 under write pressure")
+	}
+
+	st.Colour = ColourXTerm256
+	if st.adaptivePaletteActive() {
+		t.Fatal("iTerm2 must disable adaptive OSC 4 palette in xterm-256 mode")
+	}
+	if changed, _ := st.togglePalettePolicy(); changed {
+		t.Fatal("iTerm2 must reject toggling adaptive OSC 4 palette")
+	}
+	if snap := st.capabilitySnapshot("dev", "Chrome", render.WebGLState{}); snap.Colour.Adaptive {
+		t.Fatal("iTerm2 capabilitySnapshot must report non-adaptive colour")
+	}
+
+	st.setTerminalCompatibility("ghostty 1.4.0", nil)
+	if !st.adaptivePaletteActive() {
+		t.Fatal("Ghostty must retain adaptive OSC 4 palette in xterm-256 mode")
+	}
+	st.Colour = ColourTrue
+	if !sess.writePressureEligible() {
+		t.Fatal("Ghostty must retain write-pressure adaptive colour fallback")
+	}
+}
+
+// TestITerm2VersionCompatibility catches broken XTVERSION version thresholds
+// for iTerm2 < 3.7.0 OSC 1337 pacing and iTerm2 < 3.7.3 Kitty GPU texture-leak
+// exclusion, or unintended throttling on iTerm2 3.7+ and other terminals.
+func TestITerm2VersionCompatibility(t *testing.T) {
+	cases := []struct {
+		name      string
+		termID    string
+		environ   []string
+		wantPace  bool
+		wantNoKit bool
+	}{
+		{"iTerm2 3.6.0beta1", "iTerm2 3.6.0beta1", nil, true, true},
+		{"iTerm2 3.6beta1", "iTerm2 3.6beta1", nil, true, true},
+		{"iTerm2 3.6.10", "iTerm2 3.6.10", nil, true, true},
+		{"iTerm2 3.7.0", "iTerm2 3.7.0", nil, false, true},
+		{"iTerm2 3.7.2beta1", "iTerm2 3.7.2beta1", nil, false, true},
+		{"iTerm2 3.7.2", "iTerm2 3.7.2", nil, false, true},
+		{"iTerm2 3.7.3", "iTerm2 3.7.3", nil, false, false},
+		{"iTerm2 3.7.9-beta1", "iTerm2 3.7.9-beta1", nil, false, false},
+		{"WezTerm overrides iTerm env", "WezTerm 20240203", []string{"TERM_PROGRAM=iTerm.app"}, false, false},
+		{"TERM_PROGRAM fallback", "", []string{"TERM_PROGRAM=iTerm.app"}, true, true},
+		{"LC_TERMINAL fallback", "", []string{"LC_TERMINAL=iTerm2"}, true, true},
+		{"Ghostty unaffected", "ghostty 1.4.0", nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			compat := resolveTerminalCompatibility(tc.termID, tc.environ)
+			if compat.iterm2PacingRequired != tc.wantPace {
+				t.Fatalf("iterm2PacingRequired = %v, want %v", compat.iterm2PacingRequired, tc.wantPace)
+			}
+			if compat.iterm2KittyDisabled != tc.wantNoKit {
+				t.Fatalf("iterm2KittyDisabled = %v, want %v", compat.iterm2KittyDisabled, tc.wantNoKit)
+			}
+		})
+	}
+
+	// iTerm2 3.6.10 excludes Kitty and falls through to iTerm2, while 3.7.3+ keeps Kitty first.
+	detected := probeResult{Kitty: true, ITerm2: true}
+	oldBackends := enabledBackends(detected, resolveTerminalCompatibility("iTerm2 3.6.10", nil))
+	if len(oldBackends) != 2 || oldBackends[0] != BackendITerm2 || oldBackends[1] != BackendBlock {
+		t.Fatalf("iTerm2 3.6.10 backends = %v, want [iterm2 block]", oldBackends)
+	}
+	newBackends := enabledBackends(detected, resolveTerminalCompatibility("iTerm2 3.7.3", nil))
+	if len(newBackends) != 3 || newBackends[0] != BackendKitty || newBackends[1] != BackendITerm2 || newBackends[2] != BackendBlock {
+		t.Fatalf("iTerm2 3.7.3 backends = %v, want [kitty iterm2 block]", newBackends)
+	}
+
+	st := NewState(40, 12)
+	st.setTerminalCompatibility("iTerm2 3.6.10", nil)
+	st.SetEnabled(oldBackends)
+	if err := st.validateForcedBackend(ModeKitty); err == nil || !strings.Contains(err.Error(), "3.7.3") {
+		t.Fatalf("forced Kitty on iTerm2 3.6.10 error = %v, want 3.7.3 message", err)
+	}
+
+	// Post-write settle gate activates only when iterm2PacingRequired is set.
+	st.Backend = BackendITerm2
+	sess := &streamSession{st: &st}
+	sess.assembledITerm2Paced = true
+	sess.markITerm2Handoff()
+	if !sess.iterm2Gated() {
+		t.Fatal("iTerm2 3.6.10 must gate while write is in flight")
+	}
+	sess.recordITerm2WriteDone(15 * time.Millisecond)
+	if !sess.iterm2Gated() {
+		t.Fatal("iTerm2 3.6.10 must gate during post-write settle window")
+	}
+	if got := iterm2SettleDelay(7 * time.Millisecond); got != iterm2MinSettle {
+		t.Fatalf("iterm2SettleDelay(7ms) = %s, want %s", got, iterm2MinSettle)
+	}
+	if got := iterm2SettleDelay(17 * time.Millisecond); got != 68*time.Millisecond {
+		t.Fatalf("iterm2SettleDelay(17ms) = %s, want 68ms", got)
+	}
+	if got := iterm2SettleDelay(time.Second); got != iterm2MaxSettle {
+		t.Fatalf("iterm2SettleDelay(1s) = %s, want %s", got, iterm2MaxSettle)
+	}
+
+	st.setTerminalCompatibility("iTerm2 3.7.0", nil)
+	if sess.iterm2Gated() {
+		t.Fatal("iTerm2 3.7.0 must not be gated by iterm2Gated")
+	}
+}
+
 func TestRio04XTVERSIONRange(t *testing.T) {
 	cases := []struct {
 		identity string

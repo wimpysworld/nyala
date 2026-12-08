@@ -130,7 +130,7 @@ Nyala detects your terminal and picks the highest-fidelity backend it supports (
 |---|---|---|---|
 | **Block** | None, plain Unicode glyphs | Universal floor | Any TTY, including a bare Linux console. Two schemes: sextant (2x3) and quadrant (2x2, the fallback). Colour modes range from truecolour to greyscale. |
 | **Sixel** | Sixel graphics | Higher | Full 256-colour bitmap output with a temporally stable adaptive palette, motion write-pressure adaptation, and sharp idle settle. |
-| **iTerm2** | `OSC 1337 File=` inline images | High | Direct verbatim passthrough of Chromium's JPEG q90 (default) or lossless PNG (`--iterm2-format`) on iTerm2, Warp, WezTerm, Konsole, VS Code, and mintty. |
+| **iTerm2** | `OSC 1337 File=` inline images | High | Direct verbatim passthrough of Chromium's JPEG q90 frames on iTerm2, Warp, WezTerm, Konsole, VS Code, and mintty. |
 | **Kitty** | Kitty graphics | Highest | Two transports. Shared memory, probed at startup: decoded raw RGBA handed over POSIX shared memory. Direct fallback: Chromium's PNG passed straight to Kitty framing, no decode, no re-encode. |
 
 <details>
@@ -162,6 +162,8 @@ On the WebGL Aquarium benchmark (`just bench-live backend=all` on `linux/amd64`,
 | `1920x1200` | 99.5 fps | 98.2 / 99.2 fps | 35.8 fps (motion-adapted up to `1.5x`) |
 | `2560x1440` | 83.0 fps | 79.3 / 79.3 fps | 34.7 fps (motion-adapted up to `2x`) |
 | `3440x1440` | 64.8 fps | 62.2 / 62.9 fps | 28.0 fps (motion-adapted up to `2x`) |
+
+On Apple Silicon macOS (`darwin/arm64`, Apple M2 Pro, 30 s per run at `1280x720` / `1920x1200`), Ghostty 1.4.0 reaches `99.2` / `95.5 fps` on Block and `97.1` / `94.4 fps` on Kitty SHM. Alacritty reaches `95.8` / `92.9 fps` on Block and `50.2` / `38.9 fps` on Sixel. iTerm2 3.6.10 reaches `62.5` / `23.0 fps` on Block, `41.9` / `30.9 fps` on Sixel, and `22.6` / `11.4 fps` on paced `OSC 1337` (`iTerm2 3.7` measurements pending).
 
 Read the Wiki for [Block and Colour Modes](https://github.com/wimpysworld/nyala/wiki/Block-and-Colour-Modes), [Terminal Compatibility](https://github.com/wimpysworld/nyala/wiki/Terminal-Compatibility), and [Benchmarks and Comparison](https://github.com/wimpysworld/nyala/wiki/Benchmarks-and-Comparison).
 

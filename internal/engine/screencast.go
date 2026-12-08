@@ -301,26 +301,18 @@ func (e *ChromiumEngine) startInitialScreencast(ctx context.Context) error {
 // captureFormatLocked returns the effective browser screencast encoding for the
 // active backend and transport overrides, read under the caller's e.mu hold.
 func (e *ChromiumEngine) captureFormatLocked() render.CaptureFormat {
-	switch e.backend {
-	case render.BackendKitty:
+	if e.backend == render.BackendKitty {
 		if e.kittyDecode {
 			return render.CaptureJPEG
 		}
 		return render.CapturePNG
-	case render.BackendITerm2:
-		if e.iterm2Format == render.CapturePNG {
-			return render.CapturePNG
-		}
-		return render.CaptureJPEG
-	default:
-		return e.backend.CaptureFormat()
 	}
+	return e.backend.CaptureFormat()
 }
 
 // initialScreencastFormatLocked selects the wire format for the next
 // StartScreencast, read under the caller's e.mu hold. JPEG q90 serves Block,
-// Sixel, Kitty in shm mode, and iTerm2 by default; PNG serves direct Kitty and
-// iTerm2 when configured for PNG fallback.
+// Sixel, iTerm2, and Kitty in shm mode; PNG serves direct Kitty.
 func (e *ChromiumEngine) initialScreencastFormatLocked() screencastFmt {
 	if e.captureFormatLocked() == render.CaptureJPEG {
 		return screencastFmt{format: page.ScreencastFormatJpeg, quality: blockScreencastQuality}

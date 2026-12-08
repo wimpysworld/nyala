@@ -331,10 +331,6 @@ type ChromiumEngine struct {
 	// passing the encoded payload through. ConfigureCapture sets it when the
 	// viewer selects the shm transport.
 	kittyDecode bool
-	// iterm2Format selects the browser screencast format for BackendITerm2,
-	// guarded by e.mu. The zero value is render.CaptureJPEG (quality 90);
-	// render.CapturePNG selects lossless PNG passthrough.
-	iterm2Format render.CaptureFormat
 	// decode is the decoded-RGBA test override. Frame-loop and decode-pool tests swap
 	// in a fake so they can drive queued frames without image payloads. It is nil in
 	// production, where consumers keep decoder-native pixels or direct Kitty PNG.
@@ -737,18 +733,6 @@ func (e *ChromiumEngine) StreamError() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.streamErr
-}
-
-// SetITerm2CaptureFormat selects the screencast capture format for the iTerm2
-// backend. render.CapturePNG requests lossless PNG passthrough; any other value
-// selects the default JPEG quality 90 passthrough.
-func (e *ChromiumEngine) SetITerm2CaptureFormat(format render.CaptureFormat) {
-	if format != render.CapturePNG {
-		format = render.CaptureJPEG
-	}
-	e.mu.Lock()
-	e.iterm2Format = format
-	e.mu.Unlock()
 }
 
 // SendKey forwards a key event to the page. Stroke keys (Tab, Enter,

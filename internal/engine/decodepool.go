@@ -140,9 +140,6 @@ func (e *ChromiumEngine) validateDirectPayload(data string) (direct, pngValidate
 		if staleScreencastJPEG(data) {
 			return true, false, errStaleScreencastFormat
 		}
-		if backend == render.BackendITerm2 {
-			return true, false, fmt.Errorf("engine: direct iTerm2 PNG validation: %w", renderkitty.ErrInvalidPNGData)
-		}
 		return true, false, fmt.Errorf("engine: direct Kitty PNG validation: %w", renderkitty.ErrInvalidPNGData)
 	}
 	return true, true, nil
@@ -171,8 +168,7 @@ func staleScreencastJPEG(data string) bool {
 
 // staleScreencastPNG reports whether a base64 screencast payload decodes to the
 // PNG file signature. When the engine requests JPEG for the direct transport
-// (default iTerm2), a PNG there can only come from the previous screencast
-// settings. It decodes the leading base64 quanta alone, and runs only after
+// (iTerm2), a PNG there can only come from the previous screencast settings. It decodes the leading base64 quanta alone, and runs only after
 // JPEG validation already failed, so a healthy direct frame pays nothing for
 // the check.
 func staleScreencastPNG(data string) bool {

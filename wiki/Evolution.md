@@ -337,8 +337,13 @@ direct-terminal allow-list (`iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`,
 `vscode`, `LC_TERMINAL` containing `iTerm2`, or `KONSOLE_VERSION`), never under
 multiplexers. `LiveEncoder.EncodeDirect` validates strict standard base64 and
 container magic/trailer bytes in bounded chunks with `emmansun/base64`, then
-wraps Chromium's JPEG q90 (default) or lossless PNG (`--iterm2-format`)
-verbatim without decoding or re-encoding pixels. An independent `iterm2interop`
+wraps Chromium's JPEG q90 verbatim without decoding or re-encoding pixels
+(omitting DEC 2026 on iTerm2 for `BackendITerm2`, `BackendBlock`, and
+`BackendSixel`, disabling adaptive `OSC 4` palettes on iTerm2 so Block stays in
+True Colour without asynchronous colour-table hitches or palette flashes,
+scoping a post-write settle gate strictly to `iTerm2 < 3.7` to prevent upstream
+Metal brown-placeholder flashes, and excluding Kitty on `iTerm2 < 3.7.3` for its
+unbounded GPU texture cache). An independent `iterm2interop`
 decoder gates the protocol in `just diagnostics`.
 
 ## Kitty

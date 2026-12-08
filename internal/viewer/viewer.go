@@ -463,17 +463,23 @@ func (s *State) adaptivePaletteSelected() bool {
 		(s.Colour == ColourXTerm256 || s.Colour == ColourXTermGrey)
 }
 
+// adaptivePaletteSupported reports whether the terminal both answered the OSC 4
+// probe and permits live adaptive palette refits under terminal compatibility.
+func (s *State) adaptivePaletteSupported() bool {
+	return s.paletteQueryOK && s.compat.adaptivePaletteAllowed()
+}
+
 // adaptivePaletteActive reports whether the current Block mode can use the
 // selected adaptive palette policy.
 func (s *State) adaptivePaletteActive() bool {
-	return s.adaptivePaletteSelected() && s.paletteQueryOK && s.Backend == BackendBlock
+	return s.adaptivePaletteSelected() && s.adaptivePaletteSupported() && s.Backend == BackendBlock
 }
 
 // togglePalettePolicy changes the selected Block palette policy when the
 // active mode supports adaptive palettes. The returned control restores the
 // terminal palette when the selection changes to static.
 func (s *State) togglePalettePolicy() (changed bool, control string) {
-	if !s.paletteQueryOK || s.Backend != BackendBlock ||
+	if !s.adaptivePaletteSupported() || s.Backend != BackendBlock ||
 		(s.Colour != ColourXTerm256 && s.Colour != ColourXTermGrey) {
 		return false, ""
 	}
