@@ -163,7 +163,7 @@ On the WebGL Aquarium benchmark (`just bench-live backend=all` on `linux/amd64`,
 | `2560x1440` | 83.0 fps | 79.3 / 79.3 fps | 34.7 fps (motion-adapted up to `2x`) |
 | `3440x1440` | 64.8 fps | 62.2 / 62.9 fps | 28.0 fps (motion-adapted up to `2x`) |
 
-On Apple Silicon macOS (`darwin/arm64`, Apple M2 Pro, 30 s per run), Ghostty 1.4.0 and Alacritty track Chromium's full rate at `93` to `99 fps` across `1280x720` and `1920x1200` on Block and Kitty SHM, Alacritty Sixel reaches `50.2` / `38.9 fps`, and iTerm2 3.6.10 delivers `62.5` / `23.0 fps` on Block, `41.9` / `30.9 fps` on Sixel, and `22.6` / `11.4 fps` on paced `OSC 1337` (`iTerm2 3.7` measurements pending).
+On Apple Silicon macOS (`darwin/arm64`, Apple M2 Pro, 30 s per run at `1280x720` / `1920x1200`), Ghostty 1.4.0 reaches `99.2` / `95.5 fps` on Block and `97.1` / `94.4 fps` on Kitty SHM. Alacritty reaches `95.8` / `92.9 fps` on Block and `50.2` / `38.9 fps` on Sixel. iTerm2 3.6.10 reaches `62.5` / `23.0 fps` on Block, `41.9` / `30.9 fps` on Sixel, and `22.6` / `11.4 fps` on paced `OSC 1337` (`iTerm2 3.7` measurements pending).
 
 Read the Wiki for [Block and Colour Modes](https://github.com/wimpysworld/nyala/wiki/Block-and-Colour-Modes), [Terminal Compatibility](https://github.com/wimpysworld/nyala/wiki/Terminal-Compatibility), and [Benchmarks and Comparison](https://github.com/wimpysworld/nyala/wiki/Benchmarks-and-Comparison).
 
