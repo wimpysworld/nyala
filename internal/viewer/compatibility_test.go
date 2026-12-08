@@ -108,6 +108,43 @@ func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 	}
 }
 
+// TestITerm2AdaptivePaletteCompatibility catches live OSC 4 adaptive palette
+// refits staying enabled on iTerm2 (where asynchronous main-thread colour-table
+// updates stall the UI and flash wrong palettes against re-indexed Block cells)
+// or disabling adaptive palettes on unaffected terminals.
+func TestITerm2AdaptivePaletteCompatibility(t *testing.T) {
+	st := NewState(40, 12)
+	st.Backend = BackendBlock
+	st.paletteQueryOK = true
+	st.automaticColourFallback = true
+	st.Colour = ColourTrue
+	st.setTerminalCompatibility("iTerm2 3.6.10", nil)
+	sess := &streamSession{st: &st}
+	if sess.writePressureEligible() {
+		t.Fatal("iTerm2 must not degrade True Colour Block to adaptive OSC 4 under write pressure")
+	}
+
+	st.Colour = ColourXTerm256
+	if st.adaptivePaletteActive() {
+		t.Fatal("iTerm2 must disable adaptive OSC 4 palette in xterm-256 mode")
+	}
+	if changed, _ := st.togglePalettePolicy(); changed {
+		t.Fatal("iTerm2 must reject toggling adaptive OSC 4 palette")
+	}
+	if snap := st.capabilitySnapshot("dev", "Chrome", render.WebGLState{}); snap.Colour.Adaptive {
+		t.Fatal("iTerm2 capabilitySnapshot must report non-adaptive colour")
+	}
+
+	st.setTerminalCompatibility("ghostty 1.4.0", nil)
+	if !st.adaptivePaletteActive() {
+		t.Fatal("Ghostty must retain adaptive OSC 4 palette in xterm-256 mode")
+	}
+	st.Colour = ColourTrue
+	if !sess.writePressureEligible() {
+		t.Fatal("Ghostty must retain write-pressure adaptive colour fallback")
+	}
+}
+
 // TestITerm2VersionCompatibility catches broken XTVERSION version thresholds
 // for iTerm2 < 3.7.0 OSC 1337 pacing and iTerm2 < 3.7.3 Kitty GPU texture-leak
 // exclusion, or unintended throttling on iTerm2 3.7+ and other terminals.

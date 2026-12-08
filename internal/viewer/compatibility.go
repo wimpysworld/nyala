@@ -205,6 +205,15 @@ func (c terminalCompatibility) kittyAllowed() bool {
 	return !c.iterm2KittyDisabled
 }
 
+// adaptivePaletteAllowed reports whether live OSC 4 adaptive palette refits
+// are usable. iTerm2 processes each OSC 4 register as an asynchronous
+// main-thread colour-table update (TokenExecutor's 30 Hz side-effect
+// scheduler), so 240-register refits stall the main thread and flash wrong
+// colours against newly re-indexed Block cells when DEC 2026 is off.
+func (c terminalCompatibility) adaptivePaletteAllowed() bool {
+	return !c.iterm2SyncUpdatesDisabled
+}
+
 // trueColourAllowed reports whether truecolour Block rendering is usable. Rio
 // 0.4.x is excluded because its append-only style table is exhausted by
 // truecolour Block frames. The auto colour resolution and the Alt+C cycle both

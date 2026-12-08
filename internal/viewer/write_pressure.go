@@ -28,7 +28,7 @@ type writePressureObserver struct {
 // True Colour Block view to the adaptive 240-colour mode.
 func (s *streamSession) writePressureEligible() bool {
 	return s.st != nil && s.st.automaticColourFallback &&
-		s.st.Backend == BackendBlock && s.st.Colour == ColourTrue && s.st.paletteQueryOK &&
+		s.st.Backend == BackendBlock && s.st.Colour == ColourTrue && s.st.adaptivePaletteSupported() &&
 		!s.st.staticPaletteSelected
 }
 

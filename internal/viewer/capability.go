@@ -64,7 +64,7 @@ func (s *State) capabilitySnapshot(version, browser string, webgl render.WebGLSt
 		Sixel:          boolState(slices.Contains(s.Enabled, BackendSixel)),
 		Sextant:        boolState(s.sextantOK),
 		KittyTransport: s.kittyTransport,
-		Colour:         capabilityColour{Mode: s.Colour, Adaptive: s.adaptivePaletteSelected() && s.paletteQueryOK},
+		Colour:         capabilityColour{Mode: s.Colour, Adaptive: s.adaptivePaletteSelected() && s.adaptivePaletteSupported()},
 		WebGL:          webgl,
 	}
 }
