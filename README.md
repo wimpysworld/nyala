@@ -130,7 +130,7 @@ Nyala detects your terminal and picks the highest-fidelity backend it supports (
 |---|---|---|---|
 | **Block** | None, plain Unicode glyphs | Universal floor | Any TTY, including a bare Linux console. Two schemes: sextant (2x3) and quadrant (2x2, the fallback). Colour modes range from truecolour to greyscale. |
 | **Sixel** | Sixel graphics | Higher | Full 256-colour bitmap output with a temporally stable adaptive palette, motion write-pressure adaptation, and sharp idle settle. |
-| **iTerm2** | `OSC 1337 File=` inline images | High | Direct verbatim passthrough of Chromium's JPEG q90 (default) or lossless PNG (`--iterm2-format`) on iTerm2, Warp, WezTerm, Konsole, VS Code, and mintty. |
+| **iTerm2** | `OSC 1337 File=` inline images | High | Direct verbatim passthrough of Chromium's JPEG q90 frames on iTerm2, Warp, WezTerm, Konsole, VS Code, and mintty. |
 | **Kitty** | Kitty graphics | Highest | Two transports. Shared memory, probed at startup: decoded raw RGBA handed over POSIX shared memory. Direct fallback: Chromium's PNG passed straight to Kitty framing, no decode, no re-encode. |
 
 <details>
