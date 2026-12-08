@@ -344,6 +344,11 @@ func TestCheckExpectedGeometryForOS(t *testing.T) {
 	if gotDarwin == "" || strings.Contains(gotDarwin, "MangoWM") || strings.Contains(gotDarwin, "mmsg") {
 		t.Fatalf("darwin mismatch warning = %q, want macOS hint without MangoWM/mmsg", gotDarwin)
 	}
+	// Linux keeps the 24px width floor so 25-32px MangoWM mismatches still warn.
+	gotLinux := checkExpectedGeometryForOS(terminalInfo{CellW: 10, CellH: 20, SurfaceW: 1252, SurfaceH: 720}, resolution{W: 1280, H: 720}, "linux")
+	if gotLinux == "" || strings.Contains(gotLinux, "macOS") {
+		t.Fatalf("linux 28px mismatch warning = %q, want MangoWM geometry warning", gotLinux)
+	}
 }
 
 func TestRunNyalaTimedIncludesStderrOnFailure(t *testing.T) {

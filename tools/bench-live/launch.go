@@ -229,7 +229,11 @@ func checkExpectedGeometryForOS(info terminalInfo, expect resolution, goos strin
 	if expect.W <= 0 || expect.H <= 0 {
 		return ""
 	}
-	tolW := max(info.CellW, 32)
+	minTolW := 24
+	if goos == "darwin" {
+		minTolW = 32
+	}
+	tolW := max(info.CellW, minTolW)
 	tolH := max(info.CellH, 48)
 	dw := info.SurfaceW - expect.W
 	if dw < 0 {
