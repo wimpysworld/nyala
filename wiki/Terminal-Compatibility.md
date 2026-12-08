@@ -94,9 +94,9 @@ The direct-terminal `OSC 1337 File=` backend uses the `OSC 1337 ReportCellSize` 
 
 | Terminal | Version | Font path | Multiplexer | Mode | Result |
 | --- | --- | --- | --- | --- | --- |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) and WebGL Aquarium (`22.3 fps` @ `1250x700`, `11.4 fps` @ `1890x1180` over 30 s under the `iTerm2 < 3.7` settle gate) render without brown placeholder flashes. Owner-tested 2026-12-07 |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Block True Colour (`--backend=block`) | WebGL Aquarium (`58.5 fps` @ `1250x700`, `23.9 fps` @ `1890x1180` with DEC 2026 and adaptive `OSC 4` disabled) renders cleanly without palette flashes or hitches. Owner-tested 2026-12-08 |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Sixel (`--backend=sixel`) | WebGL Aquarium (`43.4 fps` @ `1250x700`, `32.6 fps` @ `1890x1180` motion-adapted up to `2x`, with DEC 2026 disabled) renders cleanly without brown flashes or timeout stalls. Owner-tested 2026-12-08 |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) and WebGL Aquarium (`22.6 fps` @ `1250x700`, `11.4 fps` @ `1890x1180` over 30 s under the `iTerm2 < 3.7` settle gate) render without brown placeholder flashes. Owner-tested 2026-12-08 |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Block True Colour (`--backend=block`) | WebGL Aquarium (`62.5 fps` @ `1250x700`, `23.0 fps` @ `1890x1180` over 30 s with DEC 2026 and adaptive `OSC 4` disabled) renders cleanly without palette flashes or hitches. Owner-tested 2026-12-08 |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Sixel (`--backend=sixel`) | WebGL Aquarium (`41.9 fps` @ `1250x700`, `30.9 fps` @ `1890x1180` over 30 s, motion-adapted up to `2x`, with DEC 2026 disabled) renders cleanly without brown flashes or timeout stalls. Owner-tested 2026-12-08 |
 
 ### Kitty graphics passthrough in tmux
 

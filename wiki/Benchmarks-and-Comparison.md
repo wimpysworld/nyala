@@ -100,8 +100,7 @@ Reproducible 24-run sweep produced by `just bench-live backend=all` (`a488464`,
 `linux/amd64`, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, Chromium `158.0.8127.88`,
 Go `1.26.11`, 30 seconds per run, zero geometry warnings). Surface pixels reflect
 exact terminal cell grids inside borderless `1280x720`, `1920x1200`, `2560x1440`,
-and `3440x1440` windows. macOS (`iTerm2` `OSC 1337`, Ghostty Kitty, and Block at
-`1280x720` and `1920x1200`) is pending its host run.
+and `3440x1440` windows.
 
 | Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Output Frames |
 |---|---|---|---|---|---|---|---|---|
@@ -129,6 +128,41 @@ and `3440x1440` windows. macOS (`iTerm2` `OSC 1337`, Ghostty Kitty, and Block at
 | 1911x1188 (147x44 @ 13x27px) | sixel (motion-adapted up to 1.5x) | alacritty | default 60 fps | 60.0 | 35.8 | 35.5 | 6.3 ms / 7.1 ms / 27.5 ms | 1076 of 1805 (59.6%) |
 | 2548x1431 (196x53 @ 13x27px) | sixel (motion-adapted up to 2x) | alacritty | default 60 fps | 60.0 | 34.7 | 34.9 | 9.3 ms / 7.5 ms / 28.7 ms | 1042 of 1801 (57.9%) |
 | 3432x1431 (264x53 @ 13x27px) | sixel (motion-adapted up to 2x) | alacritty | default 60 fps | 60.0 | 28.0 | 28.0 | 11.9 ms / 8.9 ms / 35.7 ms | 839 of 1804 (46.5%) |
+
+### Nyala two-resolution macOS matrix
+
+Reproducible 14-run sweep produced by `just bench-live aquarium duration=30s backend=all`
+(`b248a61`, `darwin/arm64`, Apple M2 Pro, Go `1.26.11`, 30 seconds per run, zero
+geometry warnings). `iTerm2 3.6.10` runs with Nyala's `< 3.7` post-write settle
+gate on `OSC 1337` (eliminating upstream Metal brown-placeholder flashes), DEC
+2026 omitted on `iterm2`, `block`, and `sixel`, adaptive `OSC 4` disabled on
+`block`, and Kitty excluded below `3.7.3` (upstream `MTLTexture` leak). Rows for
+`iTerm2 3.7.x` are placeholders pending host testing on `3.7.3+`.
+
+| Surface | Backend | Terminal | Cap | In FPS | Out Mean | Out Median | Decode / Encode / Write | Output Frames |
+|---|---|---|---|---|---|---|---|---|
+| 1250x700 (125x35 @ 10x20px) | iterm2 | iTerm2 3.6.10 | uncapped | 99.1 | 22.6 | 23.1 | 0.0 ms / 0.1 ms / 8.3 ms | 678 of 2977 (22.8%) |
+| 1890x1180 (189x59 @ 10x20px) | iterm2 | iTerm2 3.6.10 | uncapped | 96.2 | 11.4 | 11.2 | 0.1 ms / 0.1 ms / 17.2 ms | 342 of 2890 (11.8%) |
+| 1270x700 (127x35 @ 10x20px) | kitty | ghostty 1.4.0 | uncapped | 97.1 | 97.1 | 87.9 | 4.5 ms / 0.3 ms / 0.0 ms | 2916 of 2917 (100.0%) |
+| 1910x1180 (191x59 @ 10x20px) | kitty | ghostty 1.4.0 | uncapped | 94.5 | 94.4 | 96.4 | 9.9 ms / 0.9 ms / 0.0 ms | 2836 of 2838 (99.9%) |
+| 1250x700 (125x35 @ 10x20px) | block | iTerm2 3.6.10 | uncapped | 96.2 | 62.5 | 63.6 | 3.4 ms / 0.3 ms / 14.7 ms | 1878 of 2893 (64.9%) |
+| 1890x1180 (189x59 @ 10x20px) | block | iTerm2 3.6.10 | uncapped | 95.7 | 23.0 | 20.7 | 8.5 ms / 0.8 ms / 41.8 ms | 689 of 2872 (24.0%) |
+| 1270x700 (127x35 @ 10x20px) | block | ghostty 1.4.0 | uncapped | 99.2 | 99.2 | 111.8 | 3.5 ms / 0.3 ms / 0.8 ms | 2980 of 2979 (100.0%) |
+| 1910x1180 (191x59 @ 10x20px) | block | ghostty 1.4.0 | uncapped | 95.5 | 95.5 | 103.5 | 7.9 ms / 0.7 ms / 2.2 ms | 2868 of 2869 (100.0%) |
+| 1278x720 (142x36 @ 9x20px) | block | alacritty | uncapped | 95.7 | 95.8 | 100.7 | 3.9 ms / 0.5 ms / 1.2 ms | 2873 of 2871 (100.1%) |
+| 1917x1200 (213x60 @ 9x20px) | block | alacritty | uncapped | 92.9 | 92.9 | 96.3 | 8.3 ms / 1.3 ms / 3.6 ms | 2789 of 2789 (100.0%) |
+| 1250x700 (125x35 @ 10x20px) | sixel | iTerm2 3.6.10 | default 60 fps | 60.0 | 41.9 | 39.6 | 3.6 ms / 7.2 ms / 21.8 ms | 1258 of 1805 (69.7%) |
+| 1890x1180 (189x59 @ 10x20px) | sixel (motion-adapted up to 2x) | iTerm2 3.6.10 | default 60 fps | 59.9 | 30.9 | 28.6 | 7.8 ms / 5.1 ms / 31.5 ms | 926 of 1800 (51.4%) |
+| 1278x720 (142x36 @ 9x20px) | sixel | alacritty | default 60 fps | 59.9 | 50.2 | 48.5 | 3.7 ms / 7.3 ms / 16.7 ms | 1509 of 1801 (83.8%) |
+| 1917x1200 (213x60 @ 9x20px) | sixel (motion-adapted up to 2x) | alacritty | default 60 fps | 59.9 | 38.9 | 38.9 | 8.2 ms / 5.3 ms / 24.9 ms | 1170 of 1803 (64.9%) |
+| 1280x720 (pending) | iterm2 | iTerm2 3.7.x | uncapped | - | pending | - | - | - |
+| 1920x1200 (pending) | iterm2 | iTerm2 3.7.x | uncapped | - | pending | - | - | - |
+| 1280x720 (pending) | kitty | iTerm2 3.7.3+ | uncapped | - | pending | - | - | - |
+| 1920x1200 (pending) | kitty | iTerm2 3.7.3+ | uncapped | - | pending | - | - | - |
+| 1280x720 (pending) | block | iTerm2 3.7.x | uncapped | - | pending | - | - | - |
+| 1920x1200 (pending) | block | iTerm2 3.7.x | uncapped | - | pending | - | - | - |
+| 1280x720 (pending) | sixel | iTerm2 3.7.x | default 60 fps | - | pending | - | - | - |
+| 1920x1200 (pending) | sixel | iTerm2 3.7.x | default 60 fps | - | pending | - | - | - |
 
 ## What each browser renders
 
