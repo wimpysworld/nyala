@@ -12,7 +12,7 @@ Block shows the glyph mode that Nyala auto-selects, and `--blocks` overrides it.
 | Contour | Sextant | Yes | No | Yes | Kitty graphics need Contour 0.7 or newer. |
 | Foot | Sextant | Yes | No | No | |
 | Ghostty | Sextant | No | No | Yes | No Sixel support. |
-| iTerm2 | Quadrant | Yes | Yes | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. Kitty is excluded below 3.7.3 for an upstream GPU texture leak. See the iTerm2 note below. |
+| iTerm2 | Quadrant | Yes | Yes | Probe (unverified) | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. Kitty graphics need iTerm2 3.7.3 or newer, and Nyala excludes earlier releases for an upstream GPU texture leak. See the iTerm2 note below. |
 | Kitty | Sextant | No | No | Yes | Native protocol. Shared-memory fast path where available, direct PNG fallback. |
 | mlterm | Quadrant | Yes | No | No | High-cardinality Block colours can be sparse in the compact-truecolour build; use `--color=256`. |
 | Rio | Sextant | No | No | Yes | See the Rio 0.4.x note below. |
