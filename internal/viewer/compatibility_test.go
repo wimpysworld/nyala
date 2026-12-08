@@ -37,9 +37,9 @@ func TestFootSixelSyncUpdateCompatibility(t *testing.T) {
 
 // TestITerm2SyncUpdateCompatibility catches DEC 2026 staying enabled on iTerm2
 // for BackendITerm2 (where temporaryDoubleBuffer.savedState races with
-// releaseOverwrittenImagesIn and flashes brown placeholders) or BackendBlock
-// (where back-to-back 2026h/2026l markers stall Metal redraws behind a frozen
-// savedState), or leaking onto Kitty or non-iTerm2 terminals.
+// releaseOverwrittenImagesIn and flashes brown placeholders), BackendBlock, or
+// BackendSixel (where back-to-back 2026h/2026l markers stall Metal redraws
+// behind a frozen savedState), or leaking onto Kitty or non-iTerm2 terminals.
 func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -61,13 +61,11 @@ func TestITerm2SyncUpdateCompatibility(t *testing.T) {
 			}
 			st := NewState(40, 12)
 			st.compat = compat
-			st.Backend = BackendITerm2
-			if st.syncUpdatesEnabled() == tc.want {
-				t.Fatalf("BackendITerm2 syncUpdatesEnabled() = %v, want %v", st.syncUpdatesEnabled(), !tc.want)
-			}
-			st.Backend = BackendBlock
-			if st.syncUpdatesEnabled() == tc.want {
-				t.Fatalf("BackendBlock syncUpdatesEnabled() = %v, want %v", st.syncUpdatesEnabled(), !tc.want)
+			for _, backend := range []Backend{BackendITerm2, BackendBlock, BackendSixel} {
+				st.Backend = backend
+				if st.syncUpdatesEnabled() == tc.want {
+					t.Fatalf("%v syncUpdatesEnabled() = %v, want %v", backend, st.syncUpdatesEnabled(), !tc.want)
+				}
 			}
 			st.Backend = BackendKitty
 			if !st.syncUpdatesEnabled() {
