@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,9 +19,11 @@ const (
 	defaultDarwinResolutionsSpec = "1280x720,1920x1200"
 	darwinITerm2BundleID         = "com.googlecode.iterm2"
 	darwinGhosttyBundleID        = "com.mitchellh.ghostty"
+	darwinAlacrittyBundleID      = "org.alacritty"
 	darwinMenuBarHeight          = 25
 	darwinTitleBarHeight         = 28
 	darwinLSRegisterPath         = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+	darwinPlistBuddyPath         = "/usr/libexec/PlistBuddy"
 )
 
 func defaultResolutionsForOS(goos string) string {
@@ -101,9 +105,90 @@ func resolveDarwinTerminalApp(termName string) (string, error) {
 		return resolveDarwinAppBundle(darwinITerm2BundleID, []string{"iTerm2.app", "iTerm.app"})
 	case "ghostty":
 		return resolveDarwinAppBundle(darwinGhosttyBundleID, []string{"Ghostty.app"})
+	case "alacritty":
+		if appPath, err := resolveDarwinAppBundle(darwinAlacrittyBundleID, []string{"Alacritty.app"}); err == nil {
+			binPath := filepath.Join(appPath, "Contents", "MacOS", "alacritty")
+			if st, statErr := os.Stat(binPath); statErr == nil && !st.IsDir() {
+				return binPath, nil
+			}
+		}
+		if binPath, err := exec.LookPath("alacritty"); err == nil {
+			return binPath, nil
+		}
+		return "", fmt.Errorf("macOS Alacritty not found (checked Alacritty.app and PATH)")
 	default:
-		return "", fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, current)", termName)
+		return "", fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, alacritty, current)", termName)
 	}
+}
+
+func darwinITerm2SupportsKitty() bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	appPath, err := resolveDarwinTerminalApp("iterm2")
+	if err != nil {
+		return false
+	}
+	return versionAtLeast(readDarwinAppVersion(appPath), 3, 7, 3)
+}
+
+func readDarwinAppVersion(appPath string) string {
+	plistPath := filepath.Join(appPath, "Contents", "Info.plist")
+	if _, err := os.Stat(darwinPlistBuddyPath); err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	//nolint:gosec // darwinPlistBuddyPath is a fixed macOS system path
+	out, err := exec.CommandContext(ctx, darwinPlistBuddyPath, "-c", "Print :CFBundleShortVersionString", plistPath).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func versionAtLeast(version string, wantMajor, wantMinor, wantPatch int) bool {
+	v := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(version)), "v")
+	if v == "" {
+		return false
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	parseLeadingInt := func(s string) (int, bool) {
+		end := 0
+		for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+			end++
+		}
+		if end == 0 {
+			return 0, false
+		}
+		n, err := strconv.Atoi(s[:end])
+		return n, err == nil
+	}
+	major, ok := parseLeadingInt(parts[0])
+	if !ok {
+		return false
+	}
+	minor, ok := parseLeadingInt(parts[1])
+	if !ok {
+		return false
+	}
+	patch := 0
+	if len(parts) >= 3 {
+		patch, ok = parseLeadingInt(parts[2])
+		if !ok {
+			return false
+		}
+	}
+	if major != wantMajor {
+		return major > wantMajor
+	}
+	if minor != wantMinor {
+		return minor > wantMinor
+	}
+	return patch >= wantPatch
 }
 
 func registerDarwinApp(ctx context.Context, appPath string) {
@@ -266,6 +351,28 @@ end run
 `, appPath)
 }
 
+func buildAlacrittyResizeAppleScript(res resolution) string {
+	return fmt.Sprintf(`tell application "System Events"
+	repeat 60 times
+		repeat with procName in {"Alacritty", "alacritty"}
+			if exists process procName then
+				tell process procName
+					if (count of windows) > 0 then
+						set frontmost to true
+						set position of front window to {0, %d}
+						set size of front window to {%d, %d}
+						return "ok"
+					end if
+				end tell
+			end if
+		end repeat
+		delay 0.05
+	end repeat
+	return "not-found"
+end tell
+`, darwinMenuBarHeight, res.W, res.H+darwinTitleBarHeight)
+}
+
 func launchDarwinTerminal(ctx context.Context, termName, appPath string, res resolution, workDir string, childArgs []string, donePath string, waitTimeout time.Duration) error {
 	osascript, err := exec.LookPath("osascript")
 	if err != nil {
@@ -277,15 +384,19 @@ func launchDarwinTerminal(ctx context.Context, termName, appPath string, res res
 	}
 	defer func() { _ = os.Remove(scriptPath) }()
 
-	registerDarwinApp(ctx, appPath)
+	if strings.HasSuffix(appPath, ".app") {
+		registerDarwinApp(ctx, appPath)
+	}
 
 	switch strings.ToLower(strings.TrimSpace(termName)) {
 	case "iterm2":
 		return launchDarwinITerm2(ctx, osascript, appPath, res, scriptPath, donePath, waitTimeout)
 	case "ghostty":
 		return launchDarwinGhostty(ctx, osascript, appPath, res, workDir, scriptPath, donePath, waitTimeout)
+	case "alacritty":
+		return launchDarwinAlacritty(ctx, osascript, appPath, res, workDir, scriptPath, donePath, waitTimeout)
 	default:
-		return fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, current)", termName)
+		return fmt.Errorf("unsupported macOS launcher terminal %q (supported: iterm2, ghostty, alacritty, current)", termName)
 	}
 }
 
@@ -323,6 +434,72 @@ func launchDarwinGhostty(ctx context.Context, osascript, appPath string, res res
 	err = waitForDarwinDone(ctx, donePath, waitTimeout)
 	closeDarwinWindow(osascript, buildGhosttyCloseAppleScript(appPath), winID)
 	return err
+}
+
+func launchDarwinAlacritty(ctx context.Context, osascript, binPath string, res resolution, workDir, scriptPath, donePath string, waitTimeout time.Duration) error {
+	args := []string{
+		"--working-directory", workDir,
+		"-o", "window.opacity=1.0",
+		"-o", "window.padding.x=0",
+		"-o", "window.padding.y=0",
+		"-e", scriptPath,
+	}
+	//nolint:gosec // binPath is resolved by resolveDarwinTerminalApp
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.Dir = workDir
+	cmd.Env = cleanTerminalEnv(os.Environ())
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("launch Alacritty (%s): %w", binPath, err)
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	//nolint:gosec // osascript is resolved via exec.LookPath
+	resizeOut, resizeErr := exec.CommandContext(rctx, osascript, "-e", buildAlacrittyResizeAppleScript(res)).CombinedOutput()
+	cancel()
+	resizeResult := strings.TrimSpace(string(resizeOut))
+	if resizeErr != nil || resizeResult != "ok" {
+		fmt.Fprintf(os.Stderr, "  WARNING: Alacritty resize via System Events failed (grant Accessibility permission to your terminal): %s\n",
+			resizeResult)
+	}
+
+	var waitErr error
+	waitDone := make(chan struct{})
+	go func() {
+		waitErr = cmd.Wait()
+		close(waitDone)
+	}()
+
+	var doneErr error
+	doneReady := make(chan struct{})
+	doneCtx, cancelDone := context.WithCancel(ctx)
+	defer cancelDone()
+	go func() {
+		doneErr = waitForDarwinDone(doneCtx, donePath, waitTimeout)
+		close(doneReady)
+	}()
+
+	select {
+	case <-doneReady:
+		select {
+		case <-waitDone:
+		case <-time.After(2 * time.Second):
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			<-waitDone
+		}
+		return doneErr
+	case <-waitDone:
+		cancelDone()
+		<-doneReady
+		if info, err := os.Stat(donePath); err == nil && info.Size() > 0 {
+			return nil
+		}
+		if waitErr != nil {
+			return fmt.Errorf("alacritty exited before child finished: %w", waitErr)
+		}
+		return nil
+	}
 }
 
 func waitForDarwinDone(ctx context.Context, donePath string, timeout time.Duration) error {

@@ -84,6 +84,10 @@ func parseResolutions(spec, goos string) ([]resolution, error) {
 }
 
 func resolveTerminalMatrix(terminalsSpec, backendFlag, goos string) []string {
+	return resolveTerminalMatrixWithDarwinKitty(terminalsSpec, backendFlag, goos, darwinITerm2SupportsKitty())
+}
+
+func resolveTerminalMatrixWithDarwinKitty(terminalsSpec, backendFlag, goos string, darwinITerm2Kitty bool) []string {
 	spec := strings.TrimSpace(terminalsSpec)
 	if spec != "" && !strings.EqualFold(spec, "auto") {
 		var out []string
@@ -101,9 +105,14 @@ func resolveTerminalMatrix(terminalsSpec, backendFlag, goos string) []string {
 		case "iterm2":
 			return []string{"iterm2"}
 		case "kitty":
+			if darwinITerm2Kitty {
+				return []string{"ghostty", "iterm2"}
+			}
 			return []string{"ghostty"}
 		case "block":
-			return []string{"iterm2", "ghostty"}
+			return []string{"iterm2", "ghostty", "alacritty"}
+		case "sixel":
+			return []string{"iterm2", "alacritty"}
 		default:
 			return []string{"current"}
 		}
@@ -344,6 +353,10 @@ func detectCurrentAllBackends(environ []string) []string {
 }
 
 func buildAllPlan(goos, terminalsSpec string, resolutions []resolution, baseExtra, environ []string) []matrixRun {
+	return buildAllPlanWithDarwinKitty(goos, terminalsSpec, resolutions, baseExtra, environ, darwinITerm2SupportsKitty())
+}
+
+func buildAllPlanWithDarwinKitty(goos, terminalsSpec string, resolutions []resolution, baseExtra, environ []string, darwinITerm2Kitty bool) []matrixRun {
 	cleanBase := stripFlag(stripFlag(baseExtra, "--backend"), "--disable-frame-rate-limit")
 	makeFlags := func(backend string, uncapped bool) []string {
 		f := make([]string, 0, len(cleanBase)+2)
@@ -374,10 +387,15 @@ func buildAllPlan(goos, terminalsSpec string, resolutions []resolution, baseExtr
 	}
 	var legs []leg
 	if goos == "darwin" {
+		kittyTerms := []string{"ghostty"}
+		if darwinITerm2Kitty {
+			kittyTerms = append(kittyTerms, "iterm2")
+		}
 		legs = []leg{
 			{backend: "iterm2", uncapped: true, terminals: filterTerminals([]string{"iterm2"}, terminalsSpec)},
-			{backend: "kitty", uncapped: true, terminals: filterTerminals([]string{"ghostty"}, terminalsSpec)},
-			{backend: "block", uncapped: true, terminals: filterTerminals([]string{"iterm2", "ghostty"}, terminalsSpec)},
+			{backend: "kitty", uncapped: true, terminals: filterTerminals(kittyTerms, terminalsSpec)},
+			{backend: "block", uncapped: true, terminals: filterTerminals([]string{"iterm2", "ghostty", "alacritty"}, terminalsSpec)},
+			{backend: "sixel", uncapped: false, terminals: filterTerminals([]string{"iterm2", "alacritty"}, terminalsSpec)},
 		}
 	} else {
 		legs = []leg{
