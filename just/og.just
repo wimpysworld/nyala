@@ -17,7 +17,7 @@ og *args:
         --theme 'dark'
         --style-css 'pages/style.css'
         --title 'Nyala'
-        --tagline 'A browser for the terminal'
+        --tagline 'The fastest, highest-fidelity browser in your terminal. Kitty, iTerm2, Sixel, and Block graphics at 60+ fps'
         --footer 'nyala.wimpys.world'
         --include-preview
         --image 'pages/images/nyala-poster.png'

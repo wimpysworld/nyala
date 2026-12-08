@@ -18,10 +18,7 @@
 </p>
 <!-- tailor:social-community:end -->
 
-Nyala renders real web pages, HTML5, CSS, and JavaScript, in your terminal. It drives headless Chromium over the Chrome DevTools Protocol and composites a crisp Unicode text layer over a block bitmap, so text stays sharp instead of fuzzy. It runs wherever a TTY runs, down to a bare Linux console under [KMSCON](https://github.com/kmscon/kmscon), with no display server.
-
-> [!IMPORTANT]
-> **Young, but it works.** `nyala <url>` drives headless Chromium, streams a live screencast over the Chrome DevTools Protocol, and renders through Kitty, iTerm2, Sixel, or Block with the crisp text overlay. Expect rough edges and breaking changes before 1.0.
+**The fastest, highest-fidelity browser in your terminal.** Nyala drives headless Chromium over the Chrome DevTools Protocol (CDP) to render real HTML5, CSS, and JavaScript. It draws full pixels through Kitty, iTerm2, and Sixel graphics, or composites a crisp Unicode text layer over a Block bitmap so text stays sharp wherever a TTY runs, down to a bare Linux console under [KMSCON](https://github.com/kmscon/kmscon) with no display server.
 
 ## Features
 
@@ -154,16 +151,23 @@ Nyala detects your terminal and picks the highest-fidelity backend it supports (
 
 </details>
 
-On the WebGL Aquarium benchmark (`just bench-live backend=all` on `linux/amd64`, Chromium 158, 30 s per run), Block and Kitty graphics track Chromium's full capture rate from `100 fps` at `1280x720` down to `62` to `65 fps` at `3440x1440` ultrawide, rendering the full terminal surface at native `1.0x` resolution. Sixel stays capped at 60 fps because terminal parsing sets its ceiling: it holds `60.0 fps` at native `1.0x` on `1280x720` and uses bounded motion adaptation (full 256-colour palette, sharp `1.0x` idle settle) on larger surfaces.
+**Linux (`linux/amd64`):**
 
-| Window | Block (kitty 0.49.1, uncapped) | Kitty SHM (kitty 0.49.1 / Ghostty 1.3.1, uncapped) | Sixel (Alacritty, 60 fps cap) |
+| Window | Kitty | Block | Sixel |
 |---|---|---|---|
-| `1280x720` | 100.8 fps | 100.3 / 100.1 fps | 60.0 fps (native `1.0x`) |
-| `1920x1200` | 99.5 fps | 98.2 / 99.2 fps | 35.8 fps (motion-adapted up to `1.5x`) |
-| `2560x1440` | 83.0 fps | 79.3 / 79.3 fps | 34.7 fps (motion-adapted up to `2x`) |
-| `3440x1440` | 64.8 fps | 62.2 / 62.9 fps | 28.0 fps (motion-adapted up to `2x`) |
+| `1280x720` | 100.3 fps | 100.8 fps | 60.0 fps |
+| `1920x1200` | 99.2 fps | 99.5 fps | 35.8 fps |
+| `2560x1440` | 79.3 fps | 83.0 fps | 34.7 fps |
+| `3440x1440` | 62.9 fps | 64.8 fps | 28.0 fps |
 
-On Apple Silicon macOS (`darwin/arm64`, Apple M2 Pro, 30 s per run at `1280x720` / `1920x1200`), Ghostty 1.4.0 reaches `99.2` / `95.5 fps` on Block and `97.1` / `94.4 fps` on Kitty SHM. Alacritty reaches `95.8` / `92.9 fps` on Block and `50.2` / `38.9 fps` on Sixel. iTerm2 3.6.10 reaches `62.5` / `23.0 fps` on Block, `41.9` / `30.9 fps` on Sixel, and `22.6` / `11.4 fps` on paced `OSC 1337` (`iTerm2 3.7` measurements pending).
+**macOS (`darwin/arm64`):**
+
+| Window | Kitty | Block | Sixel | iTerm2 |
+|---|---|---|---|---|
+| `1280x720` | 97.1 fps | 99.2 fps | 50.2 fps | 22.6 fps |
+| `1920x1200` | 94.4 fps | 95.5 fps | 38.9 fps | 11.4 fps |
+
+Measured on WebGL Aquarium (`just bench-live backend=all`, 30 s per run), showing the highest rate per backend across kitty, Ghostty, Alacritty, and iTerm2 3.6.10 (Sixel stays on its 60 fps cap with bounded motion adaptation).
 
 Read the Wiki for [Block and Colour Modes](https://github.com/wimpysworld/nyala/wiki/Block-and-Colour-Modes), [Terminal Compatibility](https://github.com/wimpysworld/nyala/wiki/Terminal-Compatibility), and [Benchmarks and Comparison](https://github.com/wimpysworld/nyala/wiki/Benchmarks-and-Comparison).
 

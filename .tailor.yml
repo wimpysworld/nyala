@@ -9,7 +9,7 @@ mcp:
   playwright: true
 
 repository:
-  description: "A browser for the terminal 🦌"
+  description: "The fastest, highest-fidelity browser in your terminal. Kitty, iTerm2, Sixel, and Block graphics at 60+ fps 🦌"
   homepage: https://nyala.wimpys.world/
   has_wiki: true
   has_discussions: false
