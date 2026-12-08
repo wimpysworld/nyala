@@ -1841,10 +1841,10 @@ wraps Chromium's base64 JPEG q90 payload verbatim with cell-sized `width`,
 re-encode. Before writing any bytes, it validates strict standard base64 framing
 and the container magic/trailer bytes in bounded 64 KiB chunks through pooled
 scratch and `emmansun/base64`. `internal/viewer/compatibility.go` disables DEC 2026 synchronised updates for
-`BackendITerm2` and `BackendBlock` on iTerm2 itself (where `temporaryDoubleBuffer` freezes Metal
+`BackendITerm2`, `BackendBlock`, and `BackendSixel` on iTerm2 itself (where `temporaryDoubleBuffer` freezes Metal
 on the previous grid across BSU/ESU, causing brown-placeholder flashes on `OSC 1337` when
 `releaseOverwrittenImagesIn:` frees overwritten image codes and stalling live redraws on saturated
-Block streams), disables adaptive `OSC 4` palettes on iTerm2 (where asynchronous main-thread colour-table
+Block and Sixel streams), disables adaptive `OSC 4` palettes on iTerm2 (where asynchronous main-thread colour-table
 updates stall the UI and flash stale palettes against re-indexed Block cells, keeping iTerm2 Block in
 True Colour under `--color=auto`), scopes a write-scaled post-write settle gate (`34 ms`
 floor, `4x` write duration, `250 ms` cap) strictly to `iTerm2 < 3.7` so Metal's

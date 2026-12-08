@@ -98,9 +98,9 @@ Never set `FENCE_SANDBOX` by hand.
   double-buffer slots pre-allocated with `fallocate`, exposed via `link`, and
   reused only after a terminal `OK` reply calls `SHMWriter.Ack`). iTerm2 passes
   CDP JPEG q90 verbatim inside `OSC 1337 File=` (omitting DEC 2026 on iTerm2
-  for both `BackendITerm2` and `BackendBlock`, disabling adaptive `OSC 4`
-  palettes on iTerm2, pacing `OSC 1337` writes only on `iTerm2 < 3.7` to
-  prevent upstream Metal brown-placeholder flashes, and excluding Kitty on
+  for `BackendITerm2`, `BackendBlock`, and `BackendSixel`, disabling adaptive
+  `OSC 4` palettes on iTerm2, pacing `OSC 1337` writes only on `iTerm2 < 3.7`
+  to prevent upstream Metal brown-placeholder flashes, and excluding Kitty on
   `iTerm2 < 3.7.3` to avoid unbounded GPU texture growth). Diagnostics capture
   stays lossless PNG.
 - Direct-terminal Sixel runs write-pressure motion adaptation (`1.0x` through
