@@ -1,6 +1,6 @@
 # Nyala Wiki
 
-Nyala renders real HTML5, CSS, and JavaScript web pages in your terminal by driving headless Chromium over the Chrome DevTools Protocol with a crisp Unicode text overlay. For installation and a quick overview, see the [Nyala README](https://github.com/wimpysworld/nyala#readme) or visit [nyala.wimpys.world](https://nyala.wimpys.world).
+Nyala drives headless Chromium over the Chrome DevTools Protocol (CDP) to render real HTML5, CSS, and JavaScript in your terminal. It draws full pixels through Kitty, iTerm2, and Sixel graphics, or composites a crisp Unicode text layer over a Block bitmap so text stays sharp on any TTY. For installation and a quick overview, see the [Nyala README](https://github.com/wimpysworld/nyala#readme) or visit [nyala.wimpys.world](https://nyala.wimpys.world).
 
 ## Using Nyala
 

@@ -15,7 +15,7 @@ The `--blocks` flag accepts `auto`, `sextant`, or `quadrant`.
 
 ## Colour modes
 
-The `--color` flag accepts `auto`, `truecolor`, `256`, or `grey`. These modes affect only the Block backend. Kitty and Sixel ignore the colour mode.
+The `--color` flag accepts `auto`, `truecolor`, `256`, or `grey`. These modes affect only the Block backend. Kitty, iTerm2, and Sixel ignore the colour mode.
 
 Colour mode precedence is an explicit non-`auto` `--color` value, then `NO_COLOR` for `auto`, then detection. Detection treats `COLORTERM=kmscon`, `COLORTERM=truecolor`, or `COLORTERM=24bit` as `truecolor`, even without a TTY. Every other profile, TTY or not, starts in `256`, the floor mode that every remaining colour mode builds on because every modern terminal renders indexed colour. On a real TTY, the stored capability for the colour cycle is floored at `256`. A non-TTY keeps its detected capability. A permitted explicit value selects that exact starting mode.
 
@@ -66,4 +66,4 @@ The reduced multiplexer handshake sends no OSC 4 query, so tmux, zellij, GNU scr
 
 With `--color=auto`, a present `NO_COLOR` key selects `grey` output regardless of its value. Any explicit non-`auto` `--color` value overrides `NO_COLOR`. Greyscale output still emits SGR colour codes. No colourless mode exists.
 
-`NO_COLOR` changes the starting mode only, not the detected capability for the colour cycle and not the default palette policy. On a terminal that answered the startup probe, `grey` starts with its scene-fitted ramp, and <kbd>Alt</kbd>+<kbd>P</kbd> can select the static ramp for the session. Kitty and Sixel ignore the colour mode.
+`NO_COLOR` changes the starting mode only, not the detected capability for the colour cycle and not the default palette policy. On a terminal that answered the startup probe, `grey` starts with its scene-fitted ramp, and <kbd>Alt</kbd>+<kbd>P</kbd> can select the static ramp for the session. Kitty, iTerm2, and Sixel ignore the colour mode.

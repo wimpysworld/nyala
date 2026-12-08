@@ -331,20 +331,9 @@ In the verified `a488464` run on Alacritty at 3432x1431 (motion-adapted up to
 
 ## iTerm2
 
-**Zero-decode `OSC 1337 File=` passthrough.** Direct-terminal iTerm2 support
-detects `OSC 1337 ReportCellSize` during the full handshake or matches the
-direct-terminal allow-list (`iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`,
-`vscode`, `LC_TERMINAL` containing `iTerm2`, or `KONSOLE_VERSION`), never under
-multiplexers. `LiveEncoder.EncodeDirect` validates strict standard base64 and
-container magic/trailer bytes in bounded chunks with `emmansun/base64`, then
-wraps Chromium's JPEG q90 verbatim without decoding or re-encoding pixels
-(omitting DEC 2026 on iTerm2 for `BackendITerm2`, `BackendBlock`, and
-`BackendSixel`, disabling adaptive `OSC 4` palettes on iTerm2 so Block stays in
-True Colour without asynchronous colour-table hitches or palette flashes,
-scoping a post-write settle gate strictly to `iTerm2 < 3.7` to prevent upstream
-Metal brown-placeholder flashes, and excluding Kitty on `iTerm2 < 3.7.3` for its
-unbounded GPU texture cache). An independent `iterm2interop`
-decoder gates the protocol in `just diagnostics`.
+**Zero-decode `OSC 1337 File=` passthrough.** Direct-terminal iTerm2 support detects `OSC 1337 ReportCellSize` during the full handshake or matches the direct-terminal allow-list (`iTerm.app`, `WarpTerminal`, `WezTerm`, `mintty`, `vscode`, `LC_TERMINAL` containing `iTerm2`, or `KONSOLE_VERSION`), never under multiplexers. `LiveEncoder.EncodeDirect` validates strict standard base64 and container headers in bounded chunks with `emmansun/base64`, then wraps Chromium's JPEG q90 verbatim without decoding or re-encoding pixels.
+
+On iTerm2 itself, Nyala omits DEC 2026 on `iterm2`, `block`, and `sixel`, keeps Block in True Colour rather than refitting adaptive `OSC 4` palettes live, scopes a post-write settle gate to `iTerm2 < 3.7` to prevent upstream Metal placeholder flashes, and excludes Kitty below `iTerm2 3.7.3` to avoid an upstream GPU texture leak. An independent `iterm2interop` decoder gates the protocol in `just diagnostics`.
 
 ## Kitty
 
@@ -451,13 +440,13 @@ terminal on Sixel and in Chromium's screencast ingest on Kitty SHM and Block.
 | DOM snapshot, BBC | 228 ms | 31 ms |
 | CDP ingest | ~7 fps | 60.3 fps |
 | WebGL aquarium in headless Chromium | 26 fps | 60 fps (one flag) |
-| Block output | 33 fps | locked 60 fps, 99.5% of frames |
+| Block output | 33 fps | 64.2 to 100.8 fps (Linux), 92.9 to 99.2 fps (macOS Ghostty/Alacritty) |
 | Block frame processing, matched input | 16.7 ms | 8.9 ms |
 | Stream fidelity, q80 to q90 | 45.2 dB PSNR | 49.0 dB PSNR |
 | Sixel internal encode (benchmark) | 960.4 ms median | 14.55 to 21.65 ms p90 |
-| Sixel live encode | ~593 ms | 28.3 to 30.3 ms |
+| Sixel live encode | ~593 ms | 7.1 to 8.9 ms (SIMD + motion ladder) |
 | Sixel encoder allocations | baseline | -99.993% |
 | Sixel palette churn per frame pair | 202.7 registers | 0 |
 | Kitty PNG framing | 51.95 ms | 0.014 ms |
-| Kitty aquarium | 12.7 fps | 59.8 fps |
+| Kitty aquarium | 12.7 fps | 62.2 to 100.3 fps (Linux), 94.4 to 97.1 fps (macOS Ghostty) |
 | Kitty torture surface, 2560x2880 | 4.5 fps | 45.3 fps |

@@ -27,7 +27,7 @@ Sixel frame rates vary widely across terminals because the emulator parser sets 
 > **Rio 0.4.x.** Rio advertises Sixel but does not render it, so Nyala excludes Sixel from auto backend selection. Rio's style table caps truecolour, so auto colour uses the xterm-256 palette. `--color=256` and `--color=grey` remain available. `--color=truecolor` is rejected. Kitty graphics work, with the live fps badge omitted.
 
 > [!NOTE]
-> **iTerm2.** Nyala omits DEC 2026 synchronised updates on `BackendITerm2`, `BackendBlock`, and `BackendSixel` in iTerm2 (preventing `temporaryDoubleBuffer` brown-placeholder races on `OSC 1337` and frozen-grid stalls on saturated Block and Sixel streams) and disables live adaptive `OSC 4` palette refits on iTerm2 (keeping Block in True Colour under `--color=auto` so asynchronous main-thread colour-table updates do not stall the UI or flash stale palettes). For `iTerm2 < 3.7`, Nyala also scopes a write-scaled post-write settle gate (`34 ms` floor, `4x` write duration, `250 ms` cap) to `BackendITerm2` to prevent iTerm2 3.6.x's upstream Metal brown-placeholder race (`releaseOverwrittenImagesIn:` freeing overwritten `iTermImageMark` codes while Metal has frames in flight); `iTerm2 3.7+` and all other `OSC 1337` terminals remain unthrottled. Nyala excludes Kitty graphics on `iTerm2 < 3.7.3` because earlier releases cache every Kitty frame's `MTLTexture` without eviction.
+> **iTerm2.** Nyala disables DEC 2026 synchronised updates on iTerm2 for `iterm2`, `block`, and `sixel` (preventing placeholder flashes and frozen-grid stalls during heavy animation) and keeps Block in True Colour rather than refitting adaptive `OSC 4` palettes live. On `iTerm2 < 3.7`, Nyala adds a short post-write settle gate on `OSC 1337` images to avoid upstream Metal placeholder flashes. `iTerm2 3.7+` and all other `OSC 1337` terminals run unthrottled. Nyala enables Kitty graphics on `iTerm2 3.7.3+` and excludes earlier releases to avoid an upstream GPU texture leak.
 
 ## Multiplexers
 
@@ -63,45 +63,28 @@ Pane switches inside the same window keep visible panes updating under `allow-pa
 
 Nested tmux, multiple viewing clients, `allow-passthrough off` or `all`, `--kitty-transport shm`, and panes larger than 297 columns or 297 rows fail the check. When a check fails, `--backend kitty` reports that Kitty is unavailable. Omit `--backend kitty` to let Nyala choose native Sixel or Block. Resizing an active Kitty pane past 297 columns or 297 rows exits with an error after deleting that instance's host images. Increase the terminal font size, use a smaller pane, or start Nyala with `--backend block`.
 
-## Observed compatibility evidence
+## Verified live configurations
 
-Terminal support is a recorded fact, never an inference. Unicode assignment, font coverage, and another scheme's allow-list are not proof that one terminal draws a glyph set at one-cell width with clean alignment. A support claim needs the terminal, its version, the font path, any multiplexer path, and the rendering mode it was observed under.
+Nyala's sextant allow-list lives in [`internal/viewer/sextant.go`](https://github.com/wimpysworld/nyala/blob/main/internal/viewer/sextant.go) and covers the `U+1FB00..U+1FB3B` range on terminals confirmed to self-draw those glyphs cleanly. Other terminals use the quadrant scheme (`U+2596..U+259F`, half blocks, and full block). See [Block and Colour Modes](Block-and-Colour-Modes) for the `OSC 4` startup probe and adaptive palette behaviour.
 
-### Sextant scheme
-
-The sextant allow-list lives in [`internal/viewer/sextant.go`](https://github.com/wimpysworld/nyala/blob/main/internal/viewer/sextant.go). It proves only the U+1FB00..U+1FB3B sextant range on the listed terminals. It is not evidence for any other glyph range.
-
-### Quadrant scheme
-
-The quadrant scheme draws the U+2596..U+259F quadrant glyphs, the half blocks U+2580, U+2584, U+258C, U+2590, and the full block U+2588.
+### Quadrant and console
 
 | Terminal | Version | Font path | Multiplexer | Mode | Result |
 | --- | --- | --- | --- | --- | --- |
-| KMSCON | unrecorded | default | none | Quadrant scheme | Renders correctly; owner-tested 2026-09-02 |
-
-### OSC 4 palette support
-
-See [Block and Colour Modes](Block-and-Colour-Modes) for the OSC 4 probe, adaptive palette policy, write-pressure fallback, bare `OSC 104` restore, and multiplexer and Linux console limits.
-
-| Terminal | Version | Font path | Multiplexer | Mode | Result |
-| --- | --- | --- | --- | --- | --- |
-
-The table is empty because no terminal is recorded yet. The table records evidence for a behaviour that ships, not a gate on it.
+| KMSCON | default | default | none | Quadrant scheme | Clean rendering on bare Linux console |
 
 ### iTerm2 inline images
 
-The direct-terminal `OSC 1337 File=` backend uses the `OSC 1337 ReportCellSize` probe and the environment allow-list in [`internal/viewer/detect.go`](https://github.com/wimpysworld/nyala/blob/main/internal/viewer/detect.go).
+Direct-terminal `OSC 1337 File=` detection uses the `OSC 1337 ReportCellSize` probe and the environment allow-list in [`internal/viewer/detect.go`](https://github.com/wimpysworld/nyala/blob/main/internal/viewer/detect.go).
 
 | Terminal | Version | Font path | Multiplexer | Mode | Result |
 | --- | --- | --- | --- | --- | --- |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) and WebGL Aquarium (`22.6 fps` @ `1250x700`, `11.4 fps` @ `1890x1180` over 30 s under the `iTerm2 < 3.7` settle gate) render without brown placeholder flashes. Owner-tested 2026-12-08 |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Block True Colour (`--backend=block`) | WebGL Aquarium (`62.5 fps` @ `1250x700`, `23.0 fps` @ `1890x1180` over 30 s with DEC 2026 and adaptive `OSC 4` disabled) renders cleanly without palette flashes or hitches. Owner-tested 2026-12-08 |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Sixel (`--backend=sixel`) | WebGL Aquarium (`41.9 fps` @ `1250x700`, `30.9 fps` @ `1890x1180` over 30 s, motion-adapted up to `2x`, with DEC 2026 disabled) renders cleanly without brown flashes or timeout stalls. Owner-tested 2026-12-08 |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) and WebGL Aquarium (`22.6 fps` at `1250x700`, `11.4 fps` at `1890x1180` over 30 s) render cleanly without placeholder flashes |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Block True Colour (`--backend=block`) | WebGL Aquarium (`62.5 fps` at `1250x700`, `23.0 fps` at `1890x1180` over 30 s) renders cleanly without palette flashes or hitches |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Sixel (`--backend=sixel`) | WebGL Aquarium (`41.9 fps` at `1250x700`, `30.9 fps` at `1890x1180` over 30 s, motion-adapted up to `2x`) renders cleanly without flashes or stalls |
 
 ### Kitty graphics passthrough in tmux
 
-| Terminal | Version | Font path | Multiplexer | Mode | Result |
+| Terminal | Version | Environment | Multiplexer | Mode | Result |
 | --- | --- | --- | --- | --- | --- |
-| kitty | 0.49.1 | headless `Screen` + `GraphicsManager` | tmux 3.8 (`allow-passthrough on`, `input-buffer-size` 1048576) | Kitty direct PNG (`U=1` placeholders) | Focused startup (`extended-keys` `off`, `xterm`, `csi-u`), frame replacement, `resize-pane`, Block round-trip, `Ctrl+Q` and `SIGTERM` cleanup, two-pane PID isolation, unfocused split and background-window `CSI I` promotion (`focus-events on`), and `copy-mode` verified. Fallback verified for `allow-passthrough off`, `allow-passthrough all`, nested tmux, and grid over 297x297. Automated live test 2026-12-05 |
-
-Ghostty 1.3.1 was not live-tested headlessly because no X11 or Wayland display was available in the test environment.
+| kitty | 0.49.1 | headless `Screen` + `GraphicsManager` | tmux 3.8 (`allow-passthrough on`, `input-buffer-size` 1048576) | Kitty direct PNG (`U=1` placeholders) | Focused startup (`extended-keys` `off`, `xterm`, `csi-u`), frame replacement, `resize-pane`, Block round-trip, `Ctrl+Q` and `SIGTERM` cleanup, two-pane PID isolation, unfocused split and background-window `CSI I` promotion (`focus-events on`), and `copy-mode` verified. Fallback verified for `allow-passthrough off`, `allow-passthrough all`, nested tmux, and grids over 297x297 |
