@@ -97,21 +97,36 @@ func parseITerm2Version(identity string) (major, minor, patch int, ok bool) {
 	if len(parts) < 2 {
 		return 0, 0, 0, false
 	}
-	major, err := strconv.Atoi(parts[0])
-	if err != nil {
+	major, ok = parseLeadingInt(parts[0])
+	if !ok {
 		return 0, 0, 0, false
 	}
-	minor, err = strconv.Atoi(parts[1])
-	if err != nil {
+	minor, ok = parseLeadingInt(parts[1])
+	if !ok {
 		return 0, 0, 0, false
 	}
 	if len(parts) >= 3 {
-		patch, err = strconv.Atoi(parts[2])
-		if err != nil {
+		patch, ok = parseLeadingInt(parts[2])
+		if !ok {
 			return 0, 0, 0, false
 		}
 	}
 	return major, minor, patch, true
+}
+
+func parseLeadingInt(s string) (int, bool) {
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s[:end])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 func iterm2EnvironmentFallback(environ []string) bool {

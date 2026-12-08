@@ -154,8 +154,11 @@ func TestITerm2VersionCompatibility(t *testing.T) {
 		wantPace  bool
 		wantNoKit bool
 	}{
+		{"iTerm2 3.6.0beta1", "iTerm2 3.6.0beta1", nil, true, true},
+		{"iTerm2 3.6beta1", "iTerm2 3.6beta1", nil, true, true},
 		{"iTerm2 3.6.10", "iTerm2 3.6.10", nil, true, true},
 		{"iTerm2 3.7.0", "iTerm2 3.7.0", nil, false, true},
+		{"iTerm2 3.7.2beta1", "iTerm2 3.7.2beta1", nil, false, true},
 		{"iTerm2 3.7.2", "iTerm2 3.7.2", nil, false, true},
 		{"iTerm2 3.7.3", "iTerm2 3.7.3", nil, false, false},
 		{"iTerm2 3.7.9-beta1", "iTerm2 3.7.9-beta1", nil, false, false},
