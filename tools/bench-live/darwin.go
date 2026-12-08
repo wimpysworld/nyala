@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -498,7 +499,7 @@ func launchDarwinAlacritty(ctx context.Context, osascript, binPath string, res r
 		if waitErr != nil {
 			return fmt.Errorf("alacritty exited before child finished: %w", waitErr)
 		}
-		return nil
+		return errors.New("alacritty exited cleanly before child finished")
 	}
 }
 
