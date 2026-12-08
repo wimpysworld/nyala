@@ -12,7 +12,7 @@ Block shows the glyph mode that Nyala auto-selects, and `--blocks` overrides it.
 | Contour | Sextant | Yes | No | Yes | Kitty graphics need Contour 0.7 or newer. |
 | Foot | Sextant | Yes | No | No | |
 | Ghostty | Sextant | No | No | Yes | No Sixel support. |
-| iTerm2 | Quadrant | No | Yes | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. See the iTerm2 3.6.x note below. |
+| iTerm2 | Quadrant | No | Yes | No | Detected by `OSC 1337 ReportCellSize` or `TERM_PROGRAM=iTerm.app`. Sextant is excluded for a 3.5.x vertical-gap seam. See the iTerm2 note below. |
 | Kitty | Sextant | No | No | Yes | Native protocol. Shared-memory fast path where available, direct PNG fallback. |
 | mlterm | Quadrant | Yes | No | No | High-cardinality Block colours can be sparse in the compact-truecolour build; use `--color=256`. |
 | Rio | Sextant | No | No | Yes | See the Rio 0.4.x note below. |
@@ -27,7 +27,7 @@ Sixel frame rates vary widely across terminals because the emulator parser sets 
 > **Rio 0.4.x.** Rio advertises Sixel but does not render it, so Nyala excludes Sixel from auto backend selection. Rio's style table caps truecolour, so auto colour uses the xterm-256 palette. `--color=256` and `--color=grey` remain available. `--color=truecolor` is rejected. Kitty graphics work, with the live fps badge omitted.
 
 > [!NOTE]
-> **iTerm2 3.6.x.** Nyala omits DEC 2026 synchronised updates on `BackendITerm2` in iTerm2 and scopes a write-scaled post-write settle gate (`34 ms` floor, `4x` write duration, `250 ms` cap) strictly to `iTerm2 < 3.7` so rapid full-viewport updates do not trigger iTerm2 3.6.x's upstream Metal brown-placeholder race (`releaseOverwrittenImagesIn:` freeing overwritten `iTermImageMark` codes while Metal has frames in flight). `iTerm2 3.7+` and all other `OSC 1337` terminals remain unthrottled. Nyala also excludes Kitty graphics on `iTerm2 < 3.7.3` because earlier releases cache every Kitty frame's `MTLTexture` without eviction.
+> **iTerm2.** Nyala omits DEC 2026 synchronised updates on both `BackendITerm2` and `BackendBlock` in iTerm2 (preventing `temporaryDoubleBuffer` brown-placeholder races on `OSC 1337` and frozen-grid stalls on saturated Block streams) and disables live adaptive `OSC 4` palette refits on iTerm2 (keeping Block in True Colour under `--color=auto` so asynchronous main-thread colour-table updates do not stall the UI or flash stale palettes). For `iTerm2 < 3.7`, Nyala also scopes a write-scaled post-write settle gate (`34 ms` floor, `4x` write duration, `250 ms` cap) to `BackendITerm2` to prevent iTerm2 3.6.x's upstream Metal brown-placeholder race (`releaseOverwrittenImagesIn:` freeing overwritten `iTermImageMark` codes while Metal has frames in flight); `iTerm2 3.7+` and all other `OSC 1337` terminals remain unthrottled. Nyala excludes Kitty graphics on `iTerm2 < 3.7.3` because earlier releases cache every Kitty frame's `MTLTexture` without eviction.
 
 ## Multiplexers
 
@@ -94,7 +94,8 @@ The direct-terminal `OSC 1337 File=` backend uses the `OSC 1337 ReportCellSize` 
 
 | Terminal | Version | Font path | Multiplexer | Mode | Result |
 | --- | --- | --- | --- | --- | --- |
-| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) and WebGL Aquarium (`23.9 fps` @ `1250x700`, `13.4 fps` @ `1890x1180` under the `iTerm2 < 3.7` settle gate) render without brown placeholder flashes. Owner-tested 2026-12-07 |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | iTerm2 JPEG q90 (`--backend=iterm2`) | Normal browsing (BBC News) and WebGL Aquarium (`22.3 fps` @ `1250x700`, `11.4 fps` @ `1890x1180` over 30 s under the `iTerm2 < 3.7` settle gate) render without brown placeholder flashes. Owner-tested 2026-12-07 |
+| iTerm2 | 3.6.10 | macOS default (`10x20px`) | none | Block True Colour (`--backend=block`) | WebGL Aquarium (`58.5 fps` @ `1250x700`, `23.9 fps` @ `1890x1180` with DEC 2026 and adaptive `OSC 4` disabled) renders cleanly without palette flashes or hitches. Owner-tested 2026-12-08 |
 
 ### Kitty graphics passthrough in tmux
 
