@@ -132,8 +132,10 @@ fps url="https://wimpys.world" *flags:
 # the 24-run suite (kitty uncapped on kitty+ghostty, block uncapped on
 # kitty+ghostty+alacritty, sixel capped on alacritty) across 1280x720, 1920x1200,
 # 2560x1440, and 3440x1440 using Wayland app_ids (nyala.bench.rWxH). On macOS,
-# backend=all launches and sizes iTerm2 and Ghostty across 1280x720 and 1920x1200
-# (iterm2 uncapped on iTerm2, kitty uncapped on Ghostty, block uncapped on both).
+# backend=all launches and sizes iTerm2, Ghostty, and Alacritty across 1280x720
+# and 1920x1200 (iterm2/block uncapped and sixel capped on iTerm2, plus kitty on
+# 3.7.3+; kitty/block uncapped on Ghostty; block uncapped and sixel capped on
+# Alacritty).
 [positional-arguments]
 bench-live workload="aquarium" *flags: build
     #!/usr/bin/env bash
