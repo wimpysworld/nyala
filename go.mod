@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/charmbracelet/x/vt v0.1.0
+	github.com/charmbracelet/x/vt v0.1.2
 	github.com/charmbracelet/x/windows v0.2.2
 	github.com/chromedp/cdproto v0.0.0-20260714215040-dc233986426f
 	github.com/chromedp/chromedp v0.16.0
@@ -16,15 +16,15 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/emmansun/base64 v0.11.0
 	github.com/ericpauley/go-quantize v0.0.0-20200331213906-ae555eb2afa4
-	github.com/gen2brain/jpegn v0.7.1
+	github.com/gen2brain/jpegn v0.7.2
 	github.com/klauspost/compress v1.20.5
 	github.com/lucasb-eyer/go-colorful v1.4.1
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/mattn/go-sixel v0.0.14
 	github.com/raf555/pixelmatch/v7 v7.0.0
 	github.com/rivo/uniseg v0.4.7
-	github.com/woozymasta/png v1.2.0
-	golang.org/x/sys v0.50.0
+	github.com/woozymasta/png v1.3.0
+	golang.org/x/sys v0.51.0
 	gonum.org/v1/plot v0.17.0
 )
 
