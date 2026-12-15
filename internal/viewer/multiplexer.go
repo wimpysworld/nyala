@@ -55,8 +55,8 @@ func tmuxSixelSupported(termID string) bool {
 // terminal compatibility and a verified Sixel-capable host. tmux's DA1
 // describes its own decoder, not the capability of its attached clients.
 // Both Kitty and iTerm2 are excluded from this native policy under tmux and
-// zellij. Zellij stays on Block. Its Sixel path breaks page scrolling, and
-// before 0.46 it also collided image ids (zellij #5125). Its native Kitty
+// zellij. Zellij stays on Block. In live tests its Sixel path broke page
+// scrolling and collided image ids (zellij #5125). Its native Kitty
 // implementation (0.45 and later) decodes, rescales, and re-encodes every
 // frame, too slowly for full-pane animation (zellij #6159).
 func multiplexerBackends(mux multiplexerKind, termID string, sixelDA1, realGeometry, hostSixel bool, compat terminalCompatibility) []Backend {
