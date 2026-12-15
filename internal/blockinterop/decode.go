@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"image/color"
 
-	"github.com/charmbracelet/x/vt"
+	"charm.land/cvt"
 	"github.com/wimpysworld/nyala/internal/render/block"
 )
 
@@ -21,7 +21,7 @@ func Decode(payload []byte, cols, rows int) (block.Grid, error) {
 		return block.Grid{}, fmt.Errorf("blockinterop: invalid grid %dx%d", cols, rows)
 	}
 
-	emulator := vt.NewEmulator(cols, rows)
+	emulator := cvt.NewEmulator(cols, rows)
 	if _, err := emulator.Write([]byte("\x1b[?7l")); err != nil {
 		return block.Grid{}, fmt.Errorf("blockinterop: terminal setup: %w", err)
 	}
