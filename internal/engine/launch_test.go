@@ -579,7 +579,7 @@ func TestSpawnSharedFailsWhenBrowserExitsBeforePortFile(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Errorf("spawnShared took %v after the browser exited, want well under 3 s", elapsed)
 	}
-	if err == nil || !strings.Contains(err.Error(), "browser exited") {
+	if !errors.Is(err, errBrowserExited) {
 		t.Errorf("spawnShared error = %v, want one that reports the browser exit", err)
 	}
 }
