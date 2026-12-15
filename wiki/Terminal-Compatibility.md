@@ -36,7 +36,7 @@ Block works in every multiplexer below. Its glyph mode follows the outer termina
 | Multiplexer | Block | Sixel | iTerm2 | Kitty | Notes |
 | --- | --- | --- | --- | --- | --- |
 | tmux | Host mode | Automatic when verified | No | Experimental opt-in | Sixel needs tmux 3.6+ built with `--enable-sixel` (3.6b+ recommended) and Sixel support on every client that can view the pane. |
-| zellij | Host mode | No | No | No | Sixel blocked by upstream zellij defects. |
+| zellij | Host mode | No | No | No | Sixel blocked by upstream zellij defects. Zellij 0.45+ implements Kitty graphics itself and re-encodes every frame, too slowly for full-pane animation ([zellij #6159](https://github.com/zellij-org/zellij/pull/6159)). |
 | GNU screen | Host mode | No | No | No | No graphics passthrough. |
 | Herdr | Host mode | No | No | Direct PNG when verified | Nyala needs a positive Kitty graphics reply and valid cell pixel geometry. |
 
