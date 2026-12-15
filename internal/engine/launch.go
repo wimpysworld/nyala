@@ -880,6 +880,10 @@ func launchPrivate(cfg allocatorConfig) (context.Context, context.CancelFunc, fu
 // session (such as --ssh) finds .nyala.lock already held by another session.
 var errProfileInUse = errors.New("profile is already in use by another Nyala session")
 
+// errBrowserExited marks a spawned browser that exited before it published
+// DevToolsActivePort.
+var errBrowserExited = errors.New("browser exited")
+
 // launchShared connects this engine to the profile's shared Chromium, spawning
 // it when no other client has. Each attempt takes the lock in the right mode
 // through attachShared, then creates this instance's own target with
@@ -1120,7 +1124,7 @@ func spawnShared(guard *profileGuard, cfg allocatorConfig, connect connectFunc) 
 	go func() {
 		state, err := proc.Wait()
 		if err == nil {
-			err = fmt.Errorf("browser exited: %s", state)
+			err = fmt.Errorf("%w: %s", errBrowserExited, state)
 		}
 		stopWait(err)
 	}()
@@ -1307,7 +1311,8 @@ func (e *ChromiumEngine) launch(flag string) error {
 		if rerr != nil {
 			return rerr
 		}
-		wrap = func(err error) error { return managedBrowserError(execPath, err) }
+		discovered := !explicitBrowser(flag)
+		wrap = func(err error) error { return managedBrowserError(execPath, discovered, err) }
 		e.mu.Lock()
 		profileDir := e.profileDir
 		e.mu.Unlock()

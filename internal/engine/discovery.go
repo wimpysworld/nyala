@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -210,10 +211,19 @@ func (e *ChromiumEngine) resolveBrowser(flag string) (string, error) {
 	return path, nil
 }
 
-func managedBrowserError(path string, err error) error {
+// explicitBrowser reports whether --browser, NYALA_BROWSER, or CHROME_PATH
+// selects the browser, rather than discovery.
+func explicitBrowser(flag string) bool {
+	return flag != "" || os.Getenv("NYALA_BROWSER") != "" || os.Getenv("CHROME_PATH") != ""
+}
+
+func managedBrowserError(path string, discovered bool, err error) error {
 	hint := ""
 	if strings.Contains(path, "/snap/bin/") || strings.Contains(path, "/flatpak/exports/bin/") {
 		hint = "; this confined launcher must permit the selected profile and CDP files (private /tmp can differ); use a native browser or a wrapper with the required permissions"
+	}
+	if discovered && errors.Is(err, errBrowserExited) {
+		hint += "; Nyala found this browser itself and it exited, so select a working browser with --browser or NYALA_BROWSER"
 	}
 	return fmt.Errorf("browser %q%s: %w", path, hint, err)
 }
