@@ -98,10 +98,9 @@ func resolveManagedProfileDir(profileFlag, browserFlag string) (string, error) {
 		return profileDir, nil
 	}
 
-	explicitBrowser := browserFlag != "" || os.Getenv("NYALA_BROWSER") != "" || os.Getenv("CHROME_PATH") != ""
 	execPath, err := resolveExecutable(browserFlag)
 	if err != nil {
-		if explicitBrowser {
+		if explicitBrowser(browserFlag) {
 			return "", err
 		}
 		return profileDir, nil
