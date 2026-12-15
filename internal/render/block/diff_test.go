@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/x/vt"
+	"charm.land/cvt"
 )
 
 var errDiffWrite = errors.New("diff write")
@@ -161,9 +161,9 @@ func TestGridDiffTrueColourMatchesGenericState(t *testing.T) {
 
 func assertVTEquivalent(t *testing.T, frame int, combined, separate []byte) {
 	t.Helper()
-	combinedVT := vt.NewEmulator(12, 8)
-	separateVT := vt.NewEmulator(12, 8)
-	writeChunks := func(e *vt.Emulator, stream []byte, chunk int) {
+	combinedVT := cvt.NewEmulator(12, 8)
+	separateVT := cvt.NewEmulator(12, 8)
+	writeChunks := func(e *cvt.Emulator, stream []byte, chunk int) {
 		for len(stream) > 0 {
 			n := min(chunk, len(stream))
 			if _, err := e.Write(stream[:n]); err != nil {
