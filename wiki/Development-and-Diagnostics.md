@@ -2,7 +2,7 @@
 
 ## Development toolchain and workflow
 
-The Nix development shell, Nix package, and `go.mod` use Go 1.26.11. CI retains `go-version-file: go.mod`.
+The Nix development shell, Nix package, and `go.mod` use Go 1.26.12 from nixpkgs `go_1_26`, with no override. CI retains `go-version-file: go.mod`.
 
 Enter the pinned environment with `nix develop`, then run `just` to list the available recipes.
 
