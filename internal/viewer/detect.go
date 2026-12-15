@@ -206,10 +206,11 @@ func kittyDirectQuery() string {
 
 // reducedQueryBytes builds the multiplexer handshake write: the three
 // cell-size queries, the XTVERSION identity query, then the DA1 fence. It
-// carries no Kitty a=q APC probe because tmux and zellij consume APC without
-// passthrough: the probe would vanish unanswered, so Kitty must stay
-// undetected there. zellij never answers XTVERSION, which is harmless because
-// the DA1 fence still bounds the read. It carries no OSC 11 query either:
+// carries no Kitty a=q APC probe. tmux consumes APC without passthrough, so
+// the probe would vanish unanswered. zellij 0.45 and later answer it from
+// their own Kitty implementation, but multiplexerBackends never offers Kitty
+// there. zellij answers XTVERSION as Zellij(<number>), which no policy
+// consults yet. It carries no OSC 11 query either:
 // tmux answers from a cache read once at attach, so the reply describes the
 // terminal as it was rather than as it is. It carries no OSC 22 pointer-shape
 // query either, matching the OSC 11 policy: a multiplexer sits between Nyala
