@@ -17,9 +17,9 @@ require (
 	github.com/emmansun/base64 v0.11.0
 	github.com/ericpauley/go-quantize v0.0.0-20200331213906-ae555eb2afa4
 	github.com/gen2brain/jpegn v0.7.2
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/lucasb-eyer/go-colorful v1.4.1
-	github.com/mattn/go-runewidth v0.0.31
+	github.com/mattn/go-runewidth v0.0.33
 	github.com/mattn/go-sixel v0.0.14
 	github.com/raf555/pixelmatch/v7 v7.0.0
 	github.com/rivo/uniseg v0.4.7
@@ -53,6 +53,6 @@ require (
 )
 
 require (
-	golang.org/x/image v0.48.0
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/image v0.49.0
+	golang.org/x/text v0.45.0 // indirect
 )
