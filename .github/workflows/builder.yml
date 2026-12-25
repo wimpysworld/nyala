@@ -350,8 +350,9 @@ jobs:
       - name: Check results
         run: |
           echo "Job results: ${RESULTS}"
-          if echo "${RESULTS}" | jq -e 'any(. == "failure" or . == "cancelled")' > /dev/null 2>&1; then
-            echo "One or more jobs failed or were cancelled"
+          # A job that never gets a runner is "abandoned", a result that GitHub does not document.
+          if ! echo "${RESULTS}" | jq -e 'all(. == "success" or . == "skipped")' > /dev/null; then
+            echo "One or more jobs did not pass"
             exit 1
           fi
           echo "All jobs passed"
