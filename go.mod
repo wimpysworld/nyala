@@ -3,11 +3,11 @@ module github.com/wimpysworld/nyala
 go 1.26.12
 
 require (
-	charm.land/cvt v1.0.1
+	charm.land/cvt v1.1.0
 	github.com/agnivade/levenshtein v1.2.2
 	github.com/alecthomas/kong v1.17.0
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/charmbracelet/x/ansi v0.12.1
+	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/charmbracelet/x/windows v0.2.2
 	github.com/chromedp/cdproto v0.0.0-20260714215040-dc233986426f
@@ -18,8 +18,8 @@ require (
 	github.com/ericpauley/go-quantize v0.0.0-20200331213906-ae555eb2afa4
 	github.com/gen2brain/jpegn v0.7.2
 	github.com/klauspost/compress v1.21.0
-	github.com/lucasb-eyer/go-colorful v1.4.1
-	github.com/mattn/go-runewidth v0.0.33
+	github.com/lucasb-eyer/go-colorful v1.5.0
+	github.com/mattn/go-runewidth v0.0.34
 	github.com/mattn/go-sixel v0.0.14
 	github.com/raf555/pixelmatch/v7 v7.0.0
 	github.com/rivo/uniseg v0.4.7
@@ -34,7 +34,7 @@ require (
 	codeberg.org/go-pdf/fpdf v0.11.1 // indirect
 	git.sr.ht/~sbinet/gg v0.7.0 // indirect
 	github.com/ajstarks/svgo v0.0.0-20211024235047-1546f124cd8b // indirect
-	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4 // indirect
+	github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1 // indirect
 	github.com/charmbracelet/x/exp/ordered v0.1.0 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/chromedp/sysutil v1.1.0 // indirect
